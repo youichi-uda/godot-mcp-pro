@@ -1,8 +1,16 @@
 @tool
 extends RefCounted
 
-## Recursively set owner for all children (needed when adding nodes via code)
+## Recursively set owner for all children (needed when adding nodes via code).
+## Never descends into an instanced sub-scene (a node with a scene_file_path
+## other than the edited root itself): its internal children must stay owned by
+## the instance root. Re-owning them to the edited root makes PackedScene.pack()
+## serialize them as local nodes, so the saved .tscn re-declares the instance's
+## children (plus type=/script= on the instance node) and every load spawns
+## duplicate orphan nodes that leak at exit.
 static func set_owner_recursive(node: Node, owner: Node) -> void:
+	if node != owner and not node.scene_file_path.is_empty():
+		return
 	for child in node.get_children():
 		child.owner = owner
 		set_owner_recursive(child, owner)

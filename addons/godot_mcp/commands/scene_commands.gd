@@ -189,7 +189,11 @@ func _add_scene_instance(params: Dictionary) -> Dictionary:
 		)
 	var packed: PackedScene = loaded
 
-	var instance := packed.instantiate()
+	# GEN_EDIT_STATE_INSTANCE is what the editor's own "Instantiate Child Scene"
+	# uses: it records the sub-scene's base state so pack() saves only real
+	# overrides. With the default (DISABLED) the instance node is saved with a
+	# redundant type= and script = override pinned to the current script.
+	var instance := packed.instantiate(PackedScene.GEN_EDIT_STATE_INSTANCE)
 	if not instance_name.is_empty():
 		instance.name = instance_name
 
@@ -201,7 +205,9 @@ func _add_scene_instance(params: Dictionary) -> Dictionary:
 	undo_redo.add_undo_method(parent, "remove_child", instance)
 	undo_redo.commit_action()
 
-	NodeUtils.set_owner_recursive(instance, root)
+	# Only the instance root is owned by the edited scene. Its children keep the
+	# owner instantiate() gave them (the instance root); re-owning them would
+	# save them as local duplicates of the sub-scene's nodes.
 
 	return success({
 		"node_path": str(root.get_path_to(instance)),

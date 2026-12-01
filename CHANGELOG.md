@@ -4,6 +4,19 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ---
 
+## v1.18.1 — 2026-12-02
+
+**Patch** — fixes instanced scenes being saved with duplicated children. **Update the addon** (server unchanged apart from the version number).
+
+### Fixed
+- **`add_scene_instance` saved the instance's children as extra local nodes.** After the instance was added, every node inside the sub-scene was re-owned to the edited scene's root, so saving wrote them into the parent `.tscn` a second time (for example `CollisionShape2D` and `Camera2D` under an instanced `Player`, with the same `unique_id`s as in the sub-scene) and pinned a redundant `type=` / `script =` on the instance node. At runtime every load created duplicate orphan nodes, and Godot printed "ObjectDB instances leaked" / "RID allocations leaked" at exit. Only the instance root is now owned by the edited scene, and the instance is created with `GEN_EDIT_STATE_INSTANCE`, the same way the editor's own *Instantiate Child Scene* does, so only real overrides are saved.
+- **`duplicate_node` and `move_node`** no longer re-own the nodes inside an instanced sub-scene when the node they handle is an instance or contains one (shared `set_owner_recursive()` fix). Known limitation: a duplicated instance can still carry a redundant `type=` / `script =` line on the copy itself; its children are correct.
+
+### If your scenes are already affected
+Open the parent `.tscn` in a text editor and, under the instanced node, delete the `[node ...]` blocks that re-declare the sub-scene's own children (they have the sub-scene's node names and `unique_id`s), plus the `type="..."` and `script = ...` on the instance line if the script is the sub-scene's own. Alternatively delete the instance in the editor and add it again after updating.
+
+---
+
 ## v1.18.0 — 2026-11-26
 
 **Minor** — Godot 4.8 support work, done against **Godot 4.8 beta 5** (stable is not out yet): three new tools and several upgrades built on the new engine APIs, plus five bug fixes found while testing. The whole tool set was compared between Godot 4.7.2 and 4.8 beta 5 with a 250-step live test in the editor (every category, including running a game and driving it), and no tool behaved differently on 4.8. Every addon script parses on Godot 4.4.1, 4.5.1, 4.6.2, 4.7.2 and 4.8 beta 5. As before, APIs that only exist on newer Godot are looked up at runtime, so the addon still loads on older versions and those features answer with an error naming the version they need.
