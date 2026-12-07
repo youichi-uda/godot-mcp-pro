@@ -4,6 +4,24 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ---
 
+## v1.20.0 — 2026-12-08
+
+Two community contributions: a fix for committed MCP autoloads being removed on every editor close (#48, PR #50 by **@nidarian**) and a new `run_gut_tests` tool for GUT unit tests (#44, PR #47 by **@aallnneess**). Thank you both. **Update the addon and the server** (the new tool needs both).
+
+### Fixed
+- **Committed MCP autoloads were removed from `project.godot` on every editor close** (#48, a regression of #17 since v1.16.0's crash-leftover cleanup). The plugin now records which autoloads it added in `.godot/editor/mcp_injected_autoloads.json` (per project folder, not under version control) and only reclaims an existing entry when that record lists it. Leftovers from a crashed or killed session are still removed on the next start; entries your project put there itself are left alone, and the editor prints one warning naming them. Fix designed and contributed by @nidarian (PR #50).
+
+### Added
+- **Project setting `godot_mcp_pro/manage_autoloads`** (default `true`). Set it to `false` if your project commits the MCP autoloads: the plugin then never adds or removes them, and the warning above goes away. Turning it off mid-session keeps what that session added. Contributed by @nidarian (PR #50).
+- **`run_gut_tests`** (#44): runs the project's GUT unit tests in a separate headless Godot process — the whole suite (`dirs`, the project's `.gutconfig.json`, or `res://tests`), chosen scripts (`scripts`), a file-name filter (`select`) or single tests (`unit_test_name`). Results are structured: `passed` (from GUT's exit code; pending tests do not fail a run), `totals`, and one suite per test script with each test's status and, for failures, GUT's message and detail with the source line, read from GUT's JUnit XML export. GUT is used through its own command line, unmodified. A clear error when GUT is not installed. Addon command contributed by @aallnneess (PR #47); registered as a server tool in this release (193 → 194 tools). The JUnit parser no longer logs an engine error for each failed or pending test (CDATA is read by node type).
+
+### Verified
+- Autoloads, in a headless editor on Godot 4.5.1, with the v1.19.0 `plugin.gd` as control: fresh project (added on open, removed on close, no marker or setting written to `project.godot`); committed entries kept byte-identical (v1.19.0 removed all three); editor process killed mid-session, then reopened (entries and marker left by the kill are removed); `manage_autoloads = false` with and without committed entries (file byte-identical, nothing added). The committed and fresh cases also on 4.4.1, 4.6.2 and 4.8 beta 5.
+- `run_gut_tests` on 4.4.1, 4.5.1 and 4.8 beta 5 against a stand-in `gut_cmdln.gd` that writes GUT 9.x-format JUnit XML: arguments, totals, per-test details, temp-file cleanup, the `res://tests` fallback and the "GUT not installed" error. The server lists the tool with its schema.
+- **Not verified here:** a run against a real GUT install (the contributor reports 15/15 logic checks against GUT 9.7.x on 4.7.2 with the logic suite in PR #47); switching `manage_autoloads` off from the Project Settings dialog in a GUI editor.
+
+---
+
 ## v1.19.0 — 2026-12-07
 
 Found while chaining MCP Pro servers into an asset pipeline (import a model and its textures, build a scene, take a screenshot) on Godot 4.5.1. **Update the server together with the addon.** Verified in a running Godot 4.5.1 editor (`wait_for_editor`, `wait_for_import`, `set_material_3d` with `orm_texture` and `save_path`, `focus_node`, `get_editor_screenshot` with `source: "viewport_3d"`); the addon loads on 4.4.1, 4.5.1, 4.6.2 and 4.8 beta 5. Not yet verified live: `create_scene` with `force: true` on an open scene, and `GODOT_MCP_EXCLUSIVE` / `GODOT_MCP_PROJECT`.
