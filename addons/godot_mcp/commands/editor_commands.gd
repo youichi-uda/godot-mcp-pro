@@ -17,6 +17,7 @@ func get_commands() -> Dictionary:
 		"set_auto_dismiss": _set_auto_dismiss,
 		"get_editor_camera": _get_editor_camera,
 		"set_editor_camera": _set_editor_camera,
+		"focus_node": _focus_node,
 		"get_unsaved_state": _get_unsaved_state,
 		"save_all": _save_all,
 		"show_editor_dock": _show_editor_dock,
@@ -215,14 +216,33 @@ func _find_rtl(node: Node, depth: int = 0) -> RichTextLabel:
 
 
 func _get_editor_screenshot(params: Dictionary) -> Dictionary:
-	# Capture the editor's main viewport - no await to avoid timeout
-	var base_control: Control = get_editor().get_base_control()
-	if base_control == null:
-		return error_internal("Could not access editor base control")
+	var source := optional_string(params, "source", "editor").to_lower()
+	if source not in ["editor", "viewport_3d", "viewport_2d"]:
+		return error_invalid_params("source must be 'editor', 'viewport_3d' or 'viewport_2d'")
 
-	var viewport: Viewport = base_control.get_viewport()
+	# Wait out a filesystem scan or an import progress dialog first, so the
+	# capture does not show the "(Re)Importing Assets" dialog. An idle editor
+	# is captured at once, without awaiting a frame.
+	var wait_info := {}
+	if optional_bool(params, "wait_for_idle", true):
+		var state := get_editor_busy_state()
+		if state["busy"]:
+			var timeout_sec := clampf(optional_float(params, "idle_timeout_sec", 20.0), 0.0, 120.0)
+			wait_info = await wait_for_editor_idle(timeout_sec, 0.5)
+
+	var viewport: Viewport = null
+	match source:
+		"viewport_3d":
+			viewport = EditorInterface.get_editor_viewport_3d(clampi(optional_int(params, "viewport_index", 0), 0, 3))
+		"viewport_2d":
+			viewport = EditorInterface.get_editor_viewport_2d()
+		_:
+			var base_control: Control = get_editor().get_base_control()
+			if base_control == null:
+				return error_internal("Could not access editor base control")
+			viewport = base_control.get_viewport()
 	if viewport == null:
-		return error_internal("Could not access editor viewport")
+		return error_internal("Could not access the %s viewport" % source)
 
 	var texture: ViewportTexture = viewport.get_texture()
 	if texture == null:
@@ -232,28 +252,39 @@ func _get_editor_screenshot(params: Dictionary) -> Dictionary:
 	if image == null:
 		return error_internal("Could not get image from viewport")
 
+	var extra := {"source": source}
+	if not wait_info.is_empty():
+		extra["waited_for_idle_ms"] = wait_info["waited_ms"]
+		if not wait_info["idle"]:
+			extra["busy_at_capture"] = true
+			extra["warning"] = "The editor was still scanning or importing when idle_timeout_sec ran out; the capture may show a progress dialog."
+
 	var save_path: String = params.get("save_path", "")
 	if save_path != "":
 		var abs_path := _resolve_save_path(save_path)
 		var err := image.save_png(abs_path)
 		if err != OK:
 			return error_internal("Failed to save screenshot: %s" % error_string(err))
-		return success({
+		var saved := {
 			"saved_path": save_path,
 			"width": image.get_width(),
 			"height": image.get_height(),
 			"format": "png",
-		})
+		}
+		saved.merge(extra)
+		return success(saved)
 
 	var png_buffer := image.save_png_to_buffer()
 	var base64 := Marshalls.raw_to_base64(png_buffer)
 
-	return success({
+	var payload := {
 		"image_base64": base64,
 		"width": image.get_width(),
 		"height": image.get_height(),
 		"format": "png",
-	})
+	}
+	payload.merge(extra)
+	return success(payload)
 
 
 func _get_game_screenshot(params: Dictionary) -> Dictionary:
@@ -700,11 +731,246 @@ func _set_editor_camera(params: Dictionary) -> Dictionary:
 	})
 
 
+## Points a 3D editor viewport camera at a node so that the node (all the
+## geometry under it) fills the view, for example before get_editor_screenshot.
+##
+## The camera is placed directly, the way set_editor_camera does it. Godot
+## does not expose the viewport's orbit pivot to scripts, so the next manual
+## orbit/zoom in that viewport starts from the previous pivot and may jump.
+func _focus_node(params: Dictionary) -> Dictionary:
+	var result := require_string(params, "node_path")
+	if result[1] != null:
+		return result[1]
+	var node_path: String = result[0]
+
+	var root := get_edited_root()
+	if root == null:
+		return error_no_scene()
+	var node := find_node_by_path(node_path)
+	if node == null:
+		return error_not_found("Node '%s'" % node_path, "Use get_scene_tree to find the node path")
+	if not node is Node3D:
+		return error_invalid_params("Node '%s' is a %s, not a Node3D; focus_node frames 3D nodes only" % [node_path, node.get_class()])
+
+	var view := optional_string(params, "view", "current").to_lower()
+	if view not in FOCUS_VIEWS:
+		return error_invalid_params("Unknown view '%s'. Use one of: %s" % [view, ", ".join(FOCUS_VIEWS)])
+
+	var vp_index := optional_int(params, "viewport_index", 0)
+	if vp_index < 0 or vp_index > 3:
+		return error_invalid_params("viewport_index must be 0-3")
+
+	if optional_bool(params, "switch_to_3d", true):
+		EditorInterface.set_main_screen_editor("3D")
+
+	var vp3d := EditorInterface.get_editor_viewport_3d(vp_index)
+	var cam := vp3d.get_camera_3d() if vp3d else null
+	if not cam:
+		return error(-32000, "No 3D editor camera found", {
+			"suggestion": "Make sure a 3D scene is open in the editor",
+		})
+
+	var bounds := _collect_world_aabb(node as Node3D)
+	var aabb: AABB = bounds["aabb"]
+
+	var basis := _focus_basis(view, cam.global_transform.basis, params)
+	var fill := clampf(optional_float(params, "fill", 0.8), 0.05, 1.0)
+	var center := aabb.get_center()
+
+	var vp_size := Vector2(vp3d.size)
+	var aspect := vp_size.x / maxf(vp_size.y, 1.0)
+	var distance := 0.0
+	var max_depth := 0.0
+	for i in 8:
+		var c := aabb.get_endpoint(i) - center
+		max_depth = maxf(max_depth, c.dot(basis.z))
+
+	if cam.projection == Camera3D.PROJECTION_ORTHOGONAL:
+		# Orthogonal size is the view height (KEEP_HEIGHT) or width (KEEP_WIDTH).
+		var half_w := 0.0
+		var half_h := 0.0
+		for i in 8:
+			var c := aabb.get_endpoint(i) - center
+			half_w = maxf(half_w, absf(c.dot(basis.x)))
+			half_h = maxf(half_h, absf(c.dot(basis.y)))
+		var needed_h := maxf(half_h, half_w / maxf(aspect, 0.001)) * 2.0 / fill
+		cam.size = needed_h if cam.keep_aspect == Camera3D.KEEP_HEIGHT else needed_h * aspect
+		distance = max_depth + maxf(aabb.get_longest_axis_size(), 1.0) * 2.0
+	else:
+		var half_fov := deg_to_rad(cam.fov) * 0.5
+		var tan_v := tan(half_fov)
+		var tan_h := tan_v * aspect
+		if cam.keep_aspect == Camera3D.KEEP_WIDTH:
+			tan_h = tan(half_fov)
+			tan_v = tan_h / maxf(aspect, 0.001)
+		# Each corner must project inside the fill fraction of the frame:
+		# |x| <= (d - z) * tan_h * fill, likewise for y. Solve for d.
+		for i in 8:
+			var c := aabb.get_endpoint(i) - center
+			var x := absf(c.dot(basis.x))
+			var y := absf(c.dot(basis.y))
+			var z := c.dot(basis.z)
+			distance = maxf(distance, z + x / (tan_h * fill))
+			distance = maxf(distance, z + y / (tan_v * fill))
+	distance = maxf(distance, max_depth + cam.near * 2.0)
+
+	cam.global_transform = Transform3D(basis, center + basis.z * distance)
+
+	if optional_bool(params, "select", false):
+		var selection := EditorInterface.get_selection()
+		selection.clear()
+		selection.add_node(node)
+
+	# Let the viewport render the new view, so a screenshot taken right after
+	# this call shows it.
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+	var pos := cam.global_position
+	var rot := cam.rotation_degrees
+	return success({
+		"node_path": str(root.get_path_to(node)),
+		"view": view,
+		"has_geometry": bounds["has_geometry"],
+		"geometry_count": bounds["count"],
+		"aabb": {
+			"position": {"x": aabb.position.x, "y": aabb.position.y, "z": aabb.position.z},
+			"size": {"x": aabb.size.x, "y": aabb.size.y, "z": aabb.size.z},
+		},
+		"center": {"x": center.x, "y": center.y, "z": center.z},
+		"distance": distance,
+		"fill": fill,
+		"viewport_index": vp_index,
+		"camera": {
+			"position": {"x": pos.x, "y": pos.y, "z": pos.z},
+			"rotation_degrees": {"x": rot.x, "y": rot.y, "z": rot.z},
+			"fov": cam.fov,
+		},
+	})
+
+
+const FOCUS_VIEWS := ["current", "front", "back", "left", "right", "top", "bottom", "three_quarter"]
+
+
+## Camera orientation for focus_node. yaw/pitch follow the camera's own
+## rotation_degrees convention: yaw 0 looks down -Z (the "front" view, camera
+## on +Z), yaw 90 looks down -X (camera on +X), negative pitch looks down.
+func _focus_basis(view: String, current: Basis, params: Dictionary) -> Basis:
+	var yaw := 0.0
+	var pitch := 0.0
+	match view:
+		"current":
+			var euler := current.orthonormalized().get_euler()
+			pitch = rad_to_deg(euler.x)
+			yaw = rad_to_deg(euler.y)
+		"front":
+			yaw = 0.0
+		"back":
+			yaw = 180.0
+		"left":
+			yaw = -90.0
+		"right":
+			yaw = 90.0
+		"top":
+			pitch = -89.9
+		"bottom":
+			pitch = 89.9
+		"three_quarter":
+			yaw = 35.0
+			pitch = -25.0
+	if params.has("yaw_degrees"):
+		yaw = optional_float(params, "yaw_degrees", yaw)
+	if params.has("pitch_degrees"):
+		pitch = clampf(optional_float(params, "pitch_degrees", pitch), -89.9, 89.9)
+	return Basis.from_euler(Vector3(deg_to_rad(pitch), deg_to_rad(yaw), 0.0))
+
+
+## World-space bounds of every visible GeometryInstance3D under `node`
+## (lights, probes and other non-geometry visuals are ignored, since their
+## bounds are their range, not their shape). Falls back to a 1 m box at the
+## node's origin when there is no geometry.
+func _collect_world_aabb(node: Node3D) -> Dictionary:
+	var merged := AABB()
+	var count := 0
+	var stack: Array[Node] = [node]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n != node and n is Node3D and not (n as Node3D).visible:
+			continue
+		if n is GeometryInstance3D:
+			var local: AABB = (n as GeometryInstance3D).get_aabb()
+			if local.has_volume() or local.has_surface():
+				var world: AABB = (n as Node3D).global_transform * local
+				merged = world if count == 0 else merged.merge(world)
+				count += 1
+		for child in n.get_children():
+			stack.append(child)
+	if count == 0:
+		merged = AABB(node.global_position - Vector3(0.5, 0.5, 0.5), Vector3.ONE)
+	return {"aabb": merged, "has_geometry": count > 0, "count": count}
+
+
 ## Reports which open scenes and scripts hold unsaved changes. The scene and
 ## script lists come from Godot 4.7 APIs; on older versions they are null
 ## (unknown), never an empty list that would read as "all saved".
+##
+## Before 4.7 the scene list falls back to the editor's scene tabs, which mark
+## unsaved scenes with "(*)". That fallback is used here only — save_all keeps
+## the API-only view, since tab titles refresh a frame late.
 func _get_unsaved_state(_params: Dictionary) -> Dictionary:
-	return success(_collect_unsaved_state())
+	var state := _collect_unsaved_state()
+	if state["unsaved_scenes"] != null:
+		state["unsaved_scenes_source"] = "api"
+		return success(state)
+	var from_tabs: Variant = _unsaved_scenes_from_tabs()
+	if from_tabs == null:
+		return success(state)
+	state["unsaved_scenes"] = from_tabs
+	state["unsaved_scenes_source"] = "scene_tabs"
+	var notes: Array = []
+	for n: Variant in state.get("notes", []):
+		if not str(n).begins_with("unsaved_scenes "):
+			notes.append(n)
+	notes.append("unsaved_scenes was read from the scene tab titles (the \"(*)\" marker) because this Godot has no EditorInterface.get_unsaved_scenes (4.7+). Scenes never saved to a file are counted in untitled_open_scenes, not listed.")
+	state["notes"] = notes
+	return success(state)
+
+
+## Paths of open scenes whose scene tab carries Godot's "(*)" unsaved marker,
+## or null when the tabs cannot be matched to the open scenes reliably (tab
+## bar not found, an empty tab, or a title that does not match its scene).
+func _unsaved_scenes_from_tabs() -> Variant:
+	var base := EditorInterface.get_base_control()
+	if base == null:
+		return null
+	var holders := base.find_children("*", "EditorSceneTabs", true, false)
+	if holders.is_empty():
+		return null
+	var bars := holders[0].find_children("*", "TabBar", true, false)
+	if bars.is_empty():
+		return null
+	var bar := bars[0] as TabBar
+	var open_paths: PackedStringArray = EditorInterface.get_open_scenes()
+	# get_open_scenes() skips tabs without a scene root; the tab bar does not.
+	# Only a one-to-one match lets index i of both refer to the same scene.
+	if bar.tab_count != open_paths.size():
+		return null
+	var unsaved: Array = []
+	for i in bar.tab_count:
+		var title := bar.get_tab_title(i).strip_edges()
+		var dirty := title.ends_with("(*)")
+		var tab_name := title.trim_suffix("(*)").strip_edges().to_lower()
+		var scene_path: String = open_paths[i]
+		if scene_path.is_empty():
+			continue  # untitled scene; reported as untitled_open_scenes
+		# Tab titles are the file name without extension, prefixed with part
+		# of the folder when two open scenes share a name.
+		var base_name := scene_path.get_file().get_basename().to_lower()
+		if not tab_name.contains(base_name):
+			return null
+		if dirty:
+			unsaved.append(normalize_project_path(scene_path))
+	return unsaved
 
 
 func _collect_unsaved_state() -> Dictionary:

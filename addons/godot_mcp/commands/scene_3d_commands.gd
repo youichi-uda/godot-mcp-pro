@@ -403,31 +403,71 @@ func _set_material_3d(params: Dictionary) -> Dictionary:
 	var mesh_inst: MeshInstance3D = node as MeshInstance3D
 	var surface_index: int = optional_int(params, "surface_index", 0)
 
+	# Validate channel names and the save path before building anything.
+	var channels := {}
+	for key: String in ["metallic_texture_channel", "roughness_texture_channel", "ao_texture_channel"]:
+		if params.has(key):
+			var ch := _parse_texture_channel(params[key])
+			if ch < 0:
+				return error_invalid_params("%s must be one of RED, GREEN, BLUE, ALPHA, GRAYSCALE (got '%s')" % [key, params[key]])
+			channels[key] = ch
+	var save_path := optional_string(params, "save_path", "")
+	if not save_path.is_empty():
+		save_path = normalize_project_path(save_path)
+		var ext_guard := guard_expected_extension(save_path, ["tres", "res", "material"], "a material resource")
+		if not ext_guard.is_empty():
+			return ext_guard
+
 	var mat := StandardMaterial3D.new()
+	var missing_textures: Array = []
 
 	# Albedo
 	mat.albedo_color = _parse_color_param(params, "albedo_color", Color.WHITE)
 	if params.has("albedo_texture"):
-		var tex_path: String = params["albedo_texture"]
-		if ResourceLoader.exists(tex_path):
-			mat.albedo_texture = load(tex_path) as Texture2D
+		mat.albedo_texture = _load_texture_param(params, "albedo_texture", missing_textures)
 
 	# PBR
-	mat.metallic = _optional_float(params, "metallic", 0.0)
+	# Godot multiplies the metallic value by the metallic texture, so with the
+	# default metallic of 0 a metallic map would have no effect. When a map is
+	# given and no value is, use 1.0 (as Godot's glTF import does).
+	var has_metallic_map := params.has("metallic_texture") or params.has("orm_texture")
+	mat.metallic = _optional_float(params, "metallic", 1.0 if has_metallic_map else 0.0)
 	mat.roughness = _optional_float(params, "roughness", 1.0)
+
+	# Packed ORM texture (glTF convention): R = ambient occlusion,
+	# G = roughness, B = metallic. Separate *_texture params below override
+	# the corresponding slot.
+	if params.has("orm_texture"):
+		var orm := _load_texture_param(params, "orm_texture", missing_textures)
+		if orm != null:
+			mat.ao_enabled = true
+			mat.ao_texture = orm
+			mat.ao_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
+			mat.roughness_texture = orm
+			mat.roughness_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_GREEN
+			mat.metallic_texture = orm
+			mat.metallic_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_BLUE
 	if params.has("metallic_texture"):
-		var tex_path: String = params["metallic_texture"]
-		if ResourceLoader.exists(tex_path):
-			mat.metallic_texture = load(tex_path) as Texture2D
+		mat.metallic_texture = _load_texture_param(params, "metallic_texture", missing_textures)
 	if params.has("roughness_texture"):
-		var tex_path: String = params["roughness_texture"]
-		if ResourceLoader.exists(tex_path):
-			mat.roughness_texture = load(tex_path) as Texture2D
+		mat.roughness_texture = _load_texture_param(params, "roughness_texture", missing_textures)
+	if params.has("ao_texture"):
+		var ao := _load_texture_param(params, "ao_texture", missing_textures)
+		mat.ao_texture = ao
+		mat.ao_enabled = ao != null
+	if channels.has("metallic_texture_channel"):
+		mat.metallic_texture_channel = channels["metallic_texture_channel"]
+	if channels.has("roughness_texture_channel"):
+		mat.roughness_texture_channel = channels["roughness_texture_channel"]
+	if channels.has("ao_texture_channel"):
+		mat.ao_texture_channel = channels["ao_texture_channel"]
+	if params.has("ao_light_affect"):
+		mat.ao_light_affect = clampf(_optional_float(params, "ao_light_affect", 0.0), 0.0, 1.0)
 	if params.has("normal_texture"):
 		mat.normal_enabled = true
-		var tex_path: String = params["normal_texture"]
-		if ResourceLoader.exists(tex_path):
-			mat.normal_texture = load(tex_path) as Texture2D
+		mat.normal_texture = _load_texture_param(params, "normal_texture", missing_textures)
+	if params.has("normal_scale"):
+		mat.normal_scale = _optional_float(params, "normal_scale", 1.0)
 
 	# Emission
 	if params.has("emission") or params.has("emission_color"):
@@ -436,9 +476,7 @@ func _set_material_3d(params: Dictionary) -> Dictionary:
 		mat.emission_energy_multiplier = _optional_float(params, "emission_energy", 1.0)
 	if params.has("emission_texture"):
 		mat.emission_enabled = true
-		var tex_path: String = params["emission_texture"]
-		if ResourceLoader.exists(tex_path):
-			mat.emission_texture = load(tex_path) as Texture2D
+		mat.emission_texture = _load_texture_param(params, "emission_texture", missing_textures)
 
 	# Transparency
 	if params.has("transparency"):
@@ -466,21 +504,82 @@ func _set_material_3d(params: Dictionary) -> Dictionary:
 			"DISABLED", "2":
 				mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 
-	# Apply
-	var old_mat: Material = mesh_inst.get_surface_override_material(surface_index)
+	# Optionally keep the material as its own resource file, so the scene
+	# references it instead of embedding a copy.
+	var applied: Material = mat
+	if not save_path.is_empty():
+		var dir_err := ensure_parent_dir(save_path)
+		if not dir_err.is_empty():
+			return dir_err
+		var save_err := ResourceSaver.save(mat, save_path)
+		if save_err != OK:
+			return error_internal("Failed to save material to %s: %s" % [save_path, error_string(save_err)])
+		mat.take_over_path(save_path)
+		EditorInterface.get_resource_filesystem().update_file(save_path)
+
+	# Apply. material_override covers every surface (and glTF scenes whose
+	# meshes have several); a surface override covers one surface.
+	var target := optional_string(params, "target", "surface").to_lower()
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action("MCP: Set material on %s" % mesh_inst.name)
-	undo_redo.add_do_method(mesh_inst, "set_surface_override_material", surface_index, mat)
-	undo_redo.add_undo_method(mesh_inst, "set_surface_override_material", surface_index, old_mat)
+	if target == "override":
+		undo_redo.add_do_property(mesh_inst, "material_override", applied)
+		undo_redo.add_undo_property(mesh_inst, "material_override", mesh_inst.material_override)
+	else:
+		var old_mat: Material = mesh_inst.get_surface_override_material(surface_index)
+		undo_redo.add_do_method(mesh_inst, "set_surface_override_material", surface_index, applied)
+		undo_redo.add_undo_method(mesh_inst, "set_surface_override_material", surface_index, old_mat)
 	undo_redo.commit_action()
 
-	return success({
+	var payload := {
 		"node_path": str(root.get_path_to(mesh_inst)),
 		"surface_index": surface_index,
+		"target": "override" if target == "override" else "surface",
 		"albedo_color": str(mat.albedo_color),
 		"metallic": mat.metallic,
 		"roughness": mat.roughness,
-	})
+		"ao_enabled": mat.ao_enabled,
+	}
+	if params.has("orm_texture"):
+		payload["orm_channels"] = {"ao": "RED", "roughness": "GREEN", "metallic": "BLUE"}
+	if not save_path.is_empty():
+		payload["saved_path"] = save_path
+	if not missing_textures.is_empty():
+		payload["missing_textures"] = missing_textures
+		payload["warning"] = "Some textures could not be loaded and were left unset. Import them first (wait_for_import)."
+	return success(payload)
+
+
+## Loads a texture param; records the path in `missing` when it cannot.
+func _load_texture_param(params: Dictionary, key: String, missing: Array) -> Texture2D:
+	var tex_path := str(params.get(key, ""))
+	if tex_path.is_empty():
+		return null
+	if not ResourceLoader.exists(tex_path):
+		missing.append({"param": key, "path": tex_path})
+		return null
+	var tex := load(tex_path) as Texture2D
+	if tex == null:
+		missing.append({"param": key, "path": tex_path, "reason": "not a Texture2D"})
+	return tex
+
+
+## "RED"/"r"/0 ... -> BaseMaterial3D.TextureChannel, or -1 when unknown.
+func _parse_texture_channel(value: Variant) -> int:
+	# JSON numbers arrive as floats; compare them as whole numbers.
+	var v := str(int(value)) if (value is float or value is int) else str(value).strip_edges().to_upper()
+	match v:
+		"RED", "R", "0":
+			return BaseMaterial3D.TEXTURE_CHANNEL_RED
+		"GREEN", "G", "1":
+			return BaseMaterial3D.TEXTURE_CHANNEL_GREEN
+		"BLUE", "B", "2":
+			return BaseMaterial3D.TEXTURE_CHANNEL_BLUE
+		"ALPHA", "A", "3":
+			return BaseMaterial3D.TEXTURE_CHANNEL_ALPHA
+		"GRAYSCALE", "GREYSCALE", "GRAY", "4":
+			return BaseMaterial3D.TEXTURE_CHANNEL_GRAYSCALE
+	return -1
 
 
 ## ─── 4. setup_environment ─────────────────────────────────────────────────

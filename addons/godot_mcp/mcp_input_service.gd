@@ -205,6 +205,14 @@ func _dispatch_next_sequence_event() -> void:
 	if _sequence_queue.is_empty():
 		return
 	var event_data: Dictionary = _sequence_queue.pop_front()
+	if str(event_data.get("type", "")) == "wait":
+		# {"type": "wait", "frames": N}: hold the next event back N extra frames
+		# on top of the sequence's frame_delay. Without "frames" it waits 30.
+		_sequence_frames_waited = -maxi(int(event_data.get("frames", 30)), 0)
+		if _sequence_queue.is_empty() and not _sequence_ack_id.is_empty():
+			_write_input_ack(_sequence_ack_id)
+			_sequence_ack_id = ""
+		return
 	var event := _create_event(event_data)
 	if event != null:
 		_dispatch_event(event, event_data)
@@ -341,6 +349,9 @@ func _create_event(data: Dictionary) -> InputEvent:
 			return _create_mouse_motion_event(data)
 		"action":
 			return _create_action_event(data)
+		"wait":
+			# A pause step, handled by the sequence player; it has no input event.
+			return null
 		_:
 			push_warning("[MCP Input] Unknown event type: %s" % type)
 			return null

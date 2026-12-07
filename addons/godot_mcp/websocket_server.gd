@@ -5,6 +5,16 @@ extends Node
 ## Connects to multiple Node.js MCP server instances on ports 6505-6514.
 ## Each Claude Code session gets its own port; Godot talks to all of them.
 ## Ports 6505-6509: MCP servers (stdio), 6510-6514: CLI tool connections.
+##
+## Limiting which servers this editor talks to (see README, "One editor, one
+## server"):
+## - Project setting godot_mcp_pro/allowed_ports (or env GODOT_MCP_ALLOWED_PORTS),
+##   e.g. "6506" or "6506,6507": only these ports are dialled.
+## - A server started with GODOT_MCP_EXCLUSIVE=1 marks its registry entry
+##   exclusive; while such a server is announced, the editor talks to it alone
+##   (the lowest such port if there are several).
+## - A server started with GODOT_MCP_PROJECT=<project dir> is only dialled by
+##   the editor that has that project open.
 
 signal client_connected()
 signal client_disconnected()
@@ -41,6 +51,7 @@ const MAX_RECONNECT_INTERVAL := 30.0
 ## behind by a server that crashed, and is not dialled again until a server
 ## writes a new entry for it.
 const MAX_REGISTERED_FAILURES := 5
+const ALLOWED_PORTS_SETTING := "godot_mcp_pro/allowed_ports"
 
 # Per-port connection state
 var _peers: Dictionary = {}  # port -> WebSocketPeer
@@ -60,11 +71,15 @@ var _registered: Dictionary = {}  # port -> String (entry contents, to spot a ne
 var _registry_timer: float = 0.0
 var _retry_delay: Dictionary = {}  # port -> float (current reconnect interval)
 var _fail_streak: Dictionary = {}  # port -> int (dials in a row that never reached OPEN)
+var _entry_info: Dictionary = {}  # port -> {"exclusive": bool, "project": String} from the registry
+var _allowed_ports: Dictionary = {}  # port -> true; empty = every port allowed
+var _project_dir: String = ""
 
 
 func start_server() -> void:
 	_running = true
 	_auth_token = _prepare_auth_token()
+	_project_dir = _normalize_project_dir(ProjectSettings.globalize_path("res://"))
 	_registered.clear()
 	_refresh_registry()
 	for p in range(BASE_PORT, MAX_PORT + 1):
@@ -98,6 +113,7 @@ func stop_server() -> void:
 	_retry_delay.clear()
 	_fail_streak.clear()
 	_registered.clear()
+	_entry_info.clear()
 	print("[MCP] WebSocket client stopped")
 
 
@@ -191,11 +207,105 @@ func _refresh_registry() -> void:
 			_fail_streak[p] = 0
 			_timers[p] = RECONNECT_INTERVAL
 	_registered = found
+	_entry_info.clear()
+	for p: int in found:
+		_entry_info[p] = _parse_entry(str(found[p]))
+	_allowed_ports = _read_allowed_ports()
+	_drop_unpermitted_connections()
+
+
+## Registry entry {"pid","port"[,"exclusive"][,"project"]} -> the parts that
+## decide whether this editor may dial it. Unreadable entries claim nothing.
+func _parse_entry(text: String) -> Dictionary:
+	var info := {"exclusive": false, "project": ""}
+	var data: Variant = JSON.parse_string(text)
+	if data is Dictionary:
+		info["exclusive"] = bool((data as Dictionary).get("exclusive", false))
+		var project: Variant = (data as Dictionary).get("project", "")
+		if project is String:
+			info["project"] = _normalize_project_dir(project)
+	return info
+
+
+func _normalize_project_dir(path: String) -> String:
+	var d := path.strip_edges().replace("\\", "/")
+	if d.get_file().to_lower() == "project.godot":
+		d = d.get_base_dir()
+	d = d.trim_suffix("/")
+	# Windows and macOS file systems ignore case.
+	if OS.get_name() == "Windows" or OS.get_name() == "macOS":
+		d = d.to_lower()
+	return d
+
+
+## Ports from the allowed_ports project setting or GODOT_MCP_ALLOWED_PORTS
+## (environment wins). Empty when neither is set.
+func _read_allowed_ports() -> Dictionary:
+	var raw := ""
+	if ProjectSettings.has_setting(ALLOWED_PORTS_SETTING):
+		raw = str(ProjectSettings.get_setting(ALLOWED_PORTS_SETTING))
+	if OS.has_environment("GODOT_MCP_ALLOWED_PORTS"):
+		raw = OS.get_environment("GODOT_MCP_ALLOWED_PORTS")
+	var ports := {}
+	for part: String in raw.replace(";", ",").replace(" ", ",").split(",", false):
+		if part.strip_edges().is_valid_int():
+			var p := part.strip_edges().to_int()
+			if p >= BASE_PORT and p <= MAX_PORT:
+				ports[p] = true
+	return ports
+
+
+## The exclusive server this editor is bound to, or -1 when none claims it.
+func _exclusive_port() -> int:
+	var best := -1
+	for p: int in _entry_info:
+		var info: Dictionary = _entry_info[p]
+		if not info["exclusive"] or not _project_matches(p):
+			continue
+		if _fail_streak.get(p, 0) >= MAX_REGISTERED_FAILURES:
+			continue  # left behind by a crashed server
+		if best == -1 or p < best:
+			best = p
+	return best
+
+
+func _project_matches(p: int) -> bool:
+	var info: Dictionary = _entry_info.get(p, {})
+	var project: String = info.get("project", "")
+	return project.is_empty() or project == _project_dir
+
+
+## Whether this editor may talk to port p at all, before registry/backoff.
+func _is_permitted(p: int) -> bool:
+	if not _allowed_ports.is_empty():
+		return _allowed_ports.has(p)
+	if not _project_matches(p):
+		return false
+	var exclusive := _exclusive_port()
+	return exclusive == -1 or exclusive == p
+
+
+## Closes connections the rules above no longer allow — for example when an
+## exclusive server appears after this editor already joined another one.
+func _drop_unpermitted_connections() -> void:
+	for p: int in _connected.keys():
+		if not _connected[p] or _is_permitted(p):
+			continue
+		var ws: WebSocketPeer = _peers.get(p)
+		if ws:
+			ws.close(4002, "Editor is bound to another MCP server")
+		print("[MCP] Leaving port %d: this editor is bound to another MCP server (allowed_ports / exclusive server)" % p)
+		_connected[p] = false
+		_peers[p] = null
+		_timers[p] = 0.0
+		client_disconnected.emit()
 
 
 ## Without a registry (servers older than v1.17.2, or a temp folder we cannot
 ## see) every port is tried. With one, only announced ports are.
 func _may_dial(p: int) -> bool:
+	if not _is_permitted(p):
+		return false
 	if not _registry_active:
 		return true
 	return _registered.has(p) and _fail_streak.get(p, 0) < MAX_REGISTERED_FAILURES

@@ -10,6 +10,7 @@ func get_commands() -> Dictionary:
 		"edit_resource": _edit_resource,
 		"create_resource": _create_resource,
 		"get_resource_preview": _get_resource_preview,
+		"wait_for_import": _wait_for_import,
 	}
 
 
@@ -214,3 +215,160 @@ func _get_resource_preview(params: Dictionary) -> Dictionary:
 		"format": "png",
 		"path": path,
 	})
+
+
+## ── wait_for_import ───────────────────────────────────────────────────────
+## Files Godot loads directly, with no import step and no .import file.
+const _NATIVE_EXTENSIONS := [
+	"tres", "res", "tscn", "scn", "gd", "gdshader", "gdshaderinc", "cs",
+	"json", "cfg", "txt", "md", "godot", "uid", "gdextension", "translation",
+]
+
+
+## Triggers a filesystem scan and waits until every given file is imported
+## (its .import exists, the imported files exist, and the source md5 recorded
+## in .godot/imported/<file>-<hash>.md5 matches the file on disk) and the
+## editor is idle (no scan, no progress dialog). If the editor goes idle with
+## files still pending, it rescans once, then asks for those files to be
+## imported directly.
+func _wait_for_import(params: Dictionary) -> Dictionary:
+	var raw: Variant = params.get("paths", [])
+	if raw is String:
+		raw = [raw]
+	if not raw is Array or (raw as Array).is_empty():
+		return error_invalid_params("paths must be a non-empty array of res:// file paths")
+	var paths: Array[String] = []
+	for item: Variant in raw:
+		if not item is String or (item as String).is_empty():
+			return error_invalid_params("paths must contain only non-empty strings")
+		var np := normalize_project_path(item as String)
+		if not np.begins_with("res://"):
+			return error_invalid_params("'%s' is not inside the project (res://)" % item)
+		if np not in paths:
+			paths.append(np)
+
+	var timeout_sec := clampf(optional_float(params, "timeout_sec", 60.0), 1.0, 600.0)
+	var fs := EditorInterface.get_resource_filesystem()
+	var start := Time.get_ticks_msec()
+	var deadline := start + int(timeout_sec * 1000.0)
+	if optional_bool(params, "scan", true) and not fs.is_scanning():
+		fs.scan()
+
+	var rescanned := false
+	var reimport_requested := false
+	var idle_since := -1
+	var files := {}
+	var all_done := false
+	var busy := {}
+	while true:
+		files = {}
+		all_done = true
+		for path in paths:
+			var status := _import_status(path)
+			files[path] = status
+			if status["state"] != "imported" and status["state"] != "ready":
+				all_done = false
+		busy = get_editor_busy_state()
+		var now := Time.get_ticks_msec()
+		if busy["busy"]:
+			idle_since = -1
+		elif idle_since < 0:
+			idle_since = now
+		# Require a short idle spell: a scan finishing and the import it
+		# triggers starting are not always the same frame.
+		if all_done and idle_since >= 0 and now - idle_since >= 300:
+			break
+		if now >= deadline:
+			break
+		if not all_done and idle_since >= 0 and now - idle_since > 1500:
+			if not rescanned:
+				rescanned = true
+				idle_since = -1
+				fs.scan()
+			elif not reimport_requested:
+				reimport_requested = true
+				idle_since = -1
+				var pending := PackedStringArray()
+				for path in paths:
+					if files[path]["state"] in ["pending", "stale"]:
+						pending.append(path)
+				if not pending.is_empty():
+					fs.reimport_files(pending)
+		await get_tree().create_timer(0.1).timeout
+
+	var done: bool = all_done and not bool(busy.get("busy", false))
+	var result := {
+		"all_imported": done,
+		"timed_out": not done,
+		"waited_ms": Time.get_ticks_msec() - start,
+		"files": files,
+		"rescanned": rescanned,
+		"reimport_requested": reimport_requested,
+		"editor_busy": busy,
+	}
+	if not done:
+		result["suggestion"] = "Check the paths exist inside the project, look at get_editor_errors for import errors, or raise timeout_sec."
+	return success(result)
+
+
+## {state, reason?, importer?} for one file. state is one of:
+## imported (import done and up to date), ready (needs no import),
+## pending, stale (imported from an older version of the file),
+## failed (Godot marked the import invalid), missing (no such file).
+func _import_status(path: String) -> Dictionary:
+	if not FileAccess.file_exists(path):
+		return {"state": "missing", "reason": "file does not exist"}
+	var import_path := path + ".import"
+	if not FileAccess.file_exists(import_path):
+		if path.get_extension().to_lower() in _NATIVE_EXTENSIONS:
+			var known := not EditorInterface.get_resource_filesystem().get_file_type(path).is_empty()
+			if known:
+				return {"state": "ready"}
+			return {"state": "pending", "reason": "not yet in the editor filesystem"}
+		return {"state": "pending", "reason": "no .import file yet"}
+
+	var cfg := ConfigFile.new()
+	if cfg.load(import_path) != OK:
+		return {"state": "pending", "reason": ".import file not readable yet"}
+	var importer := str(cfg.get_value("remap", "importer", ""))
+	if importer == "keep" or importer == "skip":
+		return {"state": "ready", "importer": importer}
+	if cfg.has_section_key("remap", "valid") and not bool(cfg.get_value("remap", "valid", true)):
+		return {"state": "failed", "importer": importer, "reason": "Godot marked the import invalid (see get_editor_errors)"}
+
+	var dest_files: Variant = cfg.get_value("deps", "dest_files", [])
+	if dest_files is Array or dest_files is PackedStringArray:
+		for dest: Variant in dest_files:
+			if not FileAccess.file_exists(str(dest)):
+				return {"state": "pending", "importer": importer, "reason": "imported file %s not written yet" % dest}
+
+	var md5_path := _import_md5_path(path, dest_files)
+	if md5_path.is_empty() or not FileAccess.file_exists(md5_path):
+		return {"state": "pending", "importer": importer, "reason": "no import md5 record yet"}
+	var recorded := ""
+	var text := FileAccess.get_file_as_string(md5_path)
+	var re := RegEx.new()
+	re.compile("source_md5\\s*=\\s*\"([0-9a-fA-F]+)\"")
+	var m := re.search(text)
+	if m != null:
+		recorded = m.get_string(1).to_lower()
+	if recorded.is_empty():
+		return {"state": "pending", "importer": importer, "reason": "import md5 record has no source_md5"}
+	if recorded != FileAccess.get_md5(path).to_lower():
+		return {"state": "stale", "importer": importer, "reason": "file changed since it was last imported"}
+	return {"state": "imported", "importer": importer}
+
+
+## .godot/imported/<file>-<md5 of res path>.md5, as Godot's import base
+## path. Falls back to the prefix of the first imported file.
+func _import_md5_path(path: String, dest_files: Variant) -> String:
+	var computed := "res://.godot/imported/%s-%s.md5" % [path.get_file(), path.md5_text()]
+	if FileAccess.file_exists(computed):
+		return computed
+	if (dest_files is Array or dest_files is PackedStringArray) and dest_files.size() > 0:
+		var first := str(dest_files[0])
+		var prefix_len := path.get_file().length() + 1 + 32
+		var file_name := first.get_file()
+		if file_name.length() >= prefix_len:
+			return first.get_base_dir().path_join(file_name.substr(0, prefix_len) + ".md5")
+	return computed

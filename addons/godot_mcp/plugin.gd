@@ -187,6 +187,19 @@ func _register_project_settings() -> void:
 	})
 	ProjectSettings.set_as_basic(KEY, true)
 
+	# Empty (the default) keeps the usual behaviour: talk to every server.
+	const PORTS_KEY := "godot_mcp_pro/allowed_ports"
+	if not ProjectSettings.has_setting(PORTS_KEY):
+		ProjectSettings.set_setting(PORTS_KEY, "")
+	ProjectSettings.set_initial_value(PORTS_KEY, "")
+	ProjectSettings.add_property_info({
+		"name": PORTS_KEY,
+		"type": TYPE_STRING,
+		"hint": PROPERTY_HINT_PLACEHOLDER_TEXT,
+		"hint_string": "e.g. 6506 — only connect to these MCP server ports (comma-separated). Empty: all.",
+	})
+	ProjectSettings.set_as_basic(PORTS_KEY, true)
+
 
 func _inject_autoloads() -> void:
 	_session_injected_autoloads.clear()

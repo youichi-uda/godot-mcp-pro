@@ -1171,6 +1171,87 @@ func await_input_payload_consumed(path: String, timeout_sec: float = 1.0) -> boo
 	return Time.get_ticks_msec() < deadline_ms
 
 
+## ── Editor busy state (filesystem scan / import progress) ─────────────────
+## Import and other long editor tasks show Godot's ProgressDialog ("(Re)Importing
+## Assets"). While it is up the editor still runs frames (the dialog pumps the
+## main loop), so MCP commands keep executing — and a screenshot taken then
+## captures the dialog. These helpers let commands wait for it to go away.
+
+static var _progress_dialog_cache: Array = []
+static var _progress_dialog_searched_ms := -1000000
+
+
+func _progress_dialog_nodes() -> Array:
+	var alive: Array = []
+	for n: Variant in _progress_dialog_cache:
+		if is_instance_valid(n):
+			alive.append(n)
+	# Walking the whole editor tree is not free, so when no dialog was found
+	# the search is repeated at most every 10 seconds.
+	if alive.is_empty() and is_inside_tree() and Time.get_ticks_msec() - _progress_dialog_searched_ms > 10000:
+		_progress_dialog_searched_ms = Time.get_ticks_msec()
+		# ProgressDialog is an internal editor class; find_children matches it
+		# by class name whatever it derives from (a popup window or an embedded
+		# control, depending on the Godot version). It is created once per
+		# editor session, so it is cached.
+		for n in get_tree().root.find_children("*", "ProgressDialog", true, false):
+			alive.append(n)
+	_progress_dialog_cache = alive
+	return alive
+
+
+## {busy, scanning, progress_dialog_visible}. busy is true while the
+## filesystem is being scanned or a progress dialog (import, etc.) is shown.
+func get_editor_busy_state() -> Dictionary:
+	var fs := EditorInterface.get_resource_filesystem()
+	var scanning := fs != null and fs.is_scanning()
+	var dialog_visible := false
+	for n: Variant in _progress_dialog_nodes():
+		if is_instance_valid(n) and bool((n as Object).get("visible")):
+			dialog_visible = true
+			break
+	return {
+		"busy": scanning or dialog_visible,
+		"scanning": scanning,
+		"progress_dialog_visible": dialog_visible,
+	}
+
+
+## Waits until the editor has not been busy for `settle_sec`, or until
+## `timeout_sec` passes. Returns {idle: bool, waited_ms: int, last_state}.
+## After any wait, two frames are let through so the next capture no longer
+## shows the dialog.
+func wait_for_editor_idle(timeout_sec: float, settle_sec: float = 0.3) -> Dictionary:
+	var start := Time.get_ticks_msec()
+	var deadline := start + int(timeout_sec * 1000.0)
+	var state := get_editor_busy_state()
+	if not state["busy"] and settle_sec <= 0.0:
+		return {"idle": true, "waited_ms": 0, "last_state": state}
+	var idle_since := start if not state["busy"] else -1
+	var waited := false
+	while true:
+		var now := Time.get_ticks_msec()
+		if idle_since >= 0 and now - idle_since >= int(settle_sec * 1000.0):
+			break
+		if now >= deadline:
+			break
+		waited = true
+		await get_tree().create_timer(0.1).timeout
+		state = get_editor_busy_state()
+		if state["busy"]:
+			idle_since = -1
+		elif idle_since < 0:
+			idle_since = Time.get_ticks_msec()
+	if waited:
+		await get_tree().process_frame
+		await get_tree().process_frame
+	return {
+		"idle": not state["busy"],
+		"waited_ms": Time.get_ticks_msec() - start,
+		"last_state": state,
+	}
+
+
 ## Find node by path in edited scene
 func find_node_by_path(node_path: String) -> Node:
 	var root := get_edited_root()

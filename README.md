@@ -1,6 +1,6 @@
 # Godot MCP Pro
 
-Premium MCP (Model Context Protocol) server for AI-powered Godot game development. Connects AI assistants like Claude directly to your Godot editor with **190 powerful tools**.
+Premium MCP (Model Context Protocol) server for AI-powered Godot game development. Connects AI assistants like Claude directly to your Godot editor with **193 powerful tools**.
 
 ## See it in action
 
@@ -66,15 +66,28 @@ Add to your `.mcp.json`:
 }
 ```
 
+#### Optional environment variables
+
+| Variable | Effect |
+|---|---|
+| `GODOT_MCP_PORT` | Bind exactly this port instead of the first free one in 6505-6509 |
+| `GODOT_MCP_CONNECT_WAIT_MS` | When a tool is called before the editor has connected (e.g. right after the server starts), wait up to this many ms for it instead of failing at once (default `0`). The `wait_for_editor` tool does the same on demand. |
+| `GODOT_MCP_EXCLUSIVE` | `1`: claim the editor. While this server runs, a Godot editor (plugin v1.19.0+) talks to it alone and leaves other MCP servers. If several servers claim, the lowest port wins. |
+| `GODOT_MCP_PROJECT` | Project directory (or its `project.godot`). Only the editor with this project open connects to this server. Combine with `GODOT_MCP_EXCLUSIVE` when several editors are open. |
+
+#### One editor, one server
+
+By default the editor plugin connects to **every** MCP server it finds (one per client session), so two sessions can drive the same editor. To bind an editor to a single server, either start that server with `GODOT_MCP_EXCLUSIVE=1` (and `GODOT_MCP_PROJECT`), or set the project setting **`godot_mcp_pro/allowed_ports`** (e.g. `6506`, comma-separated for several; env `GODOT_MCP_ALLOWED_PORTS` on the editor overrides it). `allowed_ports` takes precedence over exclusive claims. Pin the server's port with `GODOT_MCP_PORT` when you use `allowed_ports`.
+
 ### 4. Choose Your Mode
 
 Godot MCP Pro offers four modes to fit any client's tool limit:
 
 | Mode | Tools | Best For |
 |------|-------|----------|
-| **Full** (default) | 190 | Claude Code, Cline, VS Code Copilot, Cursor |
+| **Full** (default) | 193 | Claude Code, Cline, VS Code Copilot, Cursor |
 | **3D** (`--3d`) | 100 | Antigravity and other 100-tool-limit clients needing 3D |
-| **Lite** (`--lite`) | 88 | Windsurf, JetBrains Junie, Gemini CLI |
+| **Lite** (`--lite`) | 89 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode, local LLMs with small context |
 
 `--3d` includes the core tools plus physics, AnimationTree and navigation, but omits `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text` and `show_editor_dock` to stay within the 100-tool cap.
@@ -144,7 +157,7 @@ The CLI connects directly to the Godot editor plugin via WebSocket. It requires:
 
 Open your Godot project with the plugin enabled, then use Claude Code to interact with the editor.
 
-## All 190 Tools
+## All 193 Tools
 
 ### Project Tools (10)
 | Tool | Description |
@@ -213,7 +226,7 @@ Open your Godot project with the plugin enabled, then use Claude Code to interac
 |------|-------------|
 | `get_editor_errors` | Get errors and stack traces |
 | `get_output_log` | Get output panel content |
-| `get_editor_screenshot` | Capture editor viewport |
+| `get_editor_screenshot` | Capture the editor window, or only the 3D/2D viewport; waits for imports/progress dialogs to finish first |
 | `get_game_screenshot` | Capture running game |
 | `execute_editor_script` | Run arbitrary GDScript in editor |
 | `clear_output` | Clear output panel |
@@ -224,7 +237,7 @@ Open your Godot project with the plugin enabled, then use Claude Code to interac
 | `set_auto_dismiss` | Auto-dismiss blocking editor dialogs ("Reload from disk?" etc.) |
 | `get_editor_camera` | Get 3D editor camera position/rotation/FOV (+ snap settings on 4.6+) |
 | `set_editor_camera` | Move the 3D editor camera to frame a view |
-| `get_unsaved_state` | Report open scenes/scripts with unsaved changes (unsaved lists need Godot 4.7+) |
+| `get_unsaved_state` | Report open scenes/scripts with unsaved changes (unsaved scripts need Godot 4.7+; before 4.7 unsaved scenes are read from the scene tabs) |
 | `save_all` | Save all open scenes and modified script buffers, report what was saved (scripts need Godot 4.7+) |
 | `show_editor_dock` | Bring an editor dock or main screen to the front (2D, 3D, Script, Game, FileSystem, Inspector, Output, ...), or list them when called without a name (docks other than main screens need Godot 4.6+) |
 
@@ -335,13 +348,14 @@ Open your Godot project with the plugin enabled, then use Claude Code to interac
 | `export_patch_pck` | Export a patch PCK with only files changed since given base packs |
 | `get_export_info` | Export-related project info |
 
-### Resource Tools (4)
+### Resource Tools (5)
 | Tool | Description |
 |------|-------------|
 | `read_resource` | Read .tres resource properties |
 | `edit_resource` | Edit resource properties |
 | `create_resource` | Create new .tres resource |
 | `get_resource_preview` | Get resource thumbnail |
+| `wait_for_import` | Scan and wait until given files are imported (per-file state, timeout) |
 
 ### Physics Tools (6)
 | Tool | Description |
@@ -353,17 +367,18 @@ Open your Godot project with the plugin enabled, then use Claude Code to interac
 | `setup_physics_body` | Configure physics body properties |
 | `get_collision_info` | Get collision shape details |
 
-### 3D Scene Tools (8)
+### 3D Scene Tools (9)
 | Tool | Description |
 |------|-------------|
 | `add_mesh_instance` | Add MeshInstance3D with primitive mesh |
 | `setup_lighting` | Add/configure light nodes (contact shadows on Godot 4.8+) |
-| `set_material_3d` | Set StandardMaterial3D properties |
+| `set_material_3d` | Set StandardMaterial3D properties (incl. packed ORM texture, AO, texture channels, save as .tres) |
 | `setup_environment` | Configure WorldEnvironment |
 | `setup_camera_3d` | Configure Camera3D properties |
 | `add_gridmap` | Set up GridMap node |
 | `get_gridmap_info` | Inspect a GridMap: MeshLibrary, bounds, per-item counts, filtered cells (octant summary on 4.7+) |
 | `add_trail_3d` | Add a Trail3D ribbon drawn behind a moving object (Godot 4.8+) |
+| `focus_node` | Point the 3D editor camera at a node so it fills the view (preset angles, fill ratio) |
 
 ### Particle Tools (5)
 | Tool | Description |
@@ -440,6 +455,11 @@ Open your Godot project with the plugin enabled, then use Claude Code to interac
 | `get_android_preset_info` | Read an Android export preset's package name/export path |
 | `deploy_to_android` | Export APK, install via adb and launch (like Remote Deploy) |
 
+### Connection Tools (1)
+| Tool | Description |
+|------|-------------|
+| `wait_for_editor` | Wait until the Godot editor has connected to this server (server-side, timeout) |
+
 ## Key Features
 
 - **UndoRedo Integration**: All node/property operations support Ctrl+Z
@@ -482,7 +502,7 @@ Open your Godot project with the plugin enabled, then use Claude Code to interac
 | Other | 0 | 0 | 9 | 5 | 5 | 2 | 1 |
 | Headless | **3** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Android Deploy | **3** | 0 | 0 | 0 | 0 | 0 | 0 |
-| **Total** | **190** | ~30 | **32** | **39** | **13** | **19** | **10** |
+| **Total** | **193** | ~30 | **32** | **39** | **13** | **19** | **10** |
 
 ### Feature Matrix
 

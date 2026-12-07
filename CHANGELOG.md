@@ -4,6 +4,26 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ---
 
+## v1.19.0 — 2026-12-07
+
+Found while chaining MCP Pro servers into an asset pipeline (import a model and its textures, build a scene, take a screenshot) on Godot 4.5.1. **Update the server together with the addon.** Verified in a running Godot 4.5.1 editor (`wait_for_editor`, `wait_for_import`, `set_material_3d` with `orm_texture` and `save_path`, `focus_node`, `get_editor_screenshot` with `source: "viewport_3d"`); the addon loads on 4.4.1, 4.5.1, 4.6.2 and 4.8 beta 5. Not yet verified live: `create_scene` with `force: true` on an open scene, and `GODOT_MCP_EXCLUSIVE` / `GODOT_MCP_PROJECT`.
+
+### Added — new tools (190 → 193)
+- **`focus_node`** — points a 3D editor viewport camera at a node so the bounds of all visible geometry under it fill a chosen fraction of the frame (`fill`, default 0.8), from the current angle or a preset `view` (`front`, `three_quarter`, `top`, ...) or explicit yaw/pitch. Switches to the 3D screen and waits two frames so a following screenshot shows it.
+- **`wait_for_import`** — triggers a filesystem scan and waits until the given files are imported and up to date (`.import`, imported files, and the source md5 Godot records in `.godot/imported/*.md5`) and the editor is idle. Rescans once and then requests reimport if the editor idles with files pending. Per-file state; an error result on timeout.
+- **`wait_for_editor`** (server-side) — waits until the editor plugin has connected, instead of retrying calls that fail with "not connected".
+
+### Changed
+- **`get_editor_screenshot`** waits (up to `idle_timeout_sec`, default 20 s) while the filesystem is scanning or a progress dialog such as "(Re)Importing Assets" is open, so it no longer captures that dialog; `wait_for_idle: false` restores the old behaviour. New `source` option captures only the 3D or 2D viewport.
+- **`create_scene` with `force: true`** now overwrites a scene that is open in the editor, as its description said, and reloads that tab from the new file (unsaved edits in it are discarded; the response has `reloaded_open_scene`). Without `force` the open-scene guard is unchanged.
+- **`set_material_3d`**: `orm_texture` (packed R=AO, G=roughness, B=metallic), `ao_texture`, `ao_texture_channel`, `ao_light_affect`, `metallic_texture_channel`, `roughness_texture_channel`, `normal_scale`, `target: "override"` (sets `material_override`), `save_path` (saves the material as `.tres`). With a metallic map and no `metallic` value, metallic now defaults to 1.0 so the map takes effect. Textures that cannot be loaded are listed in `missing_textures`.
+- **`simulate_sequence`** accepts pause steps `{"type": "wait", "frames": N}` (default 30 frames) on top of `frame_delay`.
+- **`get_unsaved_state`** on Godot < 4.7 reads `unsaved_scenes` from the scene tabs' "(*)" marker instead of returning null (`unsaved_scenes_source` says which source was used).
+- **Connection**: `GODOT_MCP_CONNECT_WAIT_MS` makes a tool call wait for the editor to dial in instead of failing at once (default 0, unchanged).
+- **One editor, one server**: project setting `godot_mcp_pro/allowed_ports` (env `GODOT_MCP_ALLOWED_PORTS`) limits the ports the editor connects to; a server started with `GODOT_MCP_EXCLUSIVE=1` claims the editor (it drops other servers while the claim stands), and `GODOT_MCP_PROJECT` limits a server to the editor with that project open. See README.
+
+---
+
 ## v1.18.1 — 2026-12-02
 
 **Patch** — fixes instanced scenes being saved with duplicated children. **Update the addon** (server unchanged apart from the version number).

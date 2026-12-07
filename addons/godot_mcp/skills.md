@@ -208,7 +208,7 @@ After creating or significantly modifying scripts, use `reload_project` to ensur
 ### Save Frequently
 Call `save_scene` after making significant changes. Unsaved changes can be lost if the editor reloads.
 
-Before editing files that are open in the editor, or when finishing a task, call `get_unsaved_state` to see what is unsaved, then `save_all` to save every open scene and modified script buffer. On Godot 4.5/4.6 the unsaved lists are `null` (unknown, not "all saved") and only scenes are saved; scenes that were never saved need `save_scene` with a path.
+Before editing files that are open in the editor, or when finishing a task, call `get_unsaved_state` to see what is unsaved, then `save_all` to save every open scene and modified script buffer. On Godot 4.5/4.6 `unsaved_scenes` is read from the scene tabs' "(*)" marker (`unsaved_scenes_source: "scene_tabs"`) and is `null` only when the tabs cannot be matched; `unsaved_scripts` is `null` (unknown, not "all saved") and only scenes are saved; scenes that were never saved need `save_scene` with a path.
 
 ## Analysis & Debugging Tools
 

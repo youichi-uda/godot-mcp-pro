@@ -54,9 +54,15 @@ func _create_scene(params: Dictionary) -> Dictionary:
 		return result[1]
 	var path: String = result[0]
 
-	var guard := guard_offline_scene_save(path)
-	if not guard.is_empty():
-		return guard
+	var force: bool = optional_bool(params, "force", false)
+	# An open scene is only overwritten with force=true; the editor tab is then
+	# reloaded from the new file below, discarding its unsaved edits. Without
+	# force the guard keeps refusing, as before.
+	var was_open := is_scene_path_open(path)
+	if not force:
+		var guard := guard_offline_scene_save(path)
+		if not guard.is_empty():
+			return guard
 
 	var root_type: String = optional_string(params, "root_type", "Node2D")
 	var root_name: String = optional_string(params, "root_name", "")
@@ -72,7 +78,6 @@ func _create_scene(params: Dictionary) -> Dictionary:
 	if not ClassDB.can_instantiate(root_type):
 		return error_invalid_params("'%s' is abstract and cannot be instantiated" % root_type)
 
-	var force: bool = optional_bool(params, "force", false)
 	if not force and FileAccess.file_exists(path):
 		return error_conflict(
 			"Scene '%s' already exists" % path,
@@ -106,7 +111,18 @@ func _create_scene(params: Dictionary) -> Dictionary:
 	# Refresh filesystem
 	EditorInterface.get_resource_filesystem().scan()
 
-	return success({"path": path, "root_type": root_type, "root_name": root_name})
+	var payload := {"path": path, "root_type": root_type, "root_name": root_name}
+	if was_open:
+		# The editor still holds the old tree for this path; saving it later
+		# would write the old scene back over the new file. Reload the tab
+		# from disk so the editor shows (and saves) the new scene.
+		# Replace the cached PackedScene first, so the reload cannot pick up
+		# the old tree from the resource cache.
+		ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
+		EditorInterface.reload_scene_from_path(path)
+		payload["reloaded_open_scene"] = true
+		payload["note"] = "The scene was open in the editor; its tab was reloaded from the new file and any unsaved edits in it were discarded."
+	return success(payload)
 
 
 func _open_scene(params: Dictionary) -> Dictionary:
