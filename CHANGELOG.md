@@ -4,6 +4,19 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ---
 
+## v1.20.1 — 2026-12-08
+
+Packaging release: the download zip now includes **`godot-mcp-pro.mcpb`**, a Claude Desktop extension bundle. No changes to the addon or the server code since v1.20.0; see v1.20.0 below for the last feature and fix release.
+
+### Added
+- **`godot-mcp-pro.mcpb`** at the root of the release zip: double-click it (or open it from Claude Desktop's Extensions settings) to install the MCP server in one step, with no Node.js install and no `claude_desktop_config.json` editing (Claude Desktop ships its own Node). Install options: tool mode (full / 3d / lite / minimal), an optional fixed port (blank = auto-scan 6505-6509) and an optional connection token. You still copy `addons/godot_mcp` into your project and enable the plugin. Other clients (Claude Code, Cursor, ...) keep using `server/` as before.
+
+### Verified
+- Installed from the `.mcpb` in Claude Desktop on Windows on 2026-12-08 and used with Godot 4.6.2 in full mode (the server connected to the editor and tools ran).
+- **Not verified here:** switching the tool mode (lite and others) in the extension settings; macOS and Linux installs.
+
+---
+
 ## v1.20.0 — 2026-12-08
 
 Two community contributions: a fix for committed MCP autoloads being removed on every editor close (#48, PR #50 by **@nidarian**) and a new `run_gut_tests` tool for GUT unit tests (#44, PR #47 by **@aallnneess**). Thank you both. **Update the addon and the server** (the new tool needs both).
