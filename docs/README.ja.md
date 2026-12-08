@@ -20,6 +20,7 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 >
 > - **Buy Me a Coffee**: <https://buymeacoffee.com/y1uda/extras>
 > - **itch.io**: <https://y1uda.itch.io/godot-mcp-pro>
+> - **BOOTH で購入（円）· ¥2,300**: <https://abyo-software.booth.pm/items/9326282>
 >
 > 有料zipには、アドオン、ビルド済みJavaScriptを含む`server/`ディレクトリ、`INSTALL.md`、AIクライアント向けの手順書が含まれています。このリポジトリをクローンして`server/`フォルダが見当たらなくても、**それは想定どおりです** — 上記いずれかのリンクからフルパッケージを入手してください。
 
