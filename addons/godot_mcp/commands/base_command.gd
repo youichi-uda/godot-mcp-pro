@@ -1110,6 +1110,19 @@ func handle_implicit_stop(was_playing: bool) -> void:
 		remove_ipc_file_if_owned(d.path_join("mcp_input_commands"))
 		remove_ipc_file_if_owned(d.path_join("mcp_game_request"))
 
+## Commands are dispatched with call_deferred (see websocket_server.gd), so a
+## handler starts while Godot is flushing the message queue. Editor calls that
+## show a progress dialog (saving a scene, starting a game, which may save
+## first) then log "Do not use progress dialog (task) while flushing the
+## message queue or using call_deferred()!" and 'Condition
+## "!tasks.has(p_task)"'. Await this before such calls: process_frame is
+## emitted from SceneTree::process outside the flush, so the rest of the
+## handler runs there. The handler still returns only after the call is done.
+func leave_message_queue_flush() -> void:
+	if is_inside_tree():
+		await get_tree().process_frame
+
+
 ## Incremented by the plugin each time a game stops. A writer that waited
 ## across a stop must not publish into the next session: the stop cleanup
 ## has already run, so nothing would remove what it writes.

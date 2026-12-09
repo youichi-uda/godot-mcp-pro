@@ -55,6 +55,9 @@ func _create_scene(params: Dictionary) -> Dictionary:
 	var path: String = result[0]
 
 	var force: bool = optional_bool(params, "force", false)
+	# Open the new scene in the editor (default), so that node tools such as
+	# add_node work on it right away without a separate open_scene.
+	var open_after: bool = optional_bool(params, "open", true)
 	# An open scene is only overwritten with force=true; the editor tab is then
 	# reloaded from the new file below, discarding its unsaved edits. Without
 	# force the guard keeps refusing, as before.
@@ -122,6 +125,13 @@ func _create_scene(params: Dictionary) -> Dictionary:
 		EditorInterface.reload_scene_from_path(path)
 		payload["reloaded_open_scene"] = true
 		payload["note"] = "The scene was open in the editor; its tab was reloaded from the new file and any unsaved edits in it were discarded."
+	if open_after and is_scene_resource_path(path):
+		# Opening shows the scene's tab (an already-open one is switched to).
+		await leave_message_queue_flush()
+		EditorInterface.open_scene_from_path(path)
+		if not is_active_scene_path(path):
+			payload["open_note"] = "The scene was created but the editor did not switch to it; call open_scene before editing it."
+	payload["opened"] = is_active_scene_path(path)
 	return success(payload)
 
 
@@ -233,6 +243,9 @@ func _add_scene_instance(params: Dictionary) -> Dictionary:
 
 
 func _play_scene(params: Dictionary) -> Dictionary:
+	# Starting a game may save first, which shows a progress dialog; that must
+	# not happen inside the message-queue flush this handler starts in.
+	await leave_message_queue_flush()
 	var mode: String = optional_string(params, "mode", "main")  # "main", "current", or path
 
 	# Validate first: a bad request must not touch the running game's
@@ -293,6 +306,10 @@ func _stop_scene(_params: Dictionary) -> Dictionary:
 
 
 func _save_scene(params: Dictionary) -> Dictionary:
+	# Saving shows a progress dialog; leave the message-queue flush first (see
+	# leave_message_queue_flush). Done before any check so the state checked
+	# is the state saved.
+	await leave_message_queue_flush()
 	var root := get_edited_root()
 	if root == null:
 		return error_no_scene()

@@ -1051,6 +1051,10 @@ func _save_all(params: Dictionary) -> Dictionary:
 	if not save_scenes and not save_scripts:
 		return error_invalid_params("Nothing to save: both 'scenes' and 'scripts' are false")
 
+	# Saving scenes shows a progress dialog; leave the message-queue flush
+	# first (see leave_message_queue_flush), before measuring the state.
+	await leave_message_queue_flush()
+
 	var script_editor := EditorInterface.get_script_editor()
 	var can_save_scripts := script_editor != null and script_editor.has_method("save_all_scripts")
 	if save_scripts and not save_scenes and not can_save_scripts:

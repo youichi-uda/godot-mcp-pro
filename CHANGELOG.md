@@ -4,6 +4,21 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ---
 
+## v1.20.2 — 2026-12-09
+
+**Patch** — two fixes found while testing on macOS (Godot 4.7.2). **Update the addon and the server** (the server gains the `open` parameter for `create_scene`).
+
+### Fixed
+- **`create_scene` left the new scene closed**, so the next `add_node` failed with "No scene is currently open" unless `open_scene` ran in between. `create_scene` now opens the scene it created and makes it the active scene; the response has `opened`. New parameter `open` (default `true`); pass `false` to only write the file, as before. Calling `open_scene` afterwards still works.
+- **Every `save_scene` and `play_scene` logged editor errors**: "Do not use progress dialog (task) while flushing the message queue or using call_deferred()!" and `Condition "!tasks.has(p_task)"` (the save itself succeeded). Commands are dispatched with `call_deferred`, so the save or play ran inside Godot's message-queue flush. `save_scene`, `play_scene`, `save_all` and the play step of `run_test_scenario` now wait one frame first; the response still arrives only after the save or play is done.
+
+### Verified
+- Godot 4.8-rc3 on Windows, cross-version smoke (250 steps): the same 11 intentional errors as before, and none of the progress-dialog errors in the editor log (24 lines with v1.20.1). `create_scene` directly followed by `add_node` and `save_scene` works; `open: false` leaves the active scene alone; `force: true` on the open scene reloads and stays active; `play_scene`, `stop_scene` and `save_all` log no errors.
+- macOS, where both bugs were found: `create_scene` followed by `add_node` works without `open_scene`, and `save_scene` / `play_scene` no longer log the progress-dialog errors.
+- **Not verified here:** Linux.
+
+---
+
 ## v1.20.1 — 2026-12-08
 
 Packaging release: the download zip now includes **`godot-mcp-pro.mcpb`**, a Claude Desktop extension bundle. No changes to the addon or the server code since v1.20.0; see v1.20.0 below for the last feature and fix release.
@@ -31,7 +46,7 @@ Two community contributions: a fix for committed MCP autoloads being removed on 
 ### Verified
 - Autoloads, in a headless editor on Godot 4.5.1, with the v1.19.0 `plugin.gd` as control: fresh project (added on open, removed on close, no marker or setting written to `project.godot`); committed entries kept byte-identical (v1.19.0 removed all three); editor process killed mid-session, then reopened (entries and marker left by the kill are removed); `manage_autoloads = false` with and without committed entries (file byte-identical, nothing added). The committed and fresh cases also on 4.4.1, 4.6.2 and 4.8 beta 5.
 - `run_gut_tests` on 4.4.1, 4.5.1 and 4.8 beta 5 against a stand-in `gut_cmdln.gd` that writes GUT 9.x-format JUnit XML: arguments, totals, per-test details, temp-file cleanup, the `res://tests` fallback and the "GUT not installed" error. The server lists the tool with its schema.
-- **Not verified here:** a run against a real GUT install (the contributor reports 15/15 logic checks against GUT 9.7.x on 4.7.2 with the logic suite in PR #47); switching `manage_autoloads` off from the Project Settings dialog in a GUI editor.
+- **Not verified here:** a run against a real GUT install (the contributor reports 15/15 logic checks against GUT 9.7.x on 4.7.2, in `mcp/addon_tests/test_gut_runner.gd`); switching `manage_autoloads` off from the Project Settings dialog in a GUI editor.
 
 ---
 

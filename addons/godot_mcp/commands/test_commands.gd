@@ -61,6 +61,7 @@ func _run_test_scenario(params: Dictionary) -> Dictionary:
 
 		# Starting a game can save first ("save before running"); protect
 		# script buffers against a failed implicit save.
+		await leave_message_queue_flush()
 		protect_script_buffers_before_save()
 		if scene_path == "main":
 			ei.play_main_scene()
