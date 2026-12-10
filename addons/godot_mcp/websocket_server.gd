@@ -491,7 +491,7 @@ func _send_to_port(p: int, text: String) -> bool:
 	var ws: WebSocketPeer = _peers.get(p)
 	if ws == null or not _connected.get(p, false):
 		return false
-	var err := ws.send_text(text)
+	var err := ws.send_text(escape_json_control_chars(text))
 	if err != OK:
 		# A dropped response looks identical to a slow command from the other
 		# end, so the caller waits out its timeout with no idea why. Say it
@@ -499,6 +499,30 @@ func _send_to_port(p: int, text: String) -> bool:
 		push_error("[MCP] Failed to send response on port %d: %s" % [p, error_string(err)])
 		return false
 	return true
+
+
+## JSON.stringify leaves control characters other than \b \f \n \r \t raw
+## inside strings, for example the ESC of ANSI colour codes in GUT or other
+## subprocess output. Strict parsers such as JSON.parse in Node reject that, so
+## the server dropped the whole response and the command timed out (issue #51).
+## Compact JSON has no raw control characters outside strings, so escaping
+## every one of them as \u00XX keeps the document valid and the parsed text
+## unchanged. char(0) is skipped: it is an empty string in GDScript. The check
+## per character is a native contains(), so a response without control
+## characters (the usual case, large base64 screenshots included) only pays 31
+## fast scans. Fix as suggested in the report of #51.
+## String.json_escape() also turns a vertical tab into "\v", which is not a
+## JSON escape either (Node and Godot's own JSON parser reject it), so an
+## unescaped backslash followed by v becomes \u000b as well.
+static func escape_json_control_chars(json_text: String) -> String:
+	for code in range(1, 0x20):
+		var control := char(code)
+		if json_text.contains(control):
+			json_text = json_text.replace(control, "\\u%04x" % code)
+	if json_text.contains("\\v"):
+		var re := RegEx.create_from_string("(?<!\\\\)((?:\\\\\\\\)*)\\\\v")
+		json_text = re.sub(json_text, "$1\\u000b", true)
+	return json_text
 
 
 func send_message(text: String) -> void:

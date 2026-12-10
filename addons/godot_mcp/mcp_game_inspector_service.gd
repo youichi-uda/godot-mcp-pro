@@ -704,6 +704,38 @@ func _cmd_execute_script(params: Dictionary) -> void:
 		_write_response({"error": "code is required"})
 		return
 
+	var wrapped := build_execute_script_source(code)
+
+	var script := GDScript.new()
+	script.source_code = wrapped
+	var err := script.reload()
+	if err != OK:
+		_write_response({"error": "Script compilation failed: %s" % error_string(err)})
+		return
+
+	var temp_node := Node.new()
+	temp_node.set_script(script)
+	get_tree().current_scene.add_child(temp_node)
+
+	var output: Variant = null
+	if temp_node.has_method("run"):
+		output = temp_node.run()
+
+	var mcp_output: Array = temp_node.get("_mcp_output") if temp_node.get("_mcp_output") is Array else []
+	temp_node.queue_free()
+
+	_write_response({
+		"output": mcp_output,
+		"return_value": str(output) if output != null else null,
+	})
+
+
+## Builds the GDScript that execute_game_script compiles: top-level `func`
+## blocks of the caller's code go to class level, everything else into run().
+## Static so the regression suite can check the generated source: the wrapper
+## must not declare a member it never uses, which raised
+## UNUSED_PRIVATE_CLASS_VARIABLE in the debugger on every call (issue #43).
+static func build_execute_script_source(code: String) -> String:
 	# Normalize indentation: convert leading spaces to tabs
 	var raw_lines := code.split("\n")
 	var indent_size := 0
@@ -766,29 +798,8 @@ func _safe_get(node: Node, prop: String, default: Variant = null) -> Variant:
 	for line in body_lines:
 		wrapped += "\t" + line + "\n"
 	wrapped += "\treturn _mcp_output\n"
+	return wrapped
 
-	var script := GDScript.new()
-	script.source_code = wrapped
-	var err := script.reload()
-	if err != OK:
-		_write_response({"error": "Script compilation failed: %s" % error_string(err)})
-		return
-
-	var temp_node := Node.new()
-	temp_node.set_script(script)
-	get_tree().current_scene.add_child(temp_node)
-
-	var output: Variant = null
-	if temp_node.has_method("run"):
-		output = temp_node.run()
-
-	var mcp_output: Array = temp_node.get("_mcp_output") if temp_node.get("_mcp_output") is Array else []
-	temp_node.queue_free()
-
-	_write_response({
-		"output": mcp_output,
-		"return_value": str(output) if output != null else null,
-	})
 
 
 # ── find_nodes_by_script ──────────────────────────────────────────────────────

@@ -4,6 +4,23 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ---
 
+## v1.20.3 — 2026-12-10
+
+**Patch** — fixes `run_gut_tests` always timing out (#51), and adds regression tests for the bugs fixed so far. **Update the addon and the server** (either one alone already fixes #51; both together is the tested setup).
+
+### Fixed
+- **`run_gut_tests` timed out every time, and so did any command whose result held raw control characters** (#51). GUT prints ANSI colour codes (ESC, 0x1B) even with colours off. Godot's `JSON.stringify` leaves control characters other than `\b \f \n \r \t` raw inside strings and writes a vertical tab as `\v`, which is not a JSON escape; the server's `JSON.parse` rejected the response, dropped it, and the call waited for its timeout. The addon now escapes every control character as `\u00XX` before sending (fix suggested in the report, extended to `\v`), and the server repairs such a message when an older addon sends one. A response that still cannot be parsed now fails that one call at once with a parse error, instead of a timeout. Thanks to **@Gillmog** for the diagnosis and the patch.
+
+### Added
+- **Regression tests for closed issues** in `addon_tests/` of the full package (itch.io / Buy Me a Coffee; not part of the addon): #17/#48 (committed MCP autoloads survive editor sessions; a crashed session's leftovers are still removed), #37 (`edit_script` keeps 2-space indentation and never reindents), #39 (project names with a period), #40 (no invented compile errors in `get_editor_errors`), #43 (no unused member in the `execute_game_script` wrapper) and #51. Three layers: server unit tests (`vitest`), a headless Godot script, and a live run against a headless editor that only uses port 6514, so editors and MCP servers you have open are left alone. `run_regressions.sh <godot> [addons/gut]` runs all three.
+
+### Verified
+- Windows, Godot 4.5.1, 4.6.2, 4.7.2 and 4.8-rc3: all three layers pass (96 server tests, 30 headless checks, 14 live checks including `run_gut_tests` with GUT 9.7.1 returning in about 3 s). Godot 4.4.1: everything passes except the GUT result checks, which are skipped because GUT 9.7.1 itself does not load on 4.4 (script errors); `run_gut_tests` still returns, with GUT's errors, when its `timeout_sec` ends.
+- The tests fail where the bugs were: with the v1.20.2 addon the "addon sends strict JSON" check fails; with the v1.19.0 addon the committed-autoload check fails too.
+- **Not verified here:** macOS and Linux; GUT versions other than 9.7.1.
+
+---
+
 ## v1.20.2 — 2026-12-09
 
 **Patch** — two fixes found while testing on macOS (Godot 4.7.2). **Update the addon and the server** (the server gains the `open` parameter for `create_scene`).
