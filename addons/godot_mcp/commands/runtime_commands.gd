@@ -85,9 +85,12 @@ func _execute_game_script(params: Dictionary) -> Dictionary:
 	if result[1] != null:
 		return result[1]
 
+	# Code with `await` (timers, signals, frames) runs as a coroutine and is
+	# waited for, so it may need longer than the default.
+	var timeout_sec: float = clampf(optional_float(params, "timeout_sec", 10.0), 1.0, 120.0)
 	return await _send_game_command("execute_script", {
 		"code": result[0],
-	}, 10.0)
+	}, timeout_sec)
 
 
 func _capture_frames(params: Dictionary) -> Dictionary:

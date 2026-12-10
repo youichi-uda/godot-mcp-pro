@@ -9,6 +9,11 @@ enum State { IDLE, CAPTURING_FRAMES, MONITORING, RECORDING, MOVING_TO, WATCHING_
 
 var _state := State.IDLE
 var _pending_command: bool = false  # Crash recovery flag
+## While execute_script waits for code that uses `await`, no response exists
+## yet and that is not a crash. Unix time until which the crash recovery
+## leaves it alone: the request's own deadline, so code that dies inside an
+## await is still reported once the editor has stopped waiting anyway.
+var _awaiting_script_until: float = 0.0
 var _request_id: String = ""  # Echoed back so the editor can correlate replies
 ## pid of the editor that sent the current request, echoed in the response.
 var _request_editor_pid := 0
@@ -71,7 +76,8 @@ func _ready() -> void:
 
 func _process(_delta: float) -> void:
 	# Crash recovery: if a command was in progress but never wrote a response
-	if _pending_command and not FileAccess.file_exists(REQUEST_PATH) and not FileAccess.file_exists(RESPONSE_PATH):
+	if _pending_command and not FileAccess.file_exists(REQUEST_PATH) and not FileAccess.file_exists(RESPONSE_PATH) \
+			and Time.get_unix_time_from_system() >= _awaiting_script_until:
 		push_warning("[MCP] Recovered from crashed command — writing error response")
 		_pending_command = false
 		_state = State.IDLE
@@ -717,10 +723,27 @@ func _cmd_execute_script(params: Dictionary) -> void:
 	temp_node.set_script(script)
 	get_tree().current_scene.add_child(temp_node)
 
+	# Code that uses `await` makes run() a coroutine. Calling it without await
+	# returned a function state at its first await, the node was freed while
+	# the coroutine still ran, and the command broke. Awaiting the call waits
+	# for the coroutine to finish; for code without await it returns at once.
 	var output: Variant = null
+	var request_id := _request_id
+	var expires: Variant = params.get("_mcp_expires_unix")
+	_awaiting_script_until = float(expires) if (expires is float or expires is int) else Time.get_unix_time_from_system() + 10.0
 	if temp_node.has_method("run"):
-		output = temp_node.run()
+		output = await temp_node.run()
+	_awaiting_script_until = 0.0
 
+	# Another request arrived while the code awaited (the editor gave up on
+	# this one): answering now would hand this result to that request.
+	if _request_id != request_id:
+		if is_instance_valid(temp_node):
+			temp_node.queue_free()
+		return
+	if not is_instance_valid(temp_node):
+		_write_response({"error": "The script's node was freed before the script finished (did the code free it or change the scene?)"})
+		return
 	var mcp_output: Array = temp_node.get("_mcp_output") if temp_node.get("_mcp_output") is Array else []
 	temp_node.queue_free()
 

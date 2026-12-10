@@ -13,32 +13,40 @@ func _get_input_actions(params: Dictionary) -> Dictionary:
 	var filter: String = optional_string(params, "filter", "")
 	var include_builtin: bool = optional_bool(params, "include_builtin", false)
 
+	# The project's actions live in ProjectSettings (input/<name>, the [input]
+	# section of project.godot). The addon runs in the editor process, whose
+	# InputMap holds the editor's own actions, not the project's: reading
+	# InputMap returned 0 actions for a project that defines some.
 	var actions: Dictionary = {}
-	for action: StringName in InputMap.get_actions():
-		var action_str := str(action)
-		if not include_builtin:
-			# Skip built-in UI actions
-			if action_str.begins_with("ui_"):
-				continue
-			# Skip editor-registered actions (spatial_editor/*, etc.) — the addon
-			# runs in the editor process, so InputMap also carries the editor's
-			# own actions, which are not part of the project's InputMap
-			if not ProjectSettings.has_setting("input/" + action_str):
-				continue
-		# Apply filter
+	for prop: Dictionary in ProjectSettings.get_property_list():
+		var key: String = prop.get("name", "")
+		if not key.begins_with("input/"):
+			continue
+		var action_str := key.trim_prefix("input/")
+		if action_str.is_empty() or action_str.contains("/"):
+			continue
+		# Built-in ui_* actions are always present as project settings; they are
+		# listed only with include_builtin.
+		var builtin := action_str.begins_with("ui_")
+		if builtin and not include_builtin:
+			continue
 		if not filter.is_empty() and not action_str.contains(filter):
 			continue
-
+		var value: Variant = ProjectSettings.get_setting(key)
+		if not value is Dictionary:
+			continue
 		var events: Array = []
-		for event: InputEvent in InputMap.action_get_events(action):
-			var info := _serialize_event(event)
-			info["device"] = event.device
-			events.append(info)
-
+		for event: Variant in (value as Dictionary).get("events", []):
+			if event is InputEvent:
+				var info := _serialize_event(event)
+				info["device"] = (event as InputEvent).device
+				events.append(info)
 		actions[action_str] = {
-			"deadzone": InputMap.action_get_deadzone(action),
+			"deadzone": float((value as Dictionary).get("deadzone", 0.5)),
 			"events": events,
 		}
+		if builtin:
+			actions[action_str]["builtin"] = true
 
 	return success({"actions": actions, "count": actions.size()})
 

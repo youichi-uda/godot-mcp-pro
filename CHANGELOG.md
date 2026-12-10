@@ -6,7 +6,13 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ## v1.22.0 — 2026-12-10
 
-**Minor** — C# support for Godot .NET: write, build, attach and test C# scripts (196 → 197 tools). **Update the addon and the server.**
+**Minor** — C# support for Godot .NET: write, build, attach and test C# scripts (196 → 197 tools), and two fixes. **Update the addon and the server.**
+
+**This release also brings v1.21.0 and v1.20.3**, which were not published on their own: their entries below are part of this update (`get_class_reference` and `lint_gdscript`; `run_gut_tests` no longer timing out, #51; regression tests).
+
+### Fixed
+- **`get_input_actions` returned 0 actions for a project that defines some.** It read the InputMap of the editor process, which holds the editor's own actions, not the project's. It now reads the project's input settings (the `[input]` section of project.godot): each action with its deadzone and events; the built-in `ui_*` actions only with `include_builtin` (marked `builtin`).
+- **`execute_game_script` failed ("Command crashed") when the code used `await`.** The code ran as a coroutine that nobody waited for: the call answered at the first `await` and the helper node was freed under it. The result now comes back when the code has finished, so `await get_tree().create_timer(0.5).timeout`, `await get_tree().process_frame` or `await some_signal` work. New `timeout_sec` (default 10, max 120) for code that waits longer.
 
 ### Added
 - **`build_csharp`** (new tool) — builds the project's C# code with the dotnet CLI: the same solution / `.csproj` and output folder (`.godot/mono/temp/bin/Debug`) as the editor's Build button, so the .NET editor picks up the new assembly by itself. Returns the compiler's errors and warnings as data — `file` (res://), `line`, `column`, `code` (`CS1002`, `CS0219`, ...), `message` — plus the exit code and duration. The editor keeps running while it builds. Clear messages when the dotnet CLI is missing and when the installed .NET SDK does not match the Godot version (Godot 4.8 needs .NET 10). `dotnet` is looked up in its usual install folders (a GUI editor on macOS does not see the shell's PATH) and on PATH; `dotnet_path` overrides it.
@@ -26,12 +32,13 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ### Verified
 - Windows 11, headless Godot .NET editor 4.4.1 and 4.7.2, .NET SDK 8.0.428 / 9.0.318: `addon_tests/live_csharp.mjs` (in the full package) passes 36/36 checks on each — create (template, `.csproj`, `.sln`, assembly name), refusals, edit, build errors and warnings as data, `validate_script` on good and broken files, a missing dotnet, attach (and its two refusals), then `play_scene` and the runtime tools on the C# node: scene tree with the script, reading and writing an `[Export]` property, calling a C# method and receiving a C# `[Signal]` through `execute_game_script`, `find_nodes_by_script`. A standard (non-.NET) 4.7.2 editor answers with clear errors (4/4). The v1.21.0 tests still pass.
+- The two fixes: regression checks in all three layers — `test_regressions.gd` (38/38; with the previous code the 3 new checks fail), `live_regressions.mjs` (16/16: an action from project.godot, a played game running code with `await`), server tests (98/98) — in `addon_tests/` (in the full package), run by `run_regressions.sh`.
 - Godot 4.8-rc3 .NET: the build stops with `NETSDK1045` and the message that this Godot needs .NET 10, because only the .NET 8 and 9 SDKs are installed here.
 - **Not verified (未確認):** macOS and Linux; Godot 4.5 and 4.6 .NET; a successful C# build and run on Godot 4.8 .NET (needs the .NET 10 SDK); a GUI editor; exporting C# projects; Android/iOS with C#; `[GlobalClass]` C# types as `add_node` types; solutions with several C# projects.
 
 ---
 
-## v1.21.0 — 2026-12-10
+## v1.21.0 — 2026-12-10 (released as part of v1.22.0)
 
 **Minor** — two tools that keep an AI from guessing: Godot's class reference for the exact version you run, and a GDScript checker that works before and after a script is written (194 → 196 tools). **Update the addon and the server.**
 
@@ -51,7 +58,7 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ---
 
-## v1.20.3 — 2026-12-10
+## v1.20.3 — 2026-12-10 (released as part of v1.22.0)
 
 **Patch** — fixes `run_gut_tests` always timing out (#51), and adds regression tests for the bugs fixed so far. **Update the addon and the server** (either one alone already fixes #51; both together is the tested setup).
 
