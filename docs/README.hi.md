@@ -188,7 +188,7 @@ Plugin enabled state में अपना Godot project खोलें, फ�
 | `select_nodes` | Scene dock में nodes select करें (और optionally focus/inspect करें) |
 | `clear_editor_selection` | Scene dock selection clear करें |
 
-### Script Tools (9)
+### Script Tools (11)
 | Tool | विवरण |
 |------|-------------|
 | `list_scripts` | Class info के साथ सभी scripts list करें |
@@ -197,6 +197,8 @@ Plugin enabled state में अपना Godot project खोलें, फ�
 | `edit_script` | Search/replace या full edit |
 | `attach_script` | Node में script attach करें |
 | `validate_script` | GDScript syntax validate करें |
+| `lint_gdscript` | Check GDScript before or after writing: errors, analyzer warnings, indentation against the project setting, fixes |
+| `get_class_reference` | Godot's class reference for the editor's exact version, offline (signatures and docs) |
 | `close_script` | Script editor tab close करें; unsaved edits होने पर मना करता है, जब तक discard करने को न कहा जाए (Godot 4.7+) |
 | `reload_open_scripts` | Unsaved buffers रखते हुए open scripts को disk से reload करें (Godot 4.7+) |
 | `get_open_scripts` | Editor में open scripts list करें |
@@ -450,7 +452,7 @@ Plugin enabled state में अपना Godot project खोलें, फ�
 | Project | 10 | 5 | 4 | 0 | 2 | 2 | 2 |
 | Scene | 10 | 8 | 11 | 9 | 3 | 4 | 5 |
 | Node | **17** | 8 | 0 | 8 | 2 | 3 | 0 |
-| Script | **9** | 5 | 6 | 4 | 0 | 5 | 0 |
+| Script | **11** | 5 | 6 | 4 | 0 | 5 | 0 |
 | Editor | **16** | 5 | 1 | 5 | 1 | 3 | 2 |
 | Input | **7** | 2 | 0 | 0 | 0 | 0 | 0 |
 | Runtime | **20** | 0 | 0 | 0 | 0 | 0 | 0 |

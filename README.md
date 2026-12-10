@@ -1,6 +1,6 @@
 # Godot MCP Pro
 
-Premium MCP (Model Context Protocol) server for AI-powered Godot game development. Connects AI assistants like Claude directly to your Godot editor with **194 powerful tools**.
+Premium MCP (Model Context Protocol) server for AI-powered Godot game development. Connects AI assistants like Claude directly to your Godot editor with **196 powerful tools**.
 
 ## See it in action
 
@@ -85,12 +85,12 @@ Godot MCP Pro offers four modes to fit any client's tool limit:
 
 | Mode | Tools | Best For |
 |------|-------|----------|
-| **Full** (default) | 194 | Claude Code, Cline, VS Code Copilot, Cursor |
+| **Full** (default) | 196 | Claude Code, Cline, VS Code Copilot, Cursor |
 | **3D** (`--3d`) | 100 | Antigravity and other 100-tool-limit clients needing 3D |
-| **Lite** (`--lite`) | 89 | Windsurf, JetBrains Junie, Gemini CLI |
+| **Lite** (`--lite`) | 91 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode, local LLMs with small context |
 
-`--3d` includes the core tools plus physics, AnimationTree and navigation, but omits `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text` and `show_editor_dock` to stay within the 100-tool cap.
+`--3d` includes the core tools plus physics, AnimationTree and navigation, but omits `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `show_editor_dock`, `clear_editor_selection` and `reload_plugin` to stay within the 100-tool cap.
 
 ```json
 {
@@ -157,7 +157,7 @@ The CLI connects directly to the Godot editor plugin via WebSocket. It requires:
 
 Open your Godot project with the plugin enabled, then use Claude Code to interact with the editor.
 
-## All 194 Tools
+## All 196 Tools
 
 ### Project Tools (10)
 | Tool | Description |
@@ -208,7 +208,7 @@ Open your Godot project with the plugin enabled, then use Claude Code to interac
 | `select_nodes` | Select (and optionally focus/inspect) nodes in the Scene dock |
 | `clear_editor_selection` | Clear the Scene dock selection |
 
-### Script Tools (9)
+### Script Tools (11)
 | Tool | Description |
 |------|-------------|
 | `list_scripts` | List all scripts with class info |
@@ -217,6 +217,8 @@ Open your Godot project with the plugin enabled, then use Claude Code to interac
 | `edit_script` | Search/replace or full edit |
 | `attach_script` | Attach script to node |
 | `validate_script` | Validate GDScript syntax |
+| `lint_gdscript` | Check GDScript before or after writing: errors, analyzer warnings, indentation against the project setting, fixes |
+| `get_class_reference` | Godot's class reference for the editor's exact version, offline (signatures and docs) |
 | `close_script` | Close a script editor tab; refuses on unsaved edits unless told to discard (Godot 4.7+) |
 | `reload_open_scripts` | Reload open scripts from disk, keeping unsaved buffers (Godot 4.7+) |
 | `get_open_scripts` | List scripts open in editor |
@@ -478,7 +480,7 @@ Open your Godot project with the plugin enabled, then use Claude Code to interac
 | Project | 10 | 5 | 4 | 0 | 2 | 2 | 2 |
 | Scene | 10 | 8 | 11 | 9 | 3 | 4 | 5 |
 | Node | **17** | 8 | 0 | 8 | 2 | 3 | 0 |
-| Script | **9** | 5 | 6 | 4 | 0 | 5 | 0 |
+| Script | **11** | 5 | 6 | 4 | 0 | 5 | 0 |
 | Editor | **16** | 5 | 1 | 5 | 1 | 3 | 2 |
 | Input | **7** | 2 | 0 | 0 | 0 | 0 | 0 |
 | Runtime | **20** | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -503,7 +505,7 @@ Open your Godot project with the plugin enabled, then use Claude Code to interac
 | Other | 0 | 0 | 9 | 5 | 5 | 2 | 1 |
 | Headless | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Android Deploy | **3** | 0 | 0 | 0 | 0 | 0 | 0 |
-| **Total** | **194** | ~30 | **32** | **39** | **13** | **19** | **10** |
+| **Total** | **196** | ~30 | **32** | **39** | **13** | **19** | **10** |
 
 ### Feature Matrix
 

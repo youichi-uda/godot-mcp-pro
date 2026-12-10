@@ -67,6 +67,11 @@ edit_script    → modify existing scripts
   - Use `content` for full file replacement
   - Use `insert_at_line` + `text` for inserting code
 validate_script → check for syntax errors without running
+lint_gdscript  → errors + analyzer warnings + indentation vs the project setting, with fixes
+  - Pass `code` (and the target `path`) to check BEFORE writing; `path` alone to check a file
+  - `apply_fixes: true` writes the safe fixes (whitespace, re-indent, unused names → _name)
+get_class_reference → Godot's class reference for the editor's exact version
+  - Look up an API before using it instead of guessing: `class_name` + `member`, or `search`
 read_script    → read current content before editing
 reload_open_scripts → reload open script tabs from disk after external edits (Godot 4.7+; tabs with unsaved edits are kept)
 close_script   → close a script tab (Godot 4.7+; refuses unsaved edits unless discard_unsaved=true)

@@ -66,6 +66,11 @@ edit_script    → 既存スクリプトを編集
   - `content` でファイル全体を置換
   - `insert_at_line` + `text` でコードを挿入
 validate_script → 実行せずに構文エラーをチェック
+lint_gdscript  → エラー・解析器の警告・プロジェクトのインデント設定とのずれを調べ、直した案も返す
+  - 書く前は `code`（と書き込み先の `path`）、書いた後は `path` だけを渡す
+  - `apply_fixes: true` で安全な修正（空白、インデント、未使用の名前を _name に）を書き込む
+get_class_reference → エディタと同じ版の Godot クラスリファレンスを引く
+  - API は推測せずに引く：`class_name` と `member`、または `search`
 read_script    → 編集前に現在の内容を確認
 reload_open_scripts → 外部で変更した後、開いているスクリプトタブをディスクから再読み込み（Godot 4.7+、未保存の変更があるタブはそのまま）
 close_script   → スクリプトタブを閉じる（Godot 4.7+、未保存の変更があると discard_unsaved=true を指定しない限り拒否）

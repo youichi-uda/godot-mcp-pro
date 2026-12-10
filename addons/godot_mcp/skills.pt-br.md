@@ -66,6 +66,11 @@ edit_script    → modificar scripts existentes
   - Use `content` para substituição completa do arquivo
   - Use `insert_at_line` + `text` para inserir código
 validate_script → verificar erros de sintaxe sem executar
+lint_gdscript  → errors + analyzer warnings + indentation vs the project setting, with fixes
+  - Pass `code` (and the target `path`) to check BEFORE writing; `path` alone to check a file
+  - `apply_fixes: true` writes the safe fixes (whitespace, re-indent, unused names → _name)
+get_class_reference → Godot's class reference for the editor's exact version
+  - Look up an API before using it instead of guessing: `class_name` + `member`, or `search`
 read_script    → ler conteúdo atual antes de editar
 reload_open_scripts → recarregar do disco as abas de scripts abertas após edições externas (Godot 4.7+; abas com alterações não salvas são mantidas)
 close_script   → fechar uma aba de script (Godot 4.7+; recusa se houver alterações não salvas, a menos que discard_unsaved=true)

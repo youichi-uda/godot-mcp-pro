@@ -188,7 +188,7 @@ Abra seu projeto Godot com o plugin ativado e use o Claude Code para interagir c
 | `select_nodes` | Selecionar (e opcionalmente focar/inspecionar) nós no dock Scene |
 | `clear_editor_selection` | Limpar a seleção do dock Scene |
 
-### Ferramentas de script (9)
+### Ferramentas de script (11)
 | Ferramenta | Descrição |
 |------|-------------|
 | `list_scripts` | Listar todos os scripts com informações de classe |
@@ -197,6 +197,8 @@ Abra seu projeto Godot com o plugin ativado e use o Claude Code para interagir c
 | `edit_script` | Buscar/substituir ou edição completa |
 | `attach_script` | Anexar script a um nó |
 | `validate_script` | Validar sintaxe GDScript |
+| `lint_gdscript` | Check GDScript before or after writing: errors, analyzer warnings, indentation against the project setting, fixes |
+| `get_class_reference` | Godot's class reference for the editor's exact version, offline (signatures and docs) |
 | `close_script` | Fechar uma aba do editor de scripts; recusa se houver edições não salvas, a menos que seja instruído a descartá-las (Godot 4.7+) |
 | `reload_open_scripts` | Recarregar do disco os scripts abertos, mantendo os buffers não salvos (Godot 4.7+) |
 | `get_open_scripts` | Listar scripts abertos no editor |
@@ -450,7 +452,7 @@ Abra seu projeto Godot com o plugin ativado e use o Claude Code para interagir c
 | Projeto | 10 | 5 | 4 | 0 | 2 | 2 | 2 |
 | Cena | 10 | 8 | 11 | 9 | 3 | 4 | 5 |
 | Nós | **17** | 8 | 0 | 8 | 2 | 3 | 0 |
-| Script | **9** | 5 | 6 | 4 | 0 | 5 | 0 |
+| Script | **11** | 5 | 6 | 4 | 0 | 5 | 0 |
 | Editor | **16** | 5 | 1 | 5 | 1 | 3 | 2 |
 | Entrada | **7** | 2 | 0 | 0 | 0 | 0 | 0 |
 | Runtime | **20** | 0 | 0 | 0 | 0 | 0 | 0 |

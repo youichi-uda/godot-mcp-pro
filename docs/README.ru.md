@@ -188,7 +188,7 @@ CLI подключается напрямую к плагину редактор
 | `select_nodes` | Выбор (и при необходимости фокус/инспекция) узлов в панели Scene |
 | `clear_editor_selection` | Сброс выделения в панели Scene |
 
-### Инструменты скриптов (9)
+### Инструменты скриптов (11)
 | Инструмент | Описание |
 |------|-------------|
 | `list_scripts` | Список всех скриптов с информацией о классах |
@@ -197,6 +197,8 @@ CLI подключается напрямую к плагину редактор
 | `edit_script` | Поиск/замена или полное редактирование |
 | `attach_script` | Прикрепление скрипта к узлу |
 | `validate_script` | Проверка синтаксиса GDScript |
+| `lint_gdscript` | Check GDScript before or after writing: errors, analyzer warnings, indentation against the project setting, fixes |
+| `get_class_reference` | Godot's class reference for the editor's exact version, offline (signatures and docs) |
 | `close_script` | Закрытие вкладки редактора скриптов; отказывает при несохраненных правках, если не указано их отбросить (Godot 4.7+) |
 | `reload_open_scripts` | Перезагрузка открытых скриптов с диска с сохранением несохраненных буферов (Godot 4.7+) |
 | `get_open_scripts` | Список скриптов, открытых в редакторе |

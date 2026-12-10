@@ -4,6 +4,26 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ---
 
+## v1.21.0 — 2026-12-10
+
+**Minor** — two tools that keep an AI from guessing: Godot's class reference for the exact version you run, and a GDScript checker that works before and after a script is written (194 → 196 tools). **Update the addon and the server.**
+
+### Added — new tools (194 → 196)
+- **`get_class_reference`** — the class reference of the editor's own Godot version, offline: a class's description and inheritance; methods with full signatures (argument names, types, defaults, return type, const/static/virtual); properties with type, default, setter and getter; signals with arguments; constants, enums and theme items; each with its documentation. `member` returns one member in full, `kind` one category, `include_inherited` adds base-class members (marked `declared_in`), `search` finds classes and members by name across the whole API. Works for `@GlobalScope` / `@GDScript` and for the project's `class_name` scripts (members only). `language: "csharp"` shows C# member names. Signatures come from ClassDB; descriptions from the documentation cache the editor itself writes (what the built-in help shows). If that cache does not exist yet, signatures are still returned and the response says descriptions are missing.
+- **`lint_gdscript`** — checks GDScript **before** it is written (`code`, nothing is written) or **after** (`path`). Errors and the analyzer's warnings (UNUSED_VARIABLE, NARROWING_CONVERSION, UNSAFE_METHOD_ACCESS, ... as enabled in the project's GDScript warning settings) come from the editor's built-in GDScript language server, the same analysis the script editor shows, each with line, column, warning code, a suggestion and the `@warning_ignore` line. Style: indentation against the project's setting (`.editorconfig`, else the editor's indent setting; see #37), mixed indentation, trailing whitespace, final newline, CRLF, lines over 100 characters. `fixed_content` holds the safe fixes (re-indentation, whitespace, an unused variable or parameter renamed to `_name`), re-checked so a fix never adds an error; `apply_fixes: true` writes it. Without the language server it falls back to a compile-only check and says so (`analyzer: "compile_only"`).
+
+### Changed
+- **`validate_script`** stays the quick yes/no compile check of a file on disk; its description now points to `lint_gdscript` for warnings, style and code that is not written yet.
+- **Tool modes**: both new tools are core tools, so `--lite` has 91 tools (was 89). `--3d` additionally leaves out `clear_editor_selection` and `reload_plugin` to stay at 100.
+- **CLI**: `script lint` and `script docs`.
+- **AI instructions** (`instructions/*`, which the server sends to clients, and `skills.md`): a "Writing GDScript" workflow (look up the API, lint the code, write, lint the file). The files in `instructions/` were older copies of `AGENTS.md` and are now in sync with it.
+
+### Verified
+- Windows, headless editor, Godot 4.4.1, 4.5.1, 4.6.2, 4.7.2 and 4.8-rc3: `addon_tests/live_script_tools.mjs` (in the full package) passes 36/36 checks on each (exact signatures, descriptions from the doc cache, inherited members, enums, search, a `class_name` script, C# names; warnings with codes from the language server, parse errors in unwritten code, 2-space files against a 2-space and a tab setting, `.editorconfig`, `apply_fixes`, multi-line strings left alone). The v1.20.3 regression suite still passes.
+- **Not verified here:** a GUI editor (the tests use a headless editor, which runs the same language server); the fallback paths (no documentation cache yet; language server disabled or on another host); macOS and Linux.
+
+---
+
 ## v1.20.3 — 2026-12-10
 
 **Patch** — fixes `run_gut_tests` always timing out (#51), and adds regression tests for the bugs fixed so far. **Update the addon and the server** (either one alone already fixes #51; both together is the tested setup).
