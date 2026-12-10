@@ -80,6 +80,7 @@ func _lint_gdscript(params: Dictionary) -> Dictionary:
 	var has_code := params.has("code") and params["code"] != null
 	var apply_fixes: bool = optional_bool(params, "apply_fixes", false)
 	var timeout_sec: float = clampf(optional_float(params, "timeout_sec", 8.0), 1.0, 60.0)
+	var lsp_port: int = optional_int(params, "lsp_port", 0)
 	if path.is_empty() and not has_code:
 		return error_invalid_params("Pass path (a .gd file to check after writing) or code (GDScript to check before writing; path then names where it will go)")
 	if not path.is_empty():
@@ -115,7 +116,7 @@ func _lint_gdscript(params: Dictionary) -> Dictionary:
 	}
 
 	# 1. Analyzer: errors and warnings from the language server.
-	var analysis := await _analyze(code, target_path, timeout_sec)
+	var analysis := await _analyze(code, target_path, timeout_sec, lsp_port)
 	out["analyzer"] = analysis["analyzer"]
 	if analysis.has("analyzer_note"):
 		out["analyzer_note"] = analysis["analyzer_note"]
@@ -142,7 +143,7 @@ func _lint_gdscript(params: Dictionary) -> Dictionary:
 		out["fixed_content"] = fixed_text
 		# Prove the fixes did not break anything the analyzer could see.
 		if analysis["analyzer"] == "language_server":
-			var re := await _analyze(fixed_text, target_path, timeout_sec)
+			var re := await _analyze(fixed_text, target_path, timeout_sec, lsp_port)
 			out["fixed_content_valid"] = re.get("valid", null)
 			out["fixed_content_warnings"] = (re.get("warnings", []) as Array).size()
 			if re.get("valid", null) == false and out["valid"] != false:
@@ -195,8 +196,8 @@ func _write_fixed(path: String, expected_before: String, text: String) -> Dictio
 
 # ── analyzer (GDScript language server) ──────────────────────────────────────
 
-func _analyze(code: String, res_path: String, timeout_sec: float) -> Dictionary:
-	var lsp := await _lsp_diagnostics(code, res_path, timeout_sec)
+func _analyze(code: String, res_path: String, timeout_sec: float, lsp_port: int) -> Dictionary:
+	var lsp := await _lsp_diagnostics(code, res_path, timeout_sec, lsp_port)
 	if lsp.has("diagnostics"):
 		var errors: Array = []
 		var warnings: Array = []
@@ -213,7 +214,7 @@ func _analyze(code: String, res_path: String, timeout_sec: float) -> Dictionary:
 	var err := gd.reload(true)
 	var result := {
 		"analyzer": "compile_only",
-		"analyzer_note": "The GDScript language server could not be reached (%s), so only a compile check ran: warnings are not available and errors have no message. Enable it in Editor Settings > Network > Language Server, or check the port." % lsp.get("reason", "unknown"),
+		"analyzer_note": "The GDScript language server of this editor could not be used (%s), so only a compile check ran: warnings are not available and errors have no message." % lsp.get("reason", "unknown"),
 		"valid": err == OK,
 		"errors": [] if err == OK else [{"line": 0, "message": "Compilation failed (%s). class_name or preload paths can also fail here because the code is compiled without its file." % error_string(err)}],
 		"warnings": [],
@@ -223,7 +224,10 @@ func _analyze(code: String, res_path: String, timeout_sec: float) -> Dictionary:
 
 func _diagnostic_item(d: Dictionary) -> Dictionary:
 	var msg := str(d.get("message", ""))
-	var code := ""
+	# Godot 4.8+ sends the warning code in the LSP "code" field; earlier
+	# versions put it at the start of the message as "(CODE): ".
+	var raw_code = d.get("code", "")
+	var code := str(raw_code) if raw_code is String else ""
 	var re := RegEx.create_from_string("^\\(([A-Z_]+)\\):\\s*")
 	var m := re.search(msg)
 	if m:
@@ -247,7 +251,7 @@ func _diagnostic_item(d: Dictionary) -> Dictionary:
 
 ## Talks to the editor's GDScript language server over TCP. Returns
 ## {"diagnostics": [...]} or {"reason": "..."}.
-func _lsp_diagnostics(code: String, res_path: String, timeout_sec: float) -> Dictionary:
+func _lsp_diagnostics(code: String, res_path: String, timeout_sec: float, lsp_port: int) -> Dictionary:
 	var settings := EditorInterface.get_editor_settings()
 	var host := "127.0.0.1"
 	var port := _LSP_DEFAULT_PORT
@@ -257,11 +261,14 @@ func _lsp_diagnostics(code: String, res_path: String, timeout_sec: float) -> Dic
 		var h := str(settings.get_setting("network/language_server/remote_host"))
 		if not h.is_empty():
 			host = h
-	# --lsp-port on the command line overrides the editor setting.
-	var args := OS.get_cmdline_args()
-	var i := args.find("--lsp-port")
-	if i >= 0 and i + 1 < args.size() and args[i + 1].is_valid_int():
-		port = int(args[i + 1])
+	# An editor started with --lsp-port listens there, but scripts cannot see
+	# that flag (OS.get_cmdline_args() drops engine options), so it has to be
+	# passed in: the lsp_port parameter, else GODOT_MCP_LSP_PORT.
+	var env_port := OS.get_environment("GODOT_MCP_LSP_PORT")
+	if env_port.is_valid_int():
+		port = int(env_port)
+	if lsp_port > 0:
+		port = lsp_port
 
 	var tcp := StreamPeerTCP.new()
 	if tcp.connect_to_host(host, port) != OK:
@@ -278,10 +285,23 @@ func _lsp_diagnostics(code: String, res_path: String, timeout_sec: float) -> Dic
 	var root_uri := _file_uri(ProjectSettings.globalize_path("res://").trim_suffix("/"))
 	var reader := {"buf": PackedByteArray()}
 	_lsp_send(tcp, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"processId": OS.get_process_id(), "rootUri": root_uri, "capabilities": {}}})
-	var init := await _lsp_wait(tcp, reader, deadline, func(m: Dictionary) -> bool: return m.get("id", null) is float and int(m["id"]) == 1)
+	# The server announces gdscript_client/changeWorkspace when our rootUri is
+	# not its project: that language server belongs to another editor (two
+	# editors cannot both listen on the same port, so the second one's
+	# requests land on the first). Its analysis would use the wrong project's
+	# classes and warning settings, so it is not used.
+	var seen := {"workspace": ""}
+	var init := await _lsp_wait(tcp, reader, deadline, func(m: Dictionary) -> bool:
+		if m.get("method", "") == "gdscript_client/changeWorkspace":
+			seen["workspace"] = str(m.get("params", {}).get("path", ""))
+		return m.get("id", null) is float and int(m["id"]) == 1)
 	if init.is_empty():
 		tcp.disconnect_from_host()
-		return {"reason": "the language server did not answer initialize"}
+		return {"reason": "the language server on %s:%d did not answer initialize" % [host, port]}
+	var other := str(seen["workspace"])
+	if not other.is_empty() and _norm_dir(other) != _norm_dir(ProjectSettings.globalize_path("res://")):
+		tcp.disconnect_from_host()
+		return {"reason": "the language server on %s:%d belongs to another editor (project %s). Two editors cannot share the port: set a different Network > Language Server > Remote Port per editor, or pass lsp_port" % [host, port, other]}
 	_lsp_send(tcp, {"jsonrpc": "2.0", "method": "initialized", "params": {}})
 	_lsp_send(tcp, {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri, "languageId": "gdscript", "version": 1, "text": code}}})
 	var want := _uri_key(uri)
@@ -295,6 +315,11 @@ func _lsp_diagnostics(code: String, res_path: String, timeout_sec: float) -> Dic
 	if diag.is_empty():
 		return {"reason": "no diagnostics within %.0fs" % timeout_sec}
 	return {"diagnostics": diag.get("params", {}).get("diagnostics", [])}
+
+
+func _norm_dir(p: String) -> String:
+	var d := p.replace("\\", "/").trim_suffix("/")
+	return d.to_lower() if OS.get_name() == "Windows" or OS.get_name() == "macOS" else d
 
 
 func _file_uri(abs_path: String) -> String:
