@@ -44,6 +44,7 @@ func _register_commands() -> void:
 		preload("res://addons/godot_mcp/commands/headless_commands.gd"),
 		preload("res://addons/godot_mcp/commands/class_reference_commands.gd"),
 		preload("res://addons/godot_mcp/commands/gdscript_lint_commands.gd"),
+		preload("res://addons/godot_mcp/commands/csharp_commands.gd"),
 	]
 
 	for cmd_class in command_classes:

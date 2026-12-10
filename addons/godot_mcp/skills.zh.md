@@ -71,6 +71,8 @@ lint_gdscript  → errors + analyzer warnings + indentation vs the project setti
   - `apply_fixes: true` writes the safe fixes (whitespace, re-indent, unused names → _name)
 get_class_reference → Godot's class reference for the editor's exact version
   - Look up an API before using it instead of guessing: `class_name` + `member`, or `search`
+build_csharp   → C# (Godot .NET): build the project, compiler errors with file/line/code
+  - Run after every .cs change; attach_script and play_scene need a successful build
 read_script    → 编辑前读取当前内容
 reload_open_scripts → 外部修改后从磁盘重新加载已打开的脚本标签页（Godot 4.7+；有未保存修改的标签页会保留）
 close_script   → 关闭脚本标签页（Godot 4.7+；有未保存修改时会拒绝，除非 discard_unsaved=true）

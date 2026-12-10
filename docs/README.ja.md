@@ -189,7 +189,7 @@ CLIはWebSocket経由でGodotエディタプラグインに直接接続します
 | `select_nodes` | シーンドックでノードを選択（任意でフォーカス/インスペクト） |
 | `clear_editor_selection` | シーンドックの選択を解除 |
 
-### スクリプトツール (11)
+### スクリプトツール (12)
 | ツール | 説明 |
 |------|-------------|
 | `list_scripts` | クラス情報付きで全スクリプトを一覧表示 |
@@ -200,6 +200,7 @@ CLIはWebSocket経由でGodotエディタプラグインに直接接続します
 | `validate_script` | GDScriptの構文を検証 |
 | `lint_gdscript` | 書く前・書いた後の GDScript を検査：エラー、解析器の警告、プロジェクトのインデント設定とのずれ、修正案 |
 | `get_class_reference` | エディタと同じ版の Godot クラスリファレンスをオフラインで参照（引数つきの形と説明） |
+| `build_csharp` | プロジェクトの C# コード（Godot .NET）を dotnet CLI でビルドし、コンパイルエラーと警告をファイル・行・コード付きで返す |
 | `close_script` | スクリプトエディタのタブを閉じる。破棄を指示しない限り未保存の編集があると拒否（Godot 4.7+） |
 | `reload_open_scripts` | 開いているスクリプトをディスクから再読み込み。未保存のバッファは保持（Godot 4.7+） |
 | `get_open_scripts` | エディタで開いているスクリプトを一覧表示 |

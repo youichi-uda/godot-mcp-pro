@@ -71,6 +71,8 @@ lint_gdscript  → errors + analyzer warnings + indentation vs the project setti
   - `apply_fixes: true` writes the safe fixes (whitespace, re-indent, unused names → _name)
 get_class_reference → Godot's class reference for the editor's exact version
   - Look up an API before using it instead of guessing: `class_name` + `member`, or `search`
+build_csharp   → C# (Godot .NET): build the project, compiler errors with file/line/code
+  - Run after every .cs change; attach_script and play_scene need a successful build
 read_script    → edit करने से पहले current content पढ़ें
 reload_open_scripts → बाहर से files बदलने के बाद open script tabs को disk से reload करें (Godot 4.7+; unsaved changes वाले tabs वैसे ही रहते हैं)
 close_script   → script tab बंद करें (Godot 4.7+; unsaved changes होने पर मना करता है, जब तक discard_unsaved=true न हो)

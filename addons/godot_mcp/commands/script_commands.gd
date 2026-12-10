@@ -1,6 +1,8 @@
 @tool
 extends "res://addons/godot_mcp/commands/base_command.gd"
 
+const CSharp := preload("res://addons/godot_mcp/commands/csharp_commands.gd")
+
 
 func get_commands() -> Dictionary:
 	return {
@@ -65,6 +67,17 @@ func _find_scripts(path: String, recursive: bool, scripts: Array) -> void:
 			var file := FileAccess.open(full_path, FileAccess.READ)
 			if file:
 				info["size"] = file.get_length()
+				if file_name.get_extension() == "cs":
+					# C#: the class declaration, wherever it is in the file.
+					var m := RegEx.create_from_string("\\bclass\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(?::\\s*([A-Za-z_][A-Za-z0-9_.]*))?").search(file.get_as_text())
+					if m:
+						info["class_name"] = m.get_string(1)
+						if not m.get_string(2).is_empty():
+							info["extends"] = m.get_string(2)
+					file.close()
+					scripts.append(info)
+					file_name = dir.get_next()
+					continue
 				# Read first line for class/extends info
 				var first_line := file.get_line().strip_edges()
 				if first_line.begins_with("class_name "):
@@ -124,8 +137,25 @@ func _create_script(params: Dictionary) -> Dictionary:
 	# Only reachable while the file is open when force=true bypassed the guard.
 	var open_in_editor := is_text_resource_open_in_script_editor(path)
 
+	var is_csharp := path.get_extension().to_lower() == "cs"
+	var csharp_class := path.get_file().get_basename()
+	var csharp_warnings: Array = []
+	if is_csharp:
+		# Godot finds a C# script's class by the file name: the class has to be
+		# called exactly like the file, so a different class_name is refused.
+		if not csharp_class.is_valid_identifier():
+			return error_invalid_params("A C# script's file name is its class name, so it must be a valid C# identifier: %s" % path.get_file())
+		if not class_name_str.is_empty() and class_name_str != csharp_class:
+			return error_invalid_params("Godot requires a C# class to have the same name as its file: class %s cannot live in %s. Name the file %s.cs, or leave class_name out." % [class_name_str, path.get_file(), class_name_str])
+		if not content.is_empty():
+			var re := RegEx.create_from_string("\\bpartial\\s+class\\s+%s\\b" % csharp_class)
+			if re.search(content) == null:
+				csharp_warnings.append("The content does not declare `public partial class %s`. Godot only finds a C# script whose class has the file's name and is partial (and derives from a Godot class)." % csharp_class)
+
 	# Generate template if no content provided
-	if content.is_empty():
+	if content.is_empty() and is_csharp:
+		content = "using Godot;\n\npublic partial class %s : %s\n{\n    public override void _Ready()\n    {\n    }\n}\n" % [csharp_class, base_class]
+	elif content.is_empty():
 		var lines: PackedStringArray = []
 		if not class_name_str.is_empty():
 			lines.append("class_name %s" % class_name_str)
@@ -156,6 +186,18 @@ func _create_script(params: Dictionary) -> Dictionary:
 	watch_text_persistence(path, content.md5_text(), "create_script")
 
 	var payload := {"path": path, "created": true}
+	if is_csharp:
+		var project: Dictionary = CSharp.ensure_csharp_project()
+		if project.has("error"):
+			csharp_warnings.append("%s. Create the C# solution in the editor (Project > Tools > C# > Create C# solution)." % project["error"])
+		elif not (project.get("created", []) as Array).is_empty():
+			payload["csharp_project_created"] = project["created"]
+		payload["class_name"] = csharp_class
+		payload["next_step"] = "Run build_csharp: the class only exists for Godot (attach_script, play_scene) after the project is built."
+		if not CSharp.is_dotnet_editor():
+			csharp_warnings.append("This editor is not a Godot .NET build: it cannot load or run C# scripts. Open the project with the .NET version of Godot.")
+		if not csharp_warnings.is_empty():
+			payload["warnings"] = csharp_warnings
 	if open_in_editor:
 		await _sync_open_editor_buffer(path, payload)
 
@@ -215,6 +257,12 @@ func _edit_script(params: Dictionary) -> Dictionary:
 
 	# Reload the script resource so the editor picks up changes immediately
 	_reload_script(path)
+
+	# A C# file is checked by compiling the project, which takes seconds, so it
+	# is not done on every edit.
+	if path.get_extension().to_lower() == "cs":
+		payload["next_step"] = "Run build_csharp (or validate_script on this file) to compile the C# project and get its errors."
+		return success(payload)
 
 	# Report immediately if the edit left the file unparseable. Writing blindly
 	# is how a bad edit stays invisible until something else fails much later.
@@ -603,9 +651,24 @@ func _attach_script(params: Dictionary) -> Dictionary:
 	if not FileAccess.file_exists(script_path):
 		return error_not_found("Script '%s'" % script_path)
 
+	if script_path.get_extension().to_lower() == "cs" and not CSharp.is_dotnet_editor():
+		return error(-32602, "This editor is not a Godot .NET build, so it cannot attach or run C# scripts: %s. Open the project with the .NET version of Godot." % script_path)
+
 	var script: Script = load(script_path)
 	if script == null:
 		return error_internal("Failed to load script: %s" % script_path)
+
+	var base_type := script.get_instance_base_type()
+	if script_path.get_extension().to_lower() == "cs" and str(base_type).is_empty():
+		# A C# script only gets its class (and base type) once the project's
+		# assembly contains it. Attached before that, the node keeps a script
+		# that does nothing and the game reports it missing.
+		return error(-32602, "The C# class in %s is not in the built assembly yet (or its class name differs from the file name, or it does not derive from a Godot class). Run build_csharp, fix any errors, then attach again." % script_path, {
+			"script_path": script_path,
+			"suggestion": "build_csharp",
+		})
+	if not str(base_type).is_empty() and not node.is_class(base_type):
+		return error(-32602, "%s extends %s, but node %s is a %s. Attach it to a %s (or a subclass), or change the script's base class." % [script_path, base_type, node.name, node.get_class(), base_type])
 
 	var old_script: Variant = node.get_script()
 
@@ -633,6 +696,9 @@ func _validate_script(params: Dictionary) -> Dictionary:
 
 	if not FileAccess.file_exists(path):
 		return error_not_found("Script '%s'" % path)
+
+	if path.get_extension().to_lower() == "cs":
+		return await _validate_csharp(path, params)
 
 	# Load the real path with the cache bypassed. Compiling an anonymous
 	# GDScript.new() copy instead would give it no resource_path, so any
@@ -693,6 +759,56 @@ func _validate_script(params: Dictionary) -> Dictionary:
 	if not parse_errors.is_empty():
 		result_payload["parse_errors"] = parse_errors
 	return success(result_payload)
+
+
+## validate_script for a .cs file: compiles the C# project (build_csharp) and
+## reports this file's errors. Other files' errors are counted, not listed, so
+## the verdict is about the file that was asked for.
+func _validate_csharp(path: String, params: Dictionary) -> Dictionary:
+	var builder: Node = null
+	for sibling: Node in get_parent().get_children() if get_parent() else []:
+		if sibling.get_script() == CSharp:
+			builder = sibling
+			break
+	if builder == null:
+		return error_internal("The C# build command is not loaded")
+	var build_params := {}
+	for key: String in ["timeout_sec", "dotnet_path"]:
+		if params.has(key):
+			build_params[key] = params[key]
+	var built: Dictionary = await builder.build(build_params)
+	if built.has("error_response"):
+		return built["error_response"]
+	var res_path := normalize_project_path(path)
+	var mine: Array = []
+	var others := 0
+	for e: Dictionary in built.get("errors", []):
+		if paths_match(str(e.get("file", "")), res_path):
+			mine.append(e)
+		else:
+			others += 1
+	var my_warnings: Array = (built.get("warnings", []) as Array).filter(func(w: Dictionary) -> bool: return paths_match(str(w.get("file", "")), res_path))
+	var payload := {"path": path, "language": "csharp", "build_success": built.get("success", false), "duration_sec": built.get("duration_sec", 0.0)}
+	if not mine.is_empty():
+		payload["valid"] = false
+		payload["errors"] = mine
+		payload["message"] = "The C# compiler reports %d error(s) in this file." % mine.size()
+	elif built.get("success", false) or others > 0:
+		payload["valid"] = true
+		payload["message"] = "No compiler errors in this file."
+	else:
+		# The build failed before compiling (dotnet missing, restore failure).
+		payload["valid"] = null
+		payload["indeterminate"] = true
+		payload["message"] = str(built.get("message", "The build failed before the compiler ran."))
+		if built.has("output"):
+			payload["output"] = built["output"]
+	if others > 0:
+		payload["errors_in_other_files"] = others
+		payload["note"] = "The project does not build: other files have %d error(s). build_csharp lists them." % others
+	if not my_warnings.is_empty():
+		payload["warnings"] = my_warnings
+	return success(payload)
 
 
 ## Scrapes the editor Output panel for parser messages naming this script, so a

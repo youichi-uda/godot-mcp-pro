@@ -30,7 +30,7 @@ func _find_unused_resources(params: Dictionary) -> Dictionary:
 	_collect_files_by_ext(path, resource_extensions, all_resources, include_addons)
 
 	# Step 2: Collect all referencing files (.tscn, .gd, .tres)
-	var ref_extensions: Array = ["tscn", "gd", "tres", "cfg", "godot"]
+	var ref_extensions: Array = ["tscn", "gd", "cs", "tres", "cfg", "godot"]
 	var ref_files: Array = []
 	_collect_files_by_ext(path, ref_extensions, ref_files, include_addons)
 
@@ -278,7 +278,7 @@ func _find_script_references(params: Dictionary) -> Dictionary:
 	var path: String = optional_string(params, "path", "res://")
 	var include_addons: bool = optional_bool(params, "include_addons", false)
 
-	var search_extensions: Array = ["tscn", "gd", "tres", "cfg", "godot"]
+	var search_extensions: Array = ["tscn", "gd", "cs", "tres", "cfg", "godot"]
 	var search_files: Array = []
 	_collect_files_by_ext(path, search_extensions, search_files, include_addons)
 
@@ -483,7 +483,7 @@ func _collect_statistics(path: String, include_addons: bool,
 			var ext := file_name.get_extension().to_lower()
 			file_counts[ext] = file_counts.get(ext, 0) + 1
 
-			if ext == "gd":
+			if ext == "gd" or ext == "cs":
 				var content := _read_file_text(full_path)
 				var line_count := content.count("\n") + 1 if not content.is_empty() else 0
 				# We can't modify int params, so we store in the dict

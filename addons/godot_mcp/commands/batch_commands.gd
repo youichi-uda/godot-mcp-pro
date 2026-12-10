@@ -231,7 +231,7 @@ func _search_files_for_pattern(path: String, pattern: String, matches: Array, ma
 
 		if dir.current_is_dir():
 			_search_files_for_pattern(full_path, pattern, matches, max_results)
-		elif file_name.get_extension() in ["tscn", "gd", "tres", "gdshader"]:
+		elif file_name.get_extension() in ["tscn", "gd", "cs", "tres", "gdshader"]:
 			var file := FileAccess.open(full_path, FileAccess.READ)
 			if file:
 				var content := file.get_as_text()

@@ -188,7 +188,7 @@ CLI подключается напрямую к плагину редактор
 | `select_nodes` | Выбор (и при необходимости фокус/инспекция) узлов в панели Scene |
 | `clear_editor_selection` | Сброс выделения в панели Scene |
 
-### Инструменты скриптов (11)
+### Инструменты скриптов (12)
 | Инструмент | Описание |
 |------|-------------|
 | `list_scripts` | Список всех скриптов с информацией о классах |
@@ -199,6 +199,7 @@ CLI подключается напрямую к плагину редактор
 | `validate_script` | Проверка синтаксиса GDScript |
 | `lint_gdscript` | Check GDScript before or after writing: errors, analyzer warnings, indentation against the project setting, fixes |
 | `get_class_reference` | Godot's class reference for the editor's exact version, offline (signatures and docs) |
+| `build_csharp` | Build the project's C# code (Godot .NET) with the dotnet CLI; compiler errors and warnings with file, line and code |
 | `close_script` | Закрытие вкладки редактора скриптов; отказывает при несохраненных правках, если не указано их отбросить (Godot 4.7+) |
 | `reload_open_scripts` | Перезагрузка открытых скриптов с диска с сохранением несохраненных буферов (Godot 4.7+) |
 | `get_open_scripts` | Список скриптов, открытых в редакторе |

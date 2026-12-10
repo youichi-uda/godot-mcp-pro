@@ -188,7 +188,7 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 | `select_nodes` | 在 Scene 面板中选中节点（可选聚焦/检查） |
 | `clear_editor_selection` | 清除 Scene 面板中的选择 |
 
-### 脚本工具 (11)
+### 脚本工具 (12)
 | 工具 | 描述 |
 |------|-------------|
 | `list_scripts` | 列出所有脚本及类信息 |
@@ -199,6 +199,7 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 | `validate_script` | 验证 GDScript 语法 |
 | `lint_gdscript` | Check GDScript before or after writing: errors, analyzer warnings, indentation against the project setting, fixes |
 | `get_class_reference` | Godot's class reference for the editor's exact version, offline (signatures and docs) |
+| `build_csharp` | Build the project's C# code (Godot .NET) with the dotnet CLI; compiler errors and warnings with file, line and code |
 | `close_script` | 关闭脚本编辑器标签页；有未保存修改时拒绝关闭，除非明确要求丢弃（Godot 4.7+） |
 | `reload_open_scripts` | 从磁盘重新加载已打开的脚本，保留未保存的缓冲区（Godot 4.7+） |
 | `get_open_scripts` | 列出编辑器中已打开的脚本 |

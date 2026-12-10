@@ -4,6 +4,33 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ---
 
+## v1.22.0 — 2026-12-10
+
+**Minor** — C# support for Godot .NET: write, build, attach and test C# scripts (196 → 197 tools). **Update the addon and the server.**
+
+### Added
+- **`build_csharp`** (new tool) — builds the project's C# code with the dotnet CLI: the same solution / `.csproj` and output folder (`.godot/mono/temp/bin/Debug`) as the editor's Build button, so the .NET editor picks up the new assembly by itself. Returns the compiler's errors and warnings as data — `file` (res://), `line`, `column`, `code` (`CS1002`, `CS0219`, ...), `message` — plus the exit code and duration. The editor keeps running while it builds. Clear messages when the dotnet CLI is missing and when the installed .NET SDK does not match the Godot version (Godot 4.8 needs .NET 10). `dotnet` is looked up in its usual install folders (a GUI editor on macOS does not see the shell's PATH) and on PATH; `dotnet_path` overrides it.
+- **C# scripts** (`.cs`) in the script tools:
+  - `create_script` writes `public partial class <FileName> : <extends>`; a `class_name` other than the file name is refused, because Godot finds a C# class by its file name, and content without that class gets a warning. The first `.cs` file also creates the `.csproj` and `.sln` that *Project > Tools > C# > Create C# solution* writes (`Godot.NET.Sdk` of the running editor, `net8.0` up to Godot 4.7, `net10.0` from 4.8) and records the assembly name.
+  - `validate_script` on a `.cs` file builds the project and returns that file's compiler errors (`errors_in_other_files` counts the rest).
+  - `edit_script` on a `.cs` file no longer runs the GDScript check, which reported every edit as a parse failure; it points to `build_csharp`.
+  - `list_scripts` reads a C# file's class and base class.
+- **CLI**: `script build`.
+
+### Changed
+- **`attach_script`** refuses a script whose base class does not fit the node (Godot used to reject it silently while the tool reported success), a C# class that is not in the built assembly yet (run `build_csharp`), and `.cs` in an editor that is not a Godot .NET build.
+- `search_in_files`, `find_script_references`, `find_unused_resources`, `get_project_statistics` (script line count) and `find_node_references` include `.cs` files.
+- `lint_gdscript` on a `.cs` file says to use `validate_script` / `build_csharp`. `execute_game_script`, `execute_editor_script` and `run_gut_tests` say in their descriptions that their code / tests are GDScript (C# members are reached by their C# names: `node.call("TakeDamage", 2)`).
+- **Tool modes**: `build_csharp` is a core tool, so `--lite` has 92 tools. `--3d` leaves it out to stay at 100 (`validate_script` on a `.cs` file runs the same build).
+- **AI instructions** (`instructions/*`, `AGENTS.md`, `skills.md`): a "Writing C# (Godot .NET)" workflow.
+
+### Verified
+- Windows 11, headless Godot .NET editor 4.4.1 and 4.7.2, .NET SDK 8.0.428 / 9.0.318: `addon_tests/live_csharp.mjs` (in the full package) passes 36/36 checks on each — create (template, `.csproj`, `.sln`, assembly name), refusals, edit, build errors and warnings as data, `validate_script` on good and broken files, a missing dotnet, attach (and its two refusals), then `play_scene` and the runtime tools on the C# node: scene tree with the script, reading and writing an `[Export]` property, calling a C# method and receiving a C# `[Signal]` through `execute_game_script`, `find_nodes_by_script`. A standard (non-.NET) 4.7.2 editor answers with clear errors (4/4). The v1.21.0 tests still pass.
+- Godot 4.8-rc3 .NET: the build stops with `NETSDK1045` and the message that this Godot needs .NET 10, because only the .NET 8 and 9 SDKs are installed here.
+- **Not verified (未確認):** macOS and Linux; Godot 4.5 and 4.6 .NET; a successful C# build and run on Godot 4.8 .NET (needs the .NET 10 SDK); a GUI editor; exporting C# projects; Android/iOS with C#; `[GlobalClass]` C# types as `add_node` types; solutions with several C# projects.
+
+---
+
 ## v1.21.0 — 2026-12-10
 
 **Minor** — two tools that keep an AI from guessing: Godot's class reference for the exact version you run, and a GDScript checker that works before and after a script is written (194 → 196 tools). **Update the addon and the server.**

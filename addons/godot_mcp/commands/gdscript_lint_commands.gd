@@ -88,6 +88,8 @@ func _lint_gdscript(params: Dictionary) -> Dictionary:
 		if not path.begins_with("res://"):
 			path = "res://" + path.trim_prefix("/")
 		if path.get_extension().to_lower() != "gd":
+			if path.get_extension().to_lower() == "cs":
+				return error_invalid_params("lint_gdscript checks GDScript only. For a C# file use validate_script (its errors in this file) or build_csharp (the whole project): %s" % path)
 			return error_invalid_params("lint_gdscript checks .gd files only: %s" % path)
 	if apply_fixes and (has_code or path.is_empty()):
 		return error_invalid_params("apply_fixes writes the file at path; it cannot be combined with code. Use the returned fixed_content instead.")

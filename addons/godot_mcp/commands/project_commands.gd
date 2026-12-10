@@ -749,7 +749,7 @@ func _project_path_to_uid(params: Dictionary) -> Dictionary:
 	return success({"path": path, "uid": uid_str})
 
 
-const _TEXT_EXTENSIONS: PackedStringArray = ["gd", "tscn", "tres", "cfg", "godot", "gdshader", "md", "txt", "json"]
+const _TEXT_EXTENSIONS: PackedStringArray = ["gd", "cs", "csproj", "tscn", "tres", "cfg", "godot", "gdshader", "md", "txt", "json"]
 
 func _search_in_files(params: Dictionary) -> Dictionary:
 	var result := require_string(params, "query")

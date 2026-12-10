@@ -1,10 +1,10 @@
 # Godot MCP Pro
 
-> 196 AI-powered tools connecting Claude, Cursor, and AI assistants to the Godot 4 editor via the Model Context Protocol (MCP). $15 one-time purchase.
+> 197 AI-powered tools connecting Claude, Cursor, and AI assistants to the Godot 4 editor via the Model Context Protocol (MCP). $15 one-time purchase.
 
 ## What is Godot MCP Pro?
 
-Godot MCP Pro is a premium MCP server that gives AI assistants real-time access to the Godot 4 editor through a WebSocket connection. The AI can create scenes, edit scripts, simulate player input, inspect running games, build 3D environments, set up physics, add particles, manage audio, and more — all from a single conversation. It is the most comprehensive MCP integration for Godot, with 196 tools across 26 categories compared to 13-32 in free alternatives.
+Godot MCP Pro is a premium MCP server that gives AI assistants real-time access to the Godot 4 editor through a WebSocket connection. The AI can create scenes, edit scripts, simulate player input, inspect running games, build 3D environments, set up physics, add particles, manage audio, and more — all from a single conversation. It is the most comprehensive MCP integration for Godot, with 197 tools across 26 categories compared to 13-32 in free alternatives.
 
 ## Architecture
 
@@ -16,7 +16,7 @@ The Godot plugin runs a WebSocket server inside the editor. The MCP server conne
 
 ## Key Features
 
-- **196 tools across 26 categories** — the most comprehensive Godot MCP integration
+- **197 tools across 26 categories** — the most comprehensive Godot MCP integration
 - **Full Undo/Redo** — every AI mutation is reversible with Ctrl+Z
 - **Signal management** — connect, disconnect, and inspect signals (exclusive)
 - **Input simulation** — keyboard, mouse, InputActions, multi-event sequences
@@ -32,12 +32,12 @@ The Godot plugin runs a WebSocket server inside the editor. The MCP server conne
 - **Smart type parsing** — Vector2, Color, NodePath strings auto-converted to Godot types
 - **Production-grade connection** — WebSocket heartbeat, auto-reconnect, port auto-scanning
 
-## 196 Tools across 26 Categories
+## 197 Tools across 26 Categories
 
 - **Project (10)**: project info, filesystem tree, file/content search, project settings read/write, UID conversion, autoloads
 - **Scene (10)**: scene tree, create/open/delete/save, play/stop, instancing, file content, @export overview
 - **Node (17)**: add/delete/rename/duplicate/move, properties, signals, anchors, resources, groups, editor selection
-- **Script (9)**: list/read/create/edit/validate scripts, attach to nodes, open scripts, close/reload script tabs (Godot 4.7+)
+- **Script (12)**: list/read/create/edit/validate scripts (GDScript and C#), lint GDScript, Godot class reference for the running version, build C# (Godot .NET) with compiler errors, attach to nodes, open scripts, close/reload script tabs (Godot 4.7+)
 - **Editor (16)**: screenshots (editor + game + visual diff), GDScript execution, error/output log, signals inspector, reload, editor camera, dialog auto-dismiss, unsaved-state check and save_all, bring editor docks/main screens to the front
 - **Input Simulation (5)**: keyboard, mouse click, mouse move, InputAction, multi-event sequences
 - **Input Map (2)**: list and create/modify input actions
@@ -78,7 +78,7 @@ All guides are tested on Godot 4.4+ and address common pain points where outdate
 
 | Feature | Godot MCP Pro ($15) | GDAI MCP ($19) | godot-mcp (free) |
 |---|---|---|---|
-| Total Tools | **196** | ~30 | 13 |
+| Total Tools | **197** | ~30 | 13 |
 | Categories | **26** | ~8 | 4 |
 | Undo/Redo | Yes | Yes | No |
 | Signal Management | **Yes** | No | No |

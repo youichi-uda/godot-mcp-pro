@@ -71,6 +71,8 @@ lint_gdscript  → エラー・解析器の警告・プロジェクトのイン�
   - `apply_fixes: true` で安全な修正（空白、インデント、未使用の名前を _name に）を書き込む
 get_class_reference → エディタと同じ版の Godot クラスリファレンスを引く
   - API は推測せずに引く：`class_name` と `member`、または `search`
+build_csharp   → C#（Godot .NET）：プロジェクトをビルドし、コンパイルエラーをファイル・行・コード付きで返す
+  - .cs を変えたら毎回実行する。attach_script と play_scene はビルド成功が前提
 read_script    → 編集前に現在の内容を確認
 reload_open_scripts → 外部で変更した後、開いているスクリプトタブをディスクから再読み込み（Godot 4.7+、未保存の変更があるタブはそのまま）
 close_script   → スクリプトタブを閉じる（Godot 4.7+、未保存の変更があると discard_unsaved=true を指定しない限り拒否）
