@@ -293,7 +293,7 @@ Abra seu projeto Godot com o plugin ativado e use o Claude Code para interagir c
 | `set_theme_stylebox` | Definir override de StyleBoxFlat |
 | `setup_control` | Configurar o layout de Control/Container em uma única chamada (`fit_text` ajusta o tamanho da fonte ao espaço disponível no Godot 4.8+) |
 | `add_virtual_joystick` | Adicionar um VirtualJoystick na tela vinculado a ações de entrada (Godot 4.7+) |
-| `set_theme_sound` | Definir ou remover um override de som do tema em um Control (pressed_sound, hover_sound, focus_sound, ...) (Godot 4.8+) |
+| `set_theme_sound` | Definir ou remover um override de som do tema em um Control (pressed_sound, hover_sound, focus_sound, ...) (Godot 4.8+) · `theme_path` + `theme_type` → Theme resource |
 | `get_theme_info` | Obter informações de overrides do tema (overrides de som no Godot 4.8+) |
 
 ### Ferramentas de profiling (2)

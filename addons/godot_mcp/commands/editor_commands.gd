@@ -695,28 +695,24 @@ func _set_editor_camera(params: Dictionary) -> Dictionary:
 			"suggestion": "Make sure a 3D scene is open in the editor",
 		})
 
+	# Vectors come as {"x", "y", "z"} or [x, y, z]. A typed Dictionary local
+	# used to raise on an array, which aborted the handler: the caller got an
+	# empty result and the camera did not move.
+	for key: String in ["position", "rotation_degrees", "look_at"]:
+		if params.has(key) and _camera_vec3(params[key], Vector3.ZERO) == null:
+			return error_invalid_params("'%s' must be {\"x\", \"y\", \"z\"} or [x, y, z]" % key)
+
 	# Set position
 	if params.has("position"):
-		var p: Dictionary = params["position"]
-		cam.global_position = Vector3(
-			float(p.get("x", cam.global_position.x)),
-			float(p.get("y", cam.global_position.y)),
-			float(p.get("z", cam.global_position.z)),
-		)
+		cam.global_position = _camera_vec3(params["position"], cam.global_position)
 
 	# Set rotation
 	if params.has("rotation_degrees"):
-		var r: Dictionary = params["rotation_degrees"]
-		cam.rotation_degrees = Vector3(
-			float(r.get("x", cam.rotation_degrees.x)),
-			float(r.get("y", cam.rotation_degrees.y)),
-			float(r.get("z", cam.rotation_degrees.z)),
-		)
+		cam.rotation_degrees = _camera_vec3(params["rotation_degrees"], cam.rotation_degrees)
 
 	# Look at target (overrides rotation if set)
 	if params.has("look_at"):
-		var t: Dictionary = params["look_at"]
-		cam.look_at(Vector3(float(t.get("x", 0)), float(t.get("y", 0)), float(t.get("z", 0))))
+		cam.look_at(_camera_vec3(params["look_at"], Vector3.ZERO))
 
 	# Set FOV
 	if params.has("fov"):
@@ -729,6 +725,21 @@ func _set_editor_camera(params: Dictionary) -> Dictionary:
 		"rotation_degrees": {"x": rot.x, "y": rot.y, "z": rot.z},
 		"fov": cam.fov,
 	})
+
+
+## {"x", "y", "z"} (missing axes from `fallback`) or [x, y, z] -> Vector3;
+## null for anything else.
+static func _camera_vec3(value: Variant, fallback: Vector3) -> Variant:
+	if value is Dictionary:
+		var d: Dictionary = value
+		return Vector3(float(d.get("x", fallback.x)), float(d.get("y", fallback.y)), float(d.get("z", fallback.z)))
+	if value is Array and (value as Array).size() == 3:
+		var a: Array = value
+		for c: Variant in a:
+			if not (c is float or c is int):
+				return null
+		return Vector3(float(a[0]), float(a[1]), float(a[2]))
+	return null
 
 
 ## Points a 3D editor viewport camera at a node so that the node (all the

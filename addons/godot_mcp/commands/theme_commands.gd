@@ -717,18 +717,27 @@ func _add_virtual_joystick(params: Dictionary) -> Dictionary:
 
 ## set_theme_sound (Godot 4.8+): overrides one of a Control's theme sound
 ## items (e.g. "pressed_sound", "focus_sound") with an AudioStream, or removes
-## the override when 'stream' is empty. The 4.8 API is called by name so this
-## file still parses on older versions.
+## the override when 'stream' is empty. With theme_path + theme_type instead of
+## node_path it sets the item in a Theme resource, so every control of that
+## type using the theme plays it. The 4.8 API is called by name so this file
+## still parses on older versions.
 func _set_theme_sound(params: Dictionary) -> Dictionary:
-	var result := require_string(params, "node_path")
-	if result[1] != null:
-		return result[1]
-	var node_path: String = result[0]
-
 	var result2 := require_string(params, "name")
 	if result2[1] != null:
 		return result2[1]
 	var sound_name: String = result2[0]
+
+	var theme_path: String = optional_string(params, "theme_path", "")
+	var node_path_given: String = optional_string(params, "node_path", "")
+	if not theme_path.is_empty() and not node_path_given.is_empty():
+		return error_invalid_params("Pass either node_path (an override on one control) or theme_path + theme_type (a Theme resource), not both")
+	if not theme_path.is_empty():
+		return _set_theme_resource_sound(theme_path, optional_string(params, "theme_type", ""), sound_name, optional_string(params, "stream", ""))
+
+	var result := require_string(params, "node_path")
+	if result[1] != null:
+		return error_invalid_params("node_path (a Control) or theme_path + theme_type (a Theme resource) is required")
+	var node_path: String = result[0]
 
 	var node := find_node_by_path(node_path)
 	if node == null or not (node is Control):
@@ -776,6 +785,72 @@ func _set_theme_sound(params: Dictionary) -> Dictionary:
 		"removed": stream == null,
 		"had_override": had_old,
 	})
+
+
+## The theme sound items a Control type plays, from a throwaway instance's
+## property list (theme_override_sounds/<item>). Empty for unknown or
+## non-Control types.
+static func _theme_sound_items(type_name: String) -> Array:
+	var items: Array = []
+	if not ClassDB.class_exists(type_name) or not ClassDB.is_parent_class(type_name, "Control") \
+			or not ClassDB.can_instantiate(type_name):
+		return items
+	var probe: Object = ClassDB.instantiate(type_name)
+	for prop in probe.get_property_list():
+		var pname: String = prop["name"]
+		if pname.begins_with("theme_override_sounds/"):
+			items.append(pname.substr(22))
+	(probe as Node).free()
+	return items
+
+
+func _set_theme_resource_sound(theme_path: String, theme_type: String, sound_name: String, stream_path: String) -> Dictionary:
+	if theme_type.is_empty():
+		return error_invalid_params("theme_type is required with theme_path: the Control type whose sound to set, e.g. 'Button'")
+	if not ClassDB.class_exists("Theme") or not ClassDB.class_has_method("Theme", "set_sound"):
+		return error_requires_godot("set_theme_sound", "4.8")
+	if not ResourceLoader.exists(theme_path):
+		return error_not_found("Theme '%s' (create_theme makes one)" % theme_path)
+	var theme := ResourceLoader.load(theme_path) as Theme
+	if theme == null:
+		return error_invalid_params("'%s' is not a Theme resource" % theme_path)
+	# A built-in type must have the item, or the sound is never played. A
+	# custom type variation (any other name) is taken as given.
+	var items := _theme_sound_items(theme_type)
+	if ClassDB.class_exists(theme_type) and not items.has(sound_name):
+		return error_invalid_params("%s has no theme sound '%s'. Available: %s" % [
+			theme_type, sound_name, ", ".join(items) if not items.is_empty() else "(none)"])
+
+	var stream: AudioStream = null
+	if not stream_path.is_empty():
+		if not ResourceLoader.exists(stream_path):
+			return error_not_found("Audio stream '%s'" % stream_path)
+		stream = ResourceLoader.load(stream_path) as AudioStream
+		if stream == null:
+			return error_invalid_params("'%s' is not an AudioStream" % stream_path)
+
+	var had_old: bool = theme.call("has_sound", sound_name, theme_type)
+	if stream != null:
+		theme.call("set_sound", sound_name, theme_type, stream)
+	elif had_old:
+		theme.call("clear_sound", sound_name, theme_type)
+	var err := ResourceSaver.save(theme, theme_path)
+	if err != OK:
+		return error_internal("Failed to save theme: %s" % error_string(err))
+
+	var project_theme := str(ProjectSettings.get_setting("gui/theme/custom", ""))
+	var res := {
+		"theme_path": theme_path,
+		"theme_type": theme_type,
+		"name": sound_name,
+		"stream": stream_path,
+		"removed": stream == null,
+		"had_sound": had_old,
+		"project_theme": project_theme == theme_path,
+	}
+	if project_theme != theme_path:
+		res["note"] = "Heard on controls that use this theme: set it as the project theme (set_project_setting gui/theme/custom = %s) or assign it to a Control's theme property." % theme_path
+	return success(res)
 
 
 func _get_theme_info(params: Dictionary) -> Dictionary:

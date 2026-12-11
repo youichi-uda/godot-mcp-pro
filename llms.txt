@@ -92,7 +92,7 @@ All guides are tested on Godot 4.4+ and address common pain points where outdate
 
 ## Requirements
 
-- Godot 4.4+ (tested on 4.4, 4.5, 4.6 and 4.7, and verified on 4.8 beta 5; a few tools need 4.6+, 4.7+ or 4.8+)
+- Godot 4.4+ (tested on 4.4, 4.5, 4.6, 4.7 and 4.8 stable; a few tools need 4.6+, 4.7+ or 4.8+)
 - Node.js 18+
 - Windows, macOS, or Linux
 - Any MCP-compatible AI client (Claude Code, Claude Desktop, Cursor, VS Code + Cline, Windsurf)

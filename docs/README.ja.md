@@ -294,7 +294,7 @@ CLIはWebSocket経由でGodotエディタプラグインに直接接続します
 | `set_theme_stylebox` | StyleBoxFlatのオーバーライドを設定 |
 | `setup_control` | Control/Containerのレイアウトを1回の呼び出しで設定（Godot 4.8+では`fit_text`でフォントサイズを自動調整） |
 | `add_virtual_joystick` | 入力アクションに紐づくオンスクリーンVirtualJoystickを追加（Godot 4.7+） |
-| `set_theme_sound` | Controlのテーマサウンドオーバーライドを設定/削除（pressed_sound、hover_sound、focus_sound など）（Godot 4.8+） |
+| `set_theme_sound` | Controlのテーマサウンドオーバーライドを設定/削除（pressed_sound、hover_sound、focus_sound など）（Godot 4.8+）。`theme_path` + `theme_type` でテーマリソースにも設定可（その型の全コントロールに適用） |
 | `get_theme_info` | テーマのオーバーライド情報を取得（Godot 4.8+ではサウンドオーバーライドも） |
 
 ### プロファイリングツール (2)

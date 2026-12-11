@@ -4,6 +4,30 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ---
 
+## v1.23.0 — 2026-12-11
+
+**Minor** — Godot 4.8 stable: verified, with theme sounds in a Theme resource and two fixes (197 tools). **Update the addon and the server.**
+
+### Added
+- **`set_theme_sound` into a Theme resource** (Godot 4.8+): with `theme_path` + `theme_type` (e.g. `Button`) instead of `node_path`, the sound is set in the Theme `.tres`, so every control of that type using the theme plays it — one click sound for all buttons when it is the project theme (`gui/theme/custom`; the result says so when it is not). An unknown item lists the ones the type has; an empty `stream` removes it. With `node_path` it is the per-node override as before.
+
+### Fixed
+- **`set_editor_camera`** with `position` / `rotation_degrees` / `look_at` as `[x, y, z]` arrays (e.g. from the CLI) failed inside the editor and returned an empty result without moving the camera. Arrays and `{"x", "y", "z"}` objects both work now; any other shape is refused with a clear error.
+- **`build_csharp`** with a .NET SDK older than the Godot version needs (e.g. .NET 9 with Godot 4.8): the message now names the SDK to install (".NET 10 SDK or newer") with its download link.
+
+### Verified
+- **Godot 4.8 stable** (official 4.8-stable, SHA-512 checked), Windows 11:
+  - The engine API is identical to 4.8-rc3 (`--dump-extension-api`). Against 4.7.2, none of the methods that were removed or changed in 4.8 is used by the addon.
+  - Full 250-step live smoke test in the GUI editor: the same results as on 4.8-rc3. The only errors are the 11 intentional negative cases. 222/250 steps return identical results; the rest differ only in versions, paths and timings.
+  - Godot 4.7+ / 4.8+ tools work on 4.8 stable: `add_trail_3d`, `set_theme_sound`, makima interpolation, `fit_text`, contact shadows, `preserve_color`, fuzzy `search_files`, `show_editor_dock` (main screens are docks in 4.8), `close_script`, `reload_open_scripts`, `save_all`, `get_unsaved_state`, `add_virtual_joystick`, `setup_ik_modifier`.
+  - Regression suites: server 98/98, headless 46/46, live editor 19/19, `lint_gdscript` / `get_class_reference` 39/39.
+  - C# on Godot 4.8 stable .NET with the .NET 10.0.405 SDK: 36/36 (create, build, attach, play, runtime tools on a C# node). A standard 4.8 editor: 4/4.
+- **No regressions** on 4.4.1, 4.5.1, 4.6.2 and 4.7.2 (all suites; C# on 4.4.1 and 4.7.2 .NET 36/36). On 4.7.2 the 250-step GUI smoke test gives the same 11 intentional negative cases.
+- New checks in `addon_tests/` (in the full package): `set_editor_camera` vectors, theme sounds in a Theme resource (on older versions, the "needs 4.8" error), and the target framework per Godot version in the C# test.
+- **Not verified (未確認):** macOS and Linux on 4.8 stable; a GUI .NET editor; exporting C# projects.
+
+---
+
 ## v1.22.0 — 2026-12-10
 
 **Minor** — C# support for Godot .NET: write, build, attach and test C# scripts (196 → 197 tools), and two fixes. **Update the addon and the server.**

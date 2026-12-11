@@ -253,7 +253,9 @@ func build(params: Dictionary) -> Dictionary:
 	for e: Dictionary in errors:
 		var code := str(e.get("code", ""))
 		if code == "NETSDK1045" or code == "NU1202":
-			result["message"] = "The project targets a .NET version that the installed .NET SDK or the Godot packages do not match. This Godot needs %s: install the matching .NET SDK, and use <TargetFramework>%s</TargetFramework> in the .csproj." % [target_framework(), target_framework()]
+			var tfm := target_framework()
+			var sdk_ver := tfm.trim_prefix("net")
+			result["message"] = "The project targets a .NET version that the installed .NET SDK or the Godot packages do not match. This Godot needs the .NET %s SDK or newer (https://dotnet.microsoft.com/download/dotnet/%s), and <TargetFramework>%s</TargetFramework> in the .csproj." % [sdk_ver, sdk_ver, tfm]
 			break
 	if not is_dotnet_editor():
 		result["note"] = "This editor is not a Godot .NET build, so it cannot load or run the assembly; the build itself still checks the C# code."

@@ -293,7 +293,7 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 | `set_theme_stylebox` | 设置 StyleBoxFlat 覆盖 |
 | `setup_control` | 一次调用配置 Control/Container 布局（Godot 4.8+ 支持 `fit_text` 字体自适应缩放） |
 | `add_virtual_joystick` | 添加绑定到输入动作的屏幕 VirtualJoystick（Godot 4.7+） |
-| `set_theme_sound` | 设置或移除 Control 上的主题音效覆盖（pressed_sound、hover_sound、focus_sound 等）（Godot 4.8+） |
+| `set_theme_sound` | 设置或移除 Control 上的主题音效覆盖（pressed_sound、hover_sound、focus_sound 等）（Godot 4.8+） · `theme_path` + `theme_type` → Theme resource |
 | `get_theme_info` | 获取主题覆盖信息（Godot 4.8+ 包含音效覆盖） |
 
 ### 性能分析工具 (2)

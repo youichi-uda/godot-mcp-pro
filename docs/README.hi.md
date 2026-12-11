@@ -293,7 +293,7 @@ Plugin enabled state में अपना Godot project खोलें, फ�
 | `set_theme_stylebox` | StyleBoxFlat override set करें |
 | `setup_control` | एक call में Control/Container layout configure करें (Godot 4.8+ पर `fit_text` font resize-to-fit) |
 | `add_virtual_joystick` | Input actions से bound on-screen VirtualJoystick add करें (Godot 4.7+) |
-| `set_theme_sound` | Control पर theme sound override set या remove करें (pressed_sound, hover_sound, focus_sound, ...) (Godot 4.8+) |
+| `set_theme_sound` | Control पर theme sound override set या remove करें (pressed_sound, hover_sound, focus_sound, ...) (Godot 4.8+) · `theme_path` + `theme_type` → Theme resource |
 | `get_theme_info` | Theme overrides info पाएं (Godot 4.8+ पर sound overrides) |
 
 ### Profiling Tools (2)

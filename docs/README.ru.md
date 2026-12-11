@@ -293,7 +293,7 @@ CLI подключается напрямую к плагину редактор
 | `set_theme_stylebox` | Установка переопределения StyleBoxFlat |
 | `setup_control` | Настройка макета Control/Container за один вызов (`fit_text` — автоподгонка размера шрифта в Godot 4.8+) |
 | `add_virtual_joystick` | Добавление экранного VirtualJoystick, привязанного к действиям ввода (Godot 4.7+) |
-| `set_theme_sound` | Установка или удаление переопределения звука темы для Control (pressed_sound, hover_sound, focus_sound, ...) (Godot 4.8+) |
+| `set_theme_sound` | Установка или удаление переопределения звука темы для Control (pressed_sound, hover_sound, focus_sound, ...) (Godot 4.8+) · `theme_path` + `theme_type` → Theme resource |
 | `get_theme_info` | Получение информации о переопределениях темы (переопределения звуков в Godot 4.8+) |
 
 ### Инструменты профилирования (2)

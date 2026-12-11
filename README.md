@@ -11,6 +11,8 @@ Games built in the Godot editor by Claude Code through Godot MCP Pro, from plain
 
 **Guides:** [Claude Code + Godot](https://godot-mcp.abyo.net/guides/claude-code-godot.html) · [Cursor + Godot](https://godot-mcp.abyo.net/guides/cursor-godot.html) · [AI playtesting](https://godot-mcp.abyo.net/guides/godot-ai-playtesting.html) · [Windows setup & fixes](https://godot-mcp.abyo.net/guides/godot-mcp-windows-setup.html) · [all guides](https://godot-mcp.abyo.net/guides/)
 
+**Godot versions:** 4.4 or later. Tested on 4.4, 4.5, 4.6, 4.7 and **4.8 stable** (the full 250-step live smoke test, the regression suites and C# on Godot .NET 4.8 with .NET 10). A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
+
 ## Architecture
 
 ```
@@ -313,7 +315,7 @@ Open your Godot project with the plugin enabled, then use Claude Code to interac
 | `set_theme_stylebox` | Set StyleBoxFlat override |
 | `setup_control` | Configure Control/Container layout in one call (`fit_text` font resize-to-fit on Godot 4.8+) |
 | `add_virtual_joystick` | Add an on-screen VirtualJoystick bound to input actions (Godot 4.7+) |
-| `set_theme_sound` | Set or remove a theme sound override on a Control (pressed_sound, hover_sound, focus_sound, ...) (Godot 4.8+) |
+| `set_theme_sound` | Set or remove a theme sound (pressed_sound, hover_sound, focus_sound, ...) as an override on one Control, or in a Theme resource for every control of a type (Godot 4.8+) |
 | `get_theme_info` | Get theme overrides info (sound overrides on Godot 4.8+) |
 
 ### Profiling Tools (2)
@@ -475,9 +477,9 @@ Godot MCP Pro works in a Godot .NET editor with C# scripts (v1.22.0+):
 - Needs the .NET SDK: 8.0+ for Godot 4.4 to 4.7, 10.0+ for Godot 4.8 (its packages target `net10.0`). `dotnet` is looked up in its usual install folders and on PATH; pass `dotnet_path` otherwise.
 - GDScript-only: `lint_gdscript` (on a `.cs` file it points to `validate_script` / `build_csharp`), `run_gut_tests` (GUT), and the code of `execute_editor_script` / `execute_game_script`.
 
-**Verified:** Windows 11, headless Godot .NET editor 4.4.1 and 4.7.2 with .NET SDK 8.0/9.0 (`addon_tests/live_csharp.mjs`: create, edit, build errors, attach, `play_scene`, then reading and writing a C# property, calling a C# method and receiving a C# signal in the running game); a standard (non-.NET) 4.7.2 editor answers C# requests with a clear error.
+**Verified:** Windows 11, headless Godot .NET editor 4.4.1 and 4.7.2 with .NET SDK 8.0/9.0, and 4.8 stable with .NET SDK 10.0 (`addon_tests/live_csharp.mjs`: create, edit, build errors, attach, `play_scene`, then reading and writing a C# property, calling a C# method and receiving a C# signal in the running game); a standard (non-.NET) 4.7.2 or 4.8 editor answers C# requests with a clear error, and an SDK too old for the Godot version (e.g. .NET 9 with Godot 4.8) is named with the version to install.
 
-**Not verified (未確認):** macOS and Linux; Godot 4.5 and 4.6 .NET; Godot 4.8 .NET builds (needs the .NET 10 SDK); a GUI editor; exporting C# projects; Android/iOS with C#; `[GlobalClass]` C# types as `add_node` types; C# projects with several `.csproj` files.
+**Not verified (未確認):** macOS and Linux; Godot 4.5 and 4.6 .NET; a GUI editor; exporting C# projects; Android/iOS with C#; `[GlobalClass]` C# types as `add_node` types; C# projects with several `.csproj` files.
 
 ## Key Features
 
