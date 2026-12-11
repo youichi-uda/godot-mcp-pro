@@ -509,9 +509,9 @@ Godot MCP Pro works in a Godot .NET editor with C# scripts (v1.22.0+):
 | Batch/Refactor | **7** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Shader | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Export | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Resource | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
+| Resource | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Physics | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| 3D Scene | **8** | 0 | 0 | 0 | 0 | 0 | 0 |
+| 3D Scene | **9** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Particle | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Navigation | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Audio | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -523,6 +523,7 @@ Godot MCP Pro works in a Godot .NET editor with C# scripts (v1.22.0+):
 | Other | 0 | 0 | 9 | 5 | 5 | 2 | 1 |
 | Headless | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Android Deploy | **3** | 0 | 0 | 0 | 0 | 0 | 0 |
+| Connection | **1** | 0 | 0 | 0 | 0 | 0 | 0 |
 | **Total** | **197** | ~30 | **32** | **39** | **13** | **19** | **10** |
 
 ### Feature Matrix

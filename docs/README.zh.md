@@ -2,7 +2,7 @@
 
 # Godot MCP Pro
 
-用于 AI 驱动 Godot 游戏开发的高级 MCP（Model Context Protocol）服务器。将 Claude 等 AI 助手直接连接到你的 Godot 编辑器，提供 **190 个强大工具**。
+用于 AI 驱动 Godot 游戏开发的高级 MCP（Model Context Protocol）服务器。将 Claude 等 AI 助手直接连接到你的 Godot 编辑器，提供 **197 个强大工具**。
 
 ## 架构
 
@@ -65,9 +65,9 @@ Godot MCP Pro 提供四种模式，以适应各客户端的工具数量限制：
 
 | 模式 | 工具数 | 最适合 |
 |------|-------|----------|
-| **Full**（默认） | 190 | Claude Code, Cline, VS Code Copilot, Cursor |
+| **Full**（默认） | 197 | Claude Code, Cline, VS Code Copilot, Cursor |
 | **3D** (`--3d`) | 100 | Antigravity 及其他需要 3D 功能的 100 工具上限客户端 |
-| **Lite** (`--lite`) | 88 | Windsurf, JetBrains Junie, Gemini CLI |
+| **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode、上下文较小的本地 LLM |
 
 `--3d` 包含核心工具以及物理、AnimationTree 和导航工具，但省略了 `uid_to_project_path`、`project_path_to_uid`、`compare_screenshots`、`clear_output`、`close_script`、`reload_open_scripts`、`set_anchor_preset`、`click_button_by_text` 和 `show_editor_dock`，以保持在 100 个工具的上限内。
@@ -137,7 +137,7 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 
 在启用插件的状态下打开你的 Godot 项目，然后使用 Claude Code 与编辑器交互。
 
-## 全部 190 个工具
+## 全部 197 个工具
 
 ### 项目工具 (10)
 | 工具 | 描述 |
@@ -331,13 +331,14 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 | `export_patch_pck` | 导出仅包含相对于指定基础包有变更文件的补丁 PCK |
 | `get_export_info` | 导出相关的项目信息 |
 
-### 资源工具 (4)
+### 资源工具 (5)
 | 工具 | 描述 |
 |------|-------------|
 | `read_resource` | 读取 .tres 资源属性 |
 | `edit_resource` | 编辑资源属性 |
 | `create_resource` | 创建新的 .tres 资源 |
 | `get_resource_preview` | 获取资源缩略图 |
+| `wait_for_import` | 扫描并等待指定文件导入完成（按文件返回状态，可设超时） |
 
 ### 物理工具 (6)
 | 工具 | 描述 |
@@ -349,7 +350,7 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 | `setup_physics_body` | 配置物理体属性 |
 | `get_collision_info` | 获取碰撞形状详情 |
 
-### 3D 场景工具 (8)
+### 3D 场景工具 (9)
 | 工具 | 描述 |
 |------|-------------|
 | `add_mesh_instance` | 添加带基本网格的 MeshInstance3D |
@@ -360,6 +361,7 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 | `add_gridmap` | 设置 GridMap 节点 |
 | `get_gridmap_info` | 检查 GridMap：MeshLibrary、边界、各项计数、过滤后的单元格（4.7+ 提供 octant 摘要） |
 | `add_trail_3d` | 添加在移动物体后方绘制的 Trail3D 拖尾带（Godot 4.8+） |
+| `focus_node` | 将 3D 编辑器摄像机对准节点，使其充满视图（预设角度、填充比例） |
 
 ### 粒子工具 (5)
 | 工具 | 描述 |
@@ -422,12 +424,13 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 | `set_game_speed` | 读取/设置运行中游戏的 Engine.time_scale（慢动作 / 快进） |
 | `get_test_report` | 获取测试结果报告 |
 
-### Headless 工具 (3)
+### Headless 工具 (4)
 | 工具 | 描述 |
 |------|-------------|
 | `run_headless_scene` | 在独立的 headless Godot 进程中运行场景（例如项目的测试套件） |
 | `run_headless_script` | 使用 `godot --headless --script` 运行 `extends SceneTree` 脚本 |
 | `get_godot_executable` | 编辑器的 Godot 可执行文件路径、项目路径和平台 |
+| `run_gut_tests` | 以 headless 方式运行项目的 GUT 单元测试（全部、指定脚本或单个测试）；从 GUT 的 JUnit XML 解析出结构化结果 |
 
 ### Android 工具 (3)
 | 工具 | 描述 |
@@ -435,6 +438,11 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 | `list_android_devices` | 列出 adb 可见的 Android 设备 |
 | `get_android_preset_info` | 读取 Android 导出预设的包名/导出路径 |
 | `deploy_to_android` | 导出 APK、通过 adb 安装并启动（类似 Remote Deploy） |
+
+### 连接工具 (1)
+| 工具 | 描述 |
+|------|-------------|
+| `wait_for_editor` | 等待 Godot 编辑器连接到此服务器（服务器端，可设超时） |
 
 ## 主要特性
 
@@ -453,7 +461,7 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 | 项目 | 10 | 5 | 4 | 0 | 2 | 2 | 2 |
 | 场景 | 10 | 8 | 11 | 9 | 3 | 4 | 5 |
 | 节点 | **17** | 8 | 0 | 8 | 2 | 3 | 0 |
-| 脚本 | **9** | 5 | 6 | 4 | 0 | 5 | 0 |
+| 脚本 | **12** | 5 | 6 | 4 | 0 | 5 | 0 |
 | 编辑器 | **16** | 5 | 1 | 5 | 1 | 3 | 2 |
 | 输入 | **7** | 2 | 0 | 0 | 0 | 0 | 0 |
 | 运行时 | **20** | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -464,9 +472,9 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 | 批量/重构 | **7** | 0 | 0 | 0 | 0 | 0 | 0 |
 | 着色器 | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
 | 导出 | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
-| 资源 | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
+| 资源 | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
 | 物理 | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| 3D 场景 | **8** | 0 | 0 | 0 | 0 | 0 | 0 |
+| 3D 场景 | **9** | 0 | 0 | 0 | 0 | 0 | 0 |
 | 粒子 | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
 | 导航 | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
 | 音频 | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -476,9 +484,10 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 | 资产/AI | 0 | 0 | 1 | 6 | 0 | 0 | 0 |
 | 材质 | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
 | 其他 | 0 | 0 | 9 | 5 | 5 | 2 | 1 |
-| Headless | **3** | 0 | 0 | 0 | 0 | 0 | 0 |
+| Headless | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Android 部署 | **3** | 0 | 0 | 0 | 0 | 0 | 0 |
-| **合计** | **190** | ~30 | **32** | **39** | **13** | **19** | **10** |
+| 连接 | **1** | 0 | 0 | 0 | 0 | 0 | 0 |
+| **合计** | **197** | ~30 | **32** | **39** | **13** | **19** | **10** |
 
 ### 功能矩阵
 

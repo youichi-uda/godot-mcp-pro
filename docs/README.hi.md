@@ -2,7 +2,7 @@
 
 # Godot MCP Pro
 
-AI-powered Godot गेम डेवलपमेंट के लिए प्रीमियम MCP (Model Context Protocol) सर्वर। Claude जैसे AI assistants को सीधे आपके Godot editor से जोड़ता है, **190 powerful tools** के साथ।
+AI-powered Godot गेम डेवलपमेंट के लिए प्रीमियम MCP (Model Context Protocol) सर्वर। Claude जैसे AI assistants को सीधे आपके Godot editor से जोड़ता है, **197 powerful tools** के साथ।
 
 ## Architecture
 
@@ -65,9 +65,9 @@ Godot MCP Pro हर client की tool limit के हिसाब से च�
 
 | Mode | Tools | किसके लिए सबसे अच्छा |
 |------|-------|----------|
-| **Full** (default) | 190 | Claude Code, Cline, VS Code Copilot, Cursor |
+| **Full** (default) | 197 | Claude Code, Cline, VS Code Copilot, Cursor |
 | **3D** (`--3d`) | 100 | Antigravity और 3D की जरूरत वाले अन्य 100-tool-limit clients |
-| **Lite** (`--lite`) | 88 | Windsurf, JetBrains Junie, Gemini CLI |
+| **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode, छोटे context वाले local LLMs |
 
 `--3d` में core tools के साथ physics, AnimationTree और navigation शामिल हैं, लेकिन 100-tool cap के अंदर रहने के लिए `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text` और `show_editor_dock` को छोड़ दिया गया है।
@@ -137,7 +137,7 @@ CLI WebSocket के जरिए सीधे Godot editor plugin से connec
 
 Plugin enabled state में अपना Godot project खोलें, फिर editor के साथ interact करने के लिए Claude Code use करें।
 
-## सभी 190 Tools
+## सभी 197 Tools
 
 ### Project Tools (10)
 | Tool | विवरण |
@@ -331,13 +331,14 @@ Plugin enabled state में अपना Godot project खोलें, फ�
 | `export_patch_pck` | दिए गए base packs के बाद बदली हुई files वाला patch PCK export करें |
 | `get_export_info` | Export से जुड़ी project info |
 
-### Resource Tools (4)
+### Resource Tools (5)
 | Tool | विवरण |
 |------|-------------|
 | `read_resource` | .tres resource properties पढ़ें |
 | `edit_resource` | Resource properties edit करें |
 | `create_resource` | नया .tres resource बनाएं |
 | `get_resource_preview` | Resource thumbnail पाएं |
+| `wait_for_import` | दिए गए files import होने तक scan करें और wait करें (per-file state, timeout) |
 
 ### Physics Tools (6)
 | Tool | विवरण |
@@ -349,7 +350,7 @@ Plugin enabled state में अपना Godot project खोलें, फ�
 | `setup_physics_body` | Physics body properties configure करें |
 | `get_collision_info` | Collision shape details पाएं |
 
-### 3D Scene Tools (8)
+### 3D Scene Tools (9)
 | Tool | विवरण |
 |------|-------------|
 | `add_mesh_instance` | Primitive mesh के साथ MeshInstance3D add करें |
@@ -360,6 +361,7 @@ Plugin enabled state में अपना Godot project खोलें, फ�
 | `add_gridmap` | GridMap node set up करें |
 | `get_gridmap_info` | GridMap inspect करें: MeshLibrary, bounds, per-item counts, filtered cells (4.7+ पर octant summary) |
 | `add_trail_3d` | Moving object के पीछे draw होने वाला Trail3D ribbon add करें (Godot 4.8+) |
+| `focus_node` | 3D editor camera को node की ओर point करें ताकि वह view भर दे (preset angles, fill ratio) |
 
 ### Particle Tools (5)
 | Tool | विवरण |
@@ -422,12 +424,13 @@ Plugin enabled state में अपना Godot project खोलें, फ�
 | `set_game_speed` | Running game का Engine.time_scale पढ़ें/set करें (slow motion / fast-forward) |
 | `get_test_report` | Test results report पाएं |
 
-### Headless Tools (3)
+### Headless Tools (4)
 | Tool | विवरण |
 |------|-------------|
 | `run_headless_scene` | अलग headless Godot process में scene run करें (जैसे किसी project का test suite) |
 | `run_headless_script` | `godot --headless --script` से `extends SceneTree` script run करें |
 | `get_godot_executable` | Editor के Godot binary का path, project path और platform |
+| `run_gut_tests` | Project के GUT unit tests headless चलाएं (full suite, selected scripts या single tests); GUT के JUnit XML से structured results |
 
 ### Android Tools (3)
 | Tool | विवरण |
@@ -435,6 +438,11 @@ Plugin enabled state में अपना Godot project खोलें, फ�
 | `list_android_devices` | adb को दिखने वाले Android devices list करें |
 | `get_android_preset_info` | Android export preset का package name/export path पढ़ें |
 | `deploy_to_android` | APK export करें, adb से install करें और launch करें (Remote Deploy की तरह) |
+
+### Connection Tools (1)
+| Tool | विवरण |
+|------|-------------|
+| `wait_for_editor` | Godot editor के इस server से connect होने तक wait करें (server-side, timeout) |
 
 ## मुख्य Features
 
@@ -464,9 +472,9 @@ Plugin enabled state में अपना Godot project खोलें, फ�
 | Batch/Refactor | **7** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Shader | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Export | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Resource | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
+| Resource | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Physics | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| 3D Scene | **8** | 0 | 0 | 0 | 0 | 0 | 0 |
+| 3D Scene | **9** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Particle | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Navigation | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Audio | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -476,9 +484,10 @@ Plugin enabled state में अपना Godot project खोलें, फ�
 | Asset/AI | 0 | 0 | 1 | 6 | 0 | 0 | 0 |
 | Material | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
 | Other | 0 | 0 | 9 | 5 | 5 | 2 | 1 |
-| Headless | **3** | 0 | 0 | 0 | 0 | 0 | 0 |
+| Headless | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Android Deploy | **3** | 0 | 0 | 0 | 0 | 0 | 0 |
-| **Total** | **190** | ~30 | **32** | **39** | **13** | **19** | **10** |
+| Connection | **1** | 0 | 0 | 0 | 0 | 0 | 0 |
+| **Total** | **197** | ~30 | **32** | **39** | **13** | **19** | **10** |
 
 ### Feature Matrix
 

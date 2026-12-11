@@ -2,7 +2,7 @@
 
 # Godot MCP Pro
 
-Servidor MCP (Model Context Protocol) premium para desarrollo de juegos con Godot potenciado por IA. Conecta asistentes de IA como Claude directamente a tu editor de Godot con **190 herramientas potentes**.
+Servidor MCP (Model Context Protocol) premium para desarrollo de juegos con Godot potenciado por IA. Conecta asistentes de IA como Claude directamente a tu editor de Godot con **197 herramientas potentes**.
 
 ## Arquitectura
 
@@ -65,9 +65,9 @@ Godot MCP Pro ofrece cuatro modos para adaptarse al límite de herramientas de c
 
 | Modo | Herramientas | Ideal para |
 |------|-------|----------|
-| **Full** (predeterminado) | 190 | Claude Code, Cline, VS Code Copilot, Cursor |
+| **Full** (predeterminado) | 197 | Claude Code, Cline, VS Code Copilot, Cursor |
 | **3D** (`--3d`) | 100 | Antigravity y otros clientes con límite de 100 herramientas que necesitan 3D |
-| **Lite** (`--lite`) | 88 | Windsurf, JetBrains Junie, Gemini CLI |
+| **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode, LLM locales con contexto pequeño |
 
 `--3d` incluye las herramientas principales más física, AnimationTree y navegación, pero omite `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text` y `show_editor_dock` para no superar el límite de 100 herramientas.
@@ -137,7 +137,7 @@ La CLI se conecta directamente al plugin del editor de Godot mediante WebSocket.
 
 Abre tu proyecto de Godot con el plugin activado y usa Claude Code para interactuar con el editor.
 
-## Las 190 herramientas
+## Las 197 herramientas
 
 ### Herramientas de proyecto (10)
 | Herramienta | Descripción |
@@ -331,13 +331,14 @@ Abre tu proyecto de Godot con el plugin activado y usa Claude Code para interact
 | `export_patch_pck` | Exportar un PCK de parche solo con los archivos modificados desde los packs base indicados |
 | `get_export_info` | Información del proyecto relacionada con la exportación |
 
-### Herramientas de recursos (4)
+### Herramientas de recursos (5)
 | Herramienta | Descripción |
 |------|-------------|
 | `read_resource` | Leer propiedades de un recurso .tres |
 | `edit_resource` | Editar propiedades de un recurso |
 | `create_resource` | Crear nuevo recurso .tres |
 | `get_resource_preview` | Obtener miniatura del recurso |
+| `wait_for_import` | Escanear y esperar hasta que los archivos indicados se importen (estado por archivo, tiempo límite) |
 
 ### Herramientas de física (6)
 | Herramienta | Descripción |
@@ -349,7 +350,7 @@ Abre tu proyecto de Godot con el plugin activado y usa Claude Code para interact
 | `setup_physics_body` | Configurar propiedades del cuerpo físico |
 | `get_collision_info` | Obtener detalles de las formas de colisión |
 
-### Herramientas de escena 3D (8)
+### Herramientas de escena 3D (9)
 | Herramienta | Descripción |
 |------|-------------|
 | `add_mesh_instance` | Añadir MeshInstance3D con malla primitiva |
@@ -360,6 +361,7 @@ Abre tu proyecto de Godot con el plugin activado y usa Claude Code para interact
 | `add_gridmap` | Configurar nodo GridMap |
 | `get_gridmap_info` | Inspeccionar un GridMap: MeshLibrary, límites, recuento por ítem, celdas filtradas (resumen de octantes en 4.7+) |
 | `add_trail_3d` | Añadir una cinta Trail3D que se dibuja detrás de un objeto en movimiento (Godot 4.8+) |
+| `focus_node` | Apuntar la cámara del editor 3D a un nodo para que llene la vista (ángulos predefinidos, proporción de relleno) |
 
 ### Herramientas de partículas (5)
 | Herramienta | Descripción |
@@ -422,12 +424,13 @@ Abre tu proyecto de Godot con el plugin activado y usa Claude Code para interact
 | `set_game_speed` | Leer/establecer el Engine.time_scale del juego en ejecución (cámara lenta / avance rápido) |
 | `get_test_report` | Obtener informe de resultados de pruebas |
 
-### Herramientas headless (3)
+### Herramientas headless (4)
 | Herramienta | Descripción |
 |------|-------------|
 | `run_headless_scene` | Ejecutar una escena en un proceso de Godot headless separado (p. ej., la suite de pruebas de un proyecto) |
 | `run_headless_script` | Ejecutar un script `extends SceneTree` con `godot --headless --script` |
 | `get_godot_executable` | Ruta del binario de Godot del editor, ruta del proyecto y plataforma |
+| `run_gut_tests` | Ejecutar las pruebas unitarias GUT del proyecto en modo headless (suite completa, scripts seleccionados o pruebas individuales); resultados estructurados a partir del JUnit XML de GUT |
 
 ### Herramientas de Android (3)
 | Herramienta | Descripción |
@@ -435,6 +438,11 @@ Abre tu proyecto de Godot con el plugin activado y usa Claude Code para interact
 | `list_android_devices` | Listar dispositivos Android visibles para adb |
 | `get_android_preset_info` | Leer el nombre de paquete/ruta de exportación de un preset de exportación Android |
 | `deploy_to_android` | Exportar APK, instalar mediante adb y lanzar (como Remote Deploy) |
+
+### Herramientas de conexión (1)
+| Herramienta | Descripción |
+|------|-------------|
+| `wait_for_editor` | Esperar hasta que el editor de Godot se conecte a este servidor (lado del servidor, tiempo límite) |
 
 ## Características principales
 
@@ -453,7 +461,7 @@ Abre tu proyecto de Godot con el plugin activado y usa Claude Code para interact
 | Proyecto | 10 | 5 | 4 | 0 | 2 | 2 | 2 |
 | Escena | 10 | 8 | 11 | 9 | 3 | 4 | 5 |
 | Nodos | **17** | 8 | 0 | 8 | 2 | 3 | 0 |
-| Scripts | **9** | 5 | 6 | 4 | 0 | 5 | 0 |
+| Scripts | **12** | 5 | 6 | 4 | 0 | 5 | 0 |
 | Editor | **16** | 5 | 1 | 5 | 1 | 3 | 2 |
 | Entrada | **7** | 2 | 0 | 0 | 0 | 0 | 0 |
 | Runtime | **20** | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -464,9 +472,9 @@ Abre tu proyecto de Godot con el plugin activado y usa Claude Code para interact
 | Lotes/Refactorización | **7** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Shaders | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Exportación | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Recursos | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
+| Recursos | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Física | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Escena 3D | **8** | 0 | 0 | 0 | 0 | 0 | 0 |
+| Escena 3D | **9** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Partículas | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Navegación | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Audio | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -476,9 +484,10 @@ Abre tu proyecto de Godot con el plugin activado y usa Claude Code para interact
 | Assets/IA | 0 | 0 | 1 | 6 | 0 | 0 | 0 |
 | Materiales | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
 | Otros | 0 | 0 | 9 | 5 | 5 | 2 | 1 |
-| Headless | **3** | 0 | 0 | 0 | 0 | 0 | 0 |
+| Headless | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Despliegue Android | **3** | 0 | 0 | 0 | 0 | 0 | 0 |
-| **Total** | **190** | ~30 | **32** | **39** | **13** | **19** | **10** |
+| Conexión | **1** | 0 | 0 | 0 | 0 | 0 | 0 |
+| **Total** | **197** | ~30 | **32** | **39** | **13** | **19** | **10** |
 
 ### Matriz de funciones
 

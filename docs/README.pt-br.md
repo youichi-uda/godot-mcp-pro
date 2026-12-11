@@ -2,7 +2,7 @@
 
 # Godot MCP Pro
 
-Servidor MCP (Model Context Protocol) premium para desenvolvimento de jogos Godot com IA. Conecta assistentes de IA como o Claude diretamente ao seu editor Godot com **190 ferramentas poderosas**.
+Servidor MCP (Model Context Protocol) premium para desenvolvimento de jogos Godot com IA. Conecta assistentes de IA como o Claude diretamente ao seu editor Godot com **197 ferramentas poderosas**.
 
 ## Arquitetura
 
@@ -65,9 +65,9 @@ O Godot MCP Pro oferece quatro modos para se adequar ao limite de ferramentas de
 
 | Modo | Ferramentas | Ideal para |
 |------|-------|----------|
-| **Full** (padrão) | 190 | Claude Code, Cline, VS Code Copilot, Cursor |
+| **Full** (padrão) | 197 | Claude Code, Cline, VS Code Copilot, Cursor |
 | **3D** (`--3d`) | 100 | Antigravity e outros clientes com limite de 100 ferramentas que precisam de 3D |
-| **Lite** (`--lite`) | 88 | Windsurf, JetBrains Junie, Gemini CLI |
+| **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode, LLMs locais com contexto pequeno |
 
 `--3d` inclui as ferramentas principais mais física, AnimationTree e navegação, mas omite `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text` e `show_editor_dock` para ficar dentro do limite de 100 ferramentas.
@@ -137,7 +137,7 @@ A CLI se conecta diretamente ao plugin do editor Godot via WebSocket. Ela exige:
 
 Abra seu projeto Godot com o plugin ativado e use o Claude Code para interagir com o editor.
 
-## Todas as 190 ferramentas
+## Todas as 197 ferramentas
 
 ### Ferramentas de projeto (10)
 | Ferramenta | Descrição |
@@ -331,13 +331,14 @@ Abra seu projeto Godot com o plugin ativado e use o Claude Code para interagir c
 | `export_patch_pck` | Exportar um PCK de patch apenas com os arquivos alterados desde os packs base informados |
 | `get_export_info` | Informações do projeto relacionadas à exportação |
 
-### Ferramentas de recursos (4)
+### Ferramentas de recursos (5)
 | Ferramenta | Descrição |
 |------|-------------|
 | `read_resource` | Ler propriedades de um recurso .tres |
 | `edit_resource` | Editar propriedades de um recurso |
 | `create_resource` | Criar novo recurso .tres |
 | `get_resource_preview` | Obter miniatura do recurso |
+| `wait_for_import` | Escanear e aguardar até que os arquivos indicados sejam importados (estado por arquivo, tempo limite) |
 
 ### Ferramentas de física (6)
 | Ferramenta | Descrição |
@@ -349,7 +350,7 @@ Abra seu projeto Godot com o plugin ativado e use o Claude Code para interagir c
 | `setup_physics_body` | Configurar propriedades do corpo físico |
 | `get_collision_info` | Obter detalhes das formas de colisão |
 
-### Ferramentas de cena 3D (8)
+### Ferramentas de cena 3D (9)
 | Ferramenta | Descrição |
 |------|-------------|
 | `add_mesh_instance` | Adicionar MeshInstance3D com malha primitiva |
@@ -360,6 +361,7 @@ Abra seu projeto Godot com o plugin ativado e use o Claude Code para interagir c
 | `add_gridmap` | Configurar nó GridMap |
 | `get_gridmap_info` | Inspecionar um GridMap: MeshLibrary, limites, contagem por item, células filtradas (resumo de octantes no 4.7+) |
 | `add_trail_3d` | Adicionar uma fita Trail3D desenhada atrás de um objeto em movimento (Godot 4.8+) |
+| `focus_node` | Apontar a câmera do editor 3D para um nó de modo que ele preencha a vista (ângulos predefinidos, proporção de preenchimento) |
 
 ### Ferramentas de partículas (5)
 | Ferramenta | Descrição |
@@ -422,12 +424,13 @@ Abra seu projeto Godot com o plugin ativado e use o Claude Code para interagir c
 | `set_game_speed` | Ler/definir o Engine.time_scale do jogo em execução (câmera lenta / avanço rápido) |
 | `get_test_report` | Obter relatório de resultados dos testes |
 
-### Ferramentas headless (3)
+### Ferramentas headless (4)
 | Ferramenta | Descrição |
 |------|-------------|
 | `run_headless_scene` | Executar uma cena em um processo Godot headless separado (ex.: a suíte de testes de um projeto) |
 | `run_headless_script` | Executar um script `extends SceneTree` com `godot --headless --script` |
 | `get_godot_executable` | Caminho do binário Godot do editor, caminho do projeto e plataforma |
+| `run_gut_tests` | Executar os testes unitários GUT do projeto em modo headless (suíte completa, scripts selecionados ou testes individuais); resultados estruturados a partir do JUnit XML do GUT |
 
 ### Ferramentas de Android (3)
 | Ferramenta | Descrição |
@@ -435,6 +438,11 @@ Abra seu projeto Godot com o plugin ativado e use o Claude Code para interagir c
 | `list_android_devices` | Listar dispositivos Android visíveis ao adb |
 | `get_android_preset_info` | Ler o nome do pacote/caminho de exportação de um preset de exportação Android |
 | `deploy_to_android` | Exportar APK, instalar via adb e iniciar (como o Remote Deploy) |
+
+### Ferramentas de conexão (1)
+| Ferramenta | Descrição |
+|------|-------------|
+| `wait_for_editor` | Aguardar até que o editor Godot se conecte a este servidor (lado do servidor, tempo limite) |
 
 ## Principais recursos
 
@@ -464,9 +472,9 @@ Abra seu projeto Godot com o plugin ativado e use o Claude Code para interagir c
 | Lote/Refatoração | **7** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Shader | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Exportação | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Recursos | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
+| Recursos | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Física | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Cena 3D | **8** | 0 | 0 | 0 | 0 | 0 | 0 |
+| Cena 3D | **9** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Partículas | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Navegação | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Áudio | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -476,9 +484,10 @@ Abra seu projeto Godot com o plugin ativado e use o Claude Code para interagir c
 | Assets/IA | 0 | 0 | 1 | 6 | 0 | 0 | 0 |
 | Materiais | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
 | Outros | 0 | 0 | 9 | 5 | 5 | 2 | 1 |
-| Headless | **3** | 0 | 0 | 0 | 0 | 0 | 0 |
+| Headless | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Deploy Android | **3** | 0 | 0 | 0 | 0 | 0 | 0 |
-| **Total** | **190** | ~30 | **32** | **39** | **13** | **19** | **10** |
+| Conexão | **1** | 0 | 0 | 0 | 0 | 0 | 0 |
+| **Total** | **197** | ~30 | **32** | **39** | **13** | **19** | **10** |
 
 ### Matriz de recursos
 
