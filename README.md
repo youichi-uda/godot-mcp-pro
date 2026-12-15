@@ -1,6 +1,6 @@
 # Godot MCP Pro
 
-Premium MCP (Model Context Protocol) server for AI-powered Godot game development. Connects AI assistants like Claude directly to your Godot editor with **197 powerful tools**.
+Premium MCP (Model Context Protocol) server for AI-powered Godot game development. Your AI assistant works in your open Godot editor: it builds scenes, writes scripts, plays the game, **records a bug and proves that the fix works**.
 
 ## See it in action
 
@@ -11,8 +11,6 @@ Games built in the Godot editor by Claude Code through Godot MCP Pro, from plain
 
 **Guides:** [Claude Code + Godot](https://godot-mcp.abyo.net/guides/claude-code-godot.html) · [Cursor + Godot](https://godot-mcp.abyo.net/guides/cursor-godot.html) · [AI playtesting](https://godot-mcp.abyo.net/guides/godot-ai-playtesting.html) · [Windows setup & fixes](https://godot-mcp.abyo.net/guides/godot-mcp-windows-setup.html) · [all guides](https://godot-mcp.abyo.net/guides/)
 
-**Godot versions:** 4.4 or later. Tested on 4.4, 4.5, 4.6, 4.7 and **4.8 stable** (the full 250-step live smoke test, the regression suites and C# on Godot .NET 4.8 with .NET 10). A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
-
 ## Architecture
 
 ```
@@ -22,6 +20,10 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 - **Real-time**: WebSocket connection means instant feedback, no file polling
 - **Editor Integration**: Full access to Godot's editor API, UndoRedo system, and scene tree
 - **JSON-RPC 2.0**: Standard protocol with proper error codes and suggestions
+
+**Platforms:** Windows 11 is tested for every version. macOS and Linux (Ubuntu 26.04, Godot 4.7.2) were last tested with v1.20. See [INSTALL.md](INSTALL.md#tested-on).
+
+**Godot versions:** 4.4 or later. Tested on 4.4, 4.5, 4.6, 4.7 and **4.8 stable** (the full 250-step live smoke test, the regression suites and C# on Godot .NET 4.8 with .NET 10). A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
 
 ## What's in this repo
 
@@ -34,132 +36,81 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 
 ## Quick Start
 
-### 1. Install the Godot Plugin
+Needs Godot 4.4+. The Windows package brings Node.js; on macOS and Linux the setup fetches the official one into its folder if you have none. With the full paid package:
 
-Copy the `addons/godot_mcp/` folder into your Godot project's `addons/` directory.
+1. Extract the zip to a place where it can stay.
+2. Windows: double-click **`setup.cmd`**. macOS / Linux: `sh setup.sh`. Choose the project and your AI clients.
+3. Open the project in Godot and start your AI client in the project folder.
 
-Enable the plugin: **Project → Project Settings → Plugins → Godot MCP Pro → Enable**
+The setup installs and enables the plugin, adds the server to the configuration of your clients (other entries stay), and checks the result. `setup.cmd doctor` finds problems, `repair` fixes them, `undo` puts every changed file back. No `npm install`, no build. Details, updating and doing it by hand: [INSTALL.md](INSTALL.md) ([日本語](INSTALL.ja.md)).
 
-### 2. Install the MCP Server
+**Claude Desktop** without the setup: double-click `godot-mcp-pro.mcpb` from the zip; the plugin still goes into the project.
 
-> The `server/` directory is only included in the **full paid package** (see above). After downloading and extracting the zip, run:
+## Record a bug, fix it, prove it
 
-```bash
-cd server
-npm install
-npm run build
-```
+1. **Record.** "Record this bug: the player falls off the bridge." `repro_record` starts the game and keeps every key, mouse, touch and gamepad event with the frame it came in. You play, or the AI does.
+2. **Find.** `repro_finish` replays the recording once and shows where it goes wrong first: the moment, the value, the input just before, script errors with file and line, a picture.
+3. **Fix.** You or the AI change the code.
+4. **Prove.** `repro_replay` plays the same input in a separate game process and answers `passes`, `still_fails` or `inconclusive`, with before/after pictures of the moment it used to fail. What the recording never showed is not reported as fixed.
 
-### 3. Configure Claude Code
+A recording runs with a fixed time step and random seed, so positions come out the same to the last digit. Recordings are files in `res://.godot_mcp/repros/<name>` and can be replayed later.
 
-Add to your `.mcp.json`:
+**What a replay cannot repeat:** `randomize()`, a `RandomNumberGenerator` with its own seed, the real time of day, threads, sound timing, saves in `user://`, and network play. A game that depends on them may take another path; the result then says so where it can tell (`divergence`, `inconclusive`).
 
-```json
-{
-  "mcpServers": {
-    "godot-mcp-pro": {
-      "command": "node",
-      "args": ["/path/to/server/build/index.js"],
-      "env": {
-        "GODOT_MCP_PORT": "6505"
-      }
-    }
-  }
-}
-```
+## Broken references
 
-#### Optional environment variables
+Files moved or deleted outside Godot leave scenes that do not open. `find_broken_references` lists each one with file and line and the possible replacements: renames in the Git history, files of the same name. `repair_references` shows the changes as a diff, writes them only when told to, keeps a backup, and loads every changed file to see whether it works. With several candidates it never chooses by itself.
+
+## Modes
+
+| Mode | Tools | For |
+|------|-------|----------|
+| **Full** (default) | 203 | Claude Code, Codex, Cursor, VS Code Copilot, Cline |
+| **Code** (`--code`) | 3 | Clients that put every tool definition into the context |
+| **3D** (`--3d`) | 100 | Antigravity and other clients with a limit of 100 tools, for 3D |
+| **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
+| **Minimal** (`--minimal`) | 35 | OpenCode, local models with a small context |
+
+`setup.cmd setup --mode <name>` switches; by hand, put the option behind the path in `args`.
+
+- **Code** gives the AI three tools instead of 203: `godot_search` finds tools and their parameters, `godot_run` runs JavaScript that calls them, `godot_inspect` does the same with tools that change nothing. All 203 tools stay available. The definitions take about 3,700 characters instead of about 200,000.
+- **Lite** has the project, scene, node, script, editor, input, runtime and input map tools.
+- **3D** has the Lite tools plus physics, AnimationTree and navigation, without `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `show_editor_dock`, `clear_editor_selection`, `reload_plugin` and `build_csharp`.
+- **Minimal** has 35: project info, scenes, nodes, scripts, editor errors, input and a look into the running game.
+
+Bug recording, broken references, animation, audio, shaders and the other groups are in Full and Code.
+
+## HTTP instead of stdio
+
+For clients that connect by URL, start the server yourself: `node /path/to/server/build/index.js --http` (port 8001, or `--http-port <port>`) and use `http://127.0.0.1:8001/mcp`.
+
+**Changed in 1.24:** it accepts connections from this computer only. To connect from WSL, Docker or another computer over the network, add `--http-host <address>` with the address of this computer that they use (`0.0.0.0` for all of them). There is no authentication: whoever reaches that address can control the open editor, which includes running any GDScript. See [SECURITY.md](SECURITY.md).
+
+## Environment variables
 
 | Variable | Effect |
 |---|---|
-| `GODOT_MCP_PORT` | Bind exactly this port instead of the first free one in 6505-6509 |
-| `GODOT_MCP_CONNECT_WAIT_MS` | When a tool is called before the editor has connected (e.g. right after the server starts), wait up to this many ms for it instead of failing at once (default `0`). The `wait_for_editor` tool does the same on demand. |
-| `GODOT_MCP_EXCLUSIVE` | `1`: claim the editor. While this server runs, a Godot editor (plugin v1.19.0+) talks to it alone and leaves other MCP servers. If several servers claim, the lowest port wins. |
-| `GODOT_MCP_PROJECT` | Project directory (or its `project.godot`). Only the editor with this project open connects to this server. Combine with `GODOT_MCP_EXCLUSIVE` when several editors are open. |
+| `GODOT_MCP_PORT` | Use exactly this port instead of the first free one from 6505 to 6509. Leave it out unless you need it: a port that is taken cannot be replaced by another one |
+| `GODOT_MCP_CONNECT_WAIT_MS` | When a tool is called before the editor has connected, wait up to this many ms instead of failing at once (default `0`). `wait_for_editor` does the same on demand |
+| `GODOT_MCP_PROJECT` | Project directory (or its `project.godot`). Only the editor with this project connects to this server |
+| `GODOT_MCP_EXCLUSIVE` | `1`: while this server runs, a Godot editor talks to it alone. If several servers claim, the lowest port wins |
 
-#### One editor, one server
+**One editor, one server.** By default the plugin connects to every MCP server it finds (one per client session), so two sessions can drive the same editor. To bind them, start the server with `GODOT_MCP_EXCLUSIVE=1` and `GODOT_MCP_PROJECT`, or set the project setting `godot_mcp_pro/allowed_ports` (e.g. `6506`; the editor's environment variable `GODOT_MCP_ALLOWED_PORTS` overrides it) together with `GODOT_MCP_PORT`.
 
-By default the editor plugin connects to **every** MCP server it finds (one per client session), so two sessions can drive the same editor. To bind an editor to a single server, either start that server with `GODOT_MCP_EXCLUSIVE=1` (and `GODOT_MCP_PROJECT`), or set the project setting **`godot_mcp_pro/allowed_ports`** (e.g. `6506`, comma-separated for several; env `GODOT_MCP_ALLOWED_PORTS` on the editor overrides it). `allowed_ports` takes precedence over exclusive claims. Pin the server's port with `GODOT_MCP_PORT` when you use `allowed_ports`.
+## Command line
 
-### 4. Choose Your Mode
-
-Godot MCP Pro offers four modes to fit any client's tool limit:
-
-| Mode | Tools | Best For |
-|------|-------|----------|
-| **Full** (default) | 197 | Claude Code, Cline, VS Code Copilot, Cursor |
-| **3D** (`--3d`) | 100 | Antigravity and other 100-tool-limit clients needing 3D |
-| **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
-| **Minimal** (`--minimal`) | 35 | OpenCode, local LLMs with small context |
-
-`--3d` includes the core tools plus physics, AnimationTree and navigation, but omits `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `show_editor_dock`, `clear_editor_selection`, `reload_plugin` and `build_csharp` to stay within the 100-tool cap.
-
-```json
-{
-  "mcpServers": {
-    "godot-mcp-pro": {
-      "command": "node",
-      "args": ["/path/to/server/build/index.js", "--lite"]
-    }
-  }
-}
-```
-
-Replace `--lite` with `--minimal` for the smallest footprint.
-
-- **Lite** includes: project, scene, node, script, editor, input, runtime, and input_map tools.
-- **Minimal** includes: 35 essential tools — project info, scene management, node CRUD, script editing, editor errors, input simulation, and runtime inspection.
-
-### 5. CLI Mode (Alternative to MCP)
-
-For clients without MCP support, or when you want zero context overhead, use the CLI directly from a terminal/bash tool. The CLI requires the server to be built first (Step 2).
+Any AI with a terminal, or you, can use the same functions without MCP:
 
 ```bash
-# Top-level help — shows all command groups
 node /path/to/server/build/cli.js --help
-
-# Group help — shows commands in a group
-node /path/to/server/build/cli.js node --help
-
-# Command help — shows options for a command
-node /path/to/server/build/cli.js node add --help
-
-# Execute
-node /path/to/server/build/cli.js project info
-node /path/to/server/build/cli.js scene play
 node /path/to/server/build/cli.js node add --type CharacterBody3D --name Player
+node /path/to/server/build/cli.js repro replay --name falls-off-bridge
+node /path/to/server/build/cli.js refs find
 ```
 
-Replace `/path/to/` with the actual path where you extracted the files.
+Groups: project, scene, node, script, editor, input, repro, refs, runtime. The Godot editor has to be open with the plugin on; the CLI uses ports 6510 to 6514.
 
-The CLI connects directly to the Godot editor plugin via WebSocket. It requires:
-- Godot editor running with the MCP plugin enabled
-- Server built (`node build/setup.js install`)
-- An available port in the 6510-6514 range
-
-**Advantage**: LLMs discover capabilities progressively via `--help` instead of loading all tool definitions upfront. This works with any LLM client that has terminal access, regardless of tool count limits.
-
-### 6. Client Compatibility
-
-| Client | Recommended Mode | Notes |
-|--------|-----------------|-------|
-| Claude Code | Full (default) | Deferred tool loading — minimal context cost |
-| VS Code Copilot | Full | Virtual Tools auto-group tools |
-| OpenAI Codex CLI | Full | MCPSearch defers overflow |
-| Cline | Full | No hard limit; use `enabledTools` to whitelist |
-| Roo Code | Full | No hard limit |
-| Windsurf | Lite | 100 tool limit |
-| JetBrains Junie | Lite | 100 tool limit |
-| Gemini CLI | Lite | ~100 client limit; use `excludeTools` for finer control |
-| Cursor | Full | Tool limit removed (Dynamic Context Discovery) |
-| OpenCode | Minimal or CLI | Models degrade past ~40 tools |
-| Local LLMs (LM Studio, etc.) | Minimal or CLI | Context window is the bottleneck |
-
-### 7. Use It
-
-Open your Godot project with the plugin enabled, then use Claude Code to interact with the editor.
-
-## All 197 Tools
+## All 203 Tools
 
 ### Project Tools (10)
 | Tool | Description |
@@ -215,12 +166,12 @@ Open your Godot project with the plugin enabled, then use Claude Code to interac
 |------|-------------|
 | `list_scripts` | List all scripts with class info |
 | `read_script` | Read script content |
-| `create_script` | Create new script with template |
+| `create_script` | Create a new script (.gd, or .cs for Godot .NET) with a template |
 | `edit_script` | Search/replace or full edit |
-| `attach_script` | Attach script to node |
-| `validate_script` | Validate GDScript syntax |
-| `lint_gdscript` | Check GDScript before or after writing: errors, analyzer warnings, indentation against the project setting, fixes |
-| `get_class_reference` | Godot's class reference for the editor's exact version, offline (signatures and docs) |
+| `attach_script` | Attach a script to a node (checks the base class; for C#, that the class is built) |
+| `validate_script` | Quick compile check of a script on disk (errors only); a .cs file is checked by building the C# project |
+| `lint_gdscript` | Check GDScript before or after writing: errors, analyzer warnings with codes and suggestions, indentation against the project setting (.editorconfig / editor setting), whitespace; returns fixed code and can apply safe fixes |
+| `get_class_reference` | Godot's class reference for the editor's exact version, offline: methods with full signatures, properties, signals, constants, enums, with their docs; also the project's class_name scripts and a name search |
 | `build_csharp` | Build the project's C# code (Godot .NET) with the dotnet CLI; compiler errors and warnings with file, line and code |
 | `close_script` | Close a script editor tab; refuses on unsaved edits unless told to discard (Godot 4.7+) |
 | `reload_open_scripts` | Reload open scripts from disk, keeping unsaved buffers (Godot 4.7+) |
@@ -253,7 +204,7 @@ Open your Godot project with the plugin enabled, then use Claude Code to interac
 | `simulate_mouse_click` | Simulate mouse click at position |
 | `simulate_mouse_move` | Simulate mouse movement |
 | `simulate_action` | Simulate Godot Input Action |
-| `simulate_sequence` | Sequence of input events with frame delays |
+| `simulate_sequence` | Sequence of input events with frame delays; `wait_until_done` waits until the game has played it |
 
 ### Input Map Tools (2)
 | Tool | Description |
@@ -446,6 +397,20 @@ Open your Godot project with the plugin enabled, then use Claude Code to interac
 | `set_game_speed` | Read/set the running game's Engine.time_scale (slow motion / fast-forward) |
 | `get_test_report` | Get test results report |
 
+### Bug Reproduction Tools (4)
+| Tool | Description |
+|------|-------------|
+| `repro_record` | Start the game and record all input by frame, with a fixed time step and random seed |
+| `repro_finish` | End the recording, replay it once and return the first failure with value, input before it, script errors and picture |
+| `repro_replay` | Replay the same input (e.g. after a fix): passes / still_fails / inconclusive, with before/after pictures |
+| `repro_list` | List the recorded bugs with their last verdict |
+
+### Reference Tools (2)
+| Tool | Description |
+|------|-------------|
+| `find_broken_references` | References to files that are not there, with file, line and candidates (same name, rename in Git); files whose import failed |
+| `repair_references` | Show the repair as a diff; apply it with a backup, import again and check that the files load; undo |
+
 ### Headless Tools (4)
 | Tool | Description |
 |------|-------------|
@@ -489,92 +454,23 @@ Godot MCP Pro works in a Godot .NET editor with C# scripts (v1.22.0+):
 - **Heartbeat**: 10s ping/pong keeps connection alive
 - **Helpful Errors**: Error responses include suggestions for next steps
 
-## Competitive Comparison
+## How it compares
 
-### Tool Count
+There are good free Godot MCP servers. We ran the same job through [xo](https://github.com/xibbon/xo) 0.1.0 and [godot-ai](https://github.com/hi-godot/godot-ai) 4.6.1 with a script and no AI, 5 times each (15 December 2026, Windows 11, Godot 4.8): install, play with a fixed input, show the failure, change the code, play the same input again. All three finished every run.
 
-| Category | Godot MCP Pro | GDAI MCP ($19) | tomyud1 (free) | Dokujaa (free) | Coding-Solo (free) | ee0pdt (free) | bradypp (free) |
-|----------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| Project | 10 | 5 | 4 | 0 | 2 | 2 | 2 |
-| Scene | 10 | 8 | 11 | 9 | 3 | 4 | 5 |
-| Node | **17** | 8 | 0 | 8 | 2 | 3 | 0 |
-| Script | **12** | 5 | 6 | 4 | 0 | 5 | 0 |
-| Editor | **16** | 5 | 1 | 5 | 1 | 3 | 2 |
-| Input | **7** | 2 | 0 | 0 | 0 | 0 | 0 |
-| Runtime | **20** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Animation | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| TileMap | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Theme/UI | **9** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Profiling | **2** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Batch/Refactor | **7** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Shader | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Export | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Resource | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Physics | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| 3D Scene | **9** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Particle | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Navigation | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Audio | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| AnimationTree | **9** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Analysis | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Testing/QA | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Asset/AI | 0 | 0 | 1 | 6 | 0 | 0 | 0 |
-| Material | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| Other | 0 | 0 | 9 | 5 | 5 | 2 | 1 |
-| Headless | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Android Deploy | **3** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Connection | **1** | 0 | 0 | 0 | 0 | 0 | 0 |
-| **Total** | **197** | ~30 | **32** | **39** | **13** | **19** | **10** |
+| | Godot MCP Pro | xo | godot-ai |
+|---|---|---|---|
+| Price | $15 once | free, open source | free, open source |
+| Install | one command | build it from source (no download on that day), then 2 commands | unzip, uv or Python, 2 clicks |
+| Text your AI gets at the start (tool definitions and instructions) | 213,700 characters, 4,900 in Code mode | 3,800 | 127,100 |
+| Records what a person plays | yes | no | no |
+| Finds the first failing moment, judges the fix | yes | you or your AI do | you or your AI do |
+| Random objects move the same on every replay | yes | no | no |
 
-### Feature Matrix
-
-| Feature | Godot MCP Pro | GDAI MCP ($19) | tomyud1 (free) | Dokujaa (free) | Coding-Solo (free) |
-|---------|:---:|:---:|:---:|:---:|:---:|
-| **Connection** | WebSocket (real-time) | stdio (Python) | WebSocket | TCP Socket | Headless CLI |
-| **Undo/Redo** | Yes | Yes | No | No | No |
-| **JSON-RPC 2.0** | Yes | Custom | Custom | Custom | N/A |
-| **Auto-reconnect** | Yes (exponential backoff) | N/A | No | No | N/A |
-| **Heartbeat** | Yes (10s ping/pong) | No | No | No | No |
-| **Error suggestions** | Yes (contextual hints) | No | No | No | No |
-| **Screenshot capture** | Yes (editor + game) | Yes | No | No | No |
-| **Game input simulation** | Yes (key/mouse/action/sequence) | Yes (basic) | No | No | No |
-| **Runtime inspection** | Yes (scene tree + properties + monitor) | No | No | No | No |
-| **Signal management** | Yes (connect/disconnect/inspect) | No | No | No | No |
-| **Browser visualizer** | No | No | Yes | No | No |
-| **AI 3D mesh generation** | No | No | No | Yes (Meshy API) | No |
-
-### Exclusive Categories (No Competitor Has These)
-
-| Category | Tools | Why It Matters |
-|----------|-------|----------------|
-| **Animation** | 6 tools | Create animations, add tracks, set keyframes — all programmatically |
-| **TileMap** | 6 tools | Set cells, fill rects, query tile data — essential for 2D level design |
-| **Theme/UI** | 9 tools | StyleBox, colors, fonts — build UI themes without manual editor work |
-| **Profiling** | 2 tools | FPS, memory, draw calls, physics — performance monitoring |
-| **Batch/Refactor** | 7 tools | Find by type, batch property changes, cross-scene updates, dependency analysis |
-| **Shader** | 6 tools | Create/edit shaders, assign materials, set parameters |
-| **Export** | 4 tools | List presets, get export commands, check templates |
-| **Physics** | 6 tools | Set up collision shapes, bodies, raycasts, and layer management |
-| **3D Scene** | 8 tools | Add meshes, cameras, lights, environment, GridMap support |
-| **Particle** | 5 tools | Create particles with custom materials, presets, and gradients |
-| **Navigation** | 5 tools | Configure navigation regions, agents, pathfinding, baking |
-| **Audio** | 6 tools | Complete audio bus system, effects, players, live management |
-| **AnimationTree** | 9 tools | State machines, transitions, blend trees and IK modifiers |
-| **Testing/QA** | 6 tools | Automated testing, assertions, stress testing, screenshot comparison |
-| **Runtime** | 20 tools | Inspect and control game at runtime: inspect, record, replay, navigate |
-
-### Architecture Advantages
-
-| Aspect | Godot MCP Pro | Typical Competitor |
-|--------|--------------|-------------------|
-| **Protocol** | JSON-RPC 2.0 (standard, extensible) | Custom JSON or CLI-based |
-| **Connection** | Persistent WebSocket with heartbeat | Per-command subprocess or raw TCP |
-| **Reliability** | Auto-reconnect with exponential backoff (1s→60s) | Manual reconnection required |
-| **Type Safety** | Smart type parsing (Vector2, Color, Rect2, hex colors) | String-only or limited types |
-| **Error Handling** | Structured errors with codes + suggestions | Generic error messages |
-| **Undo Support** | All mutations go through UndoRedo system | Direct modifications (no undo) |
-| **Port Management** | Auto-scan ports 6505-6509 | Fixed port, conflicts possible |
+**Choose a free one** when a fixed list of inputs is enough to show your bugs: both replayed it reliably. xo reads lightest and can set breakpoints; godot-ai needs no compiler, supports many clients and has many users. **Choose Godot MCP Pro** when you want to play until the bug shows and have the recording, the moment of the failure and the verdict on the fix.
 
 ## License
 
-Proprietary — see [LICENSE](LICENSE) for details. Purchase includes lifetime updates.
+The editor plugin in this repository is MIT-licensed ([LICENSE](LICENSE)). The full package with the server is proprietary; its purchase includes lifetime updates.
+
+The TypeScript source of the server is in the zip (`server/src`), so you can read what it does. The LICENSE in the zip lets you use the package in any number of your own projects, commercial ones included, and install it on any number of your own machines. It does not let you redistribute or share it or any part of its source code, or redistribute a modified version as a competing product.

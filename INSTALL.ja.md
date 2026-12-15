@@ -1,0 +1,121 @@
+# Godot MCP Pro の導入
+
+English: [INSTALL.md](INSTALL.md)
+
+必要なのは **Godot 4.4 以降**です。サーバーは Node.js で動きます。
+
+- **Windows:** 同梱しています。ほかに入れるものも、取得するものもありません。
+- **macOS と Linux:** Node.js 18 以降がなければ、セットアップが確認のうえで公式版（nodejs.org から約 60 MB）をこのフォルダの中に用意します。SHA-256 を照合し、パスワードは不要で、システムのほかの部分は変えません。
+
+すでに Node.js 18 以降が入っていれば、そちらを使います。
+
+## 導入
+
+1. ZIP を、置いたままにできる場所へ丸ごと展開します（AI クライアントがここからサーバーを起動します）。
+2. セットアップを始めます。
+   - **Windows:** `setup.cmd` をダブルクリック
+   - **macOS / Linux:** ターミナルで `sh setup.sh`
+3. 使う Godot プロジェクトと AI クライアントを選びます。
+4. Godot でプロジェクトを開き、プロジェクトのフォルダで AI クライアントを起動します。つながると、エディタ下部の MCP Pro パネルに緑の点が出ます。
+
+セットアップは、プラグインを `addons/godot_mcp` に入れて有効にし、AI クライアントの設定にサーバーを加え、最後にクライアントと同じ方法でサーバーを起動して確かめます。設定ファイルにあるほかのサーバーや項目はそのまま残り、書き換えるファイルは先に控えを取ります。
+
+質問なしで進める場合:
+
+```bash
+sh setup.sh setup --project ~/games/mygame --client claude-code,codex --yes
+```
+
+（Windows は `setup.cmd setup …`）macOS と Linux で Node.js がないときは、`--yes` がその取得への同意も兼ねます。
+
+`--client` を省くと、`.mcp.json` と、プロジェクト内で見つかったほかのクライアントの設定（`.cursor/mcp.json` など）に書き込みます。PC 全体の設定を使うクライアント（Codex、Claude Desktop、Cline）は、指定したときか、すでにこのサーバーが登録されているときだけ変更します。
+
+クライアント名: `claude-code`、`codex`、`claude-desktop`、`cursor`、`vscode`、`antigravity`、`gemini`、`windsurf`、`junie`、`opencode`、`cline`、または `all`。`--dry-run` を付けると、変更点だけを表示します。
+
+セットアップを使わずに **Claude Desktop** に入れる場合は、`godot-mcp-pro.mcpb` をダブルクリックします。入るのはサーバーだけです。プラグインは `setup.cmd` で入れるか、`addons/godot_mcp` をプロジェクトに写して「プロジェクト > プロジェクト設定 > プラグイン」で有効にしてください。
+
+## うまく動かないとき
+
+| コマンド（macOS / Linux は `sh setup.sh`） | 内容 |
+|---|---|
+| `setup.cmd doctor --project <フォルダ>` | 原因を調べます（Node.js、サーバー、プラグイン、クライアントの設定、ポート、開いているエディタの応答）。何も変更しません |
+| `setup.cmd repair --project <フォルダ>` | doctor が見つけた問題を直します |
+| `setup.cmd undo` | 直前の実行で変えたファイルをすべて元に戻します。`undo --list` で履歴を表示します |
+
+セットアップの後に自分で編集したファイルは、`undo` が上書きせずに止まります。
+
+**Node.js を取得できない、または起動しないとき**（接続なし、プロキシ、ウイルス対策ソフト、古い OS など）は、Node.js 18 以降（[nodejs.org](https://nodejs.org) の LTS 版、またはパッケージマネージャー）を自分で入れて、セットアップをもう一度実行してください。取得が途中で切れても、ファイルは残りません。プロキシがある場合は、`sh setup.sh` の前に `https_proxy` を設定します。`GMP_NODE_MIRROR` で、`https://nodejs.org/dist` と同じ構成の別の取得先を指定できます。
+
+## 更新
+
+1. Godot と AI クライアントを閉じ（動いている Node.js は Windows では置き換えられません）、新しい ZIP を**前のフォルダに上書き**で、または別の場所に展開します。
+2. セットアップ（または `repair`）をもう一度実行します。プラグインが新しくなり、モードやポートなどの設定は残ります。
+
+これまでの設定はそのまま動きます。1.24 での例外は 1 つです。サーバーを `--http` で起動し、**WSL・Docker・別の PC から**つないでいる場合は、`--http-host` の指定が必要になりました（[HTTP でつなぐ場合](#http-でつなぐ場合)）。新しい版の有無は `setup.cmd check-update` で確かめられます。
+
+## モード
+
+ツールの数や定義の大きさの制限は、クライアントごとに違います。`--mode` で選べます。指定しなければ、クライアントに合うものが選ばれます。
+
+| モード | ツール数 | 向いている環境 |
+|---|---|---|
+| `full`（既定） | 203 | Claude Code、Codex、Cursor、VS Code、Cline。定義を必要なときだけ読むか、余裕があるクライアント |
+| `code` | 3 | すべての定義を最初に読み込むクライアント。AI が短い JavaScript を書いて 203 のツールを呼びます |
+| `3d` | 100 | ツール 100 個までのクライアントで 3D を作るとき |
+| `lite` | 92 | ツール 100 個までのクライアント（Windsurf、Junie、Gemini CLI） |
+| `minimal` | 35 | OpenCode、文脈の小さいローカルモデル |
+
+`setup.cmd setup --project <フォルダ> --client cursor --mode code` で切り替え、`--mode full` で戻します。
+
+## 手作業で入れる場合
+
+1. `addons/godot_mcp` をプロジェクトの `addons` に写し、「プロジェクト > プロジェクト設定 > プラグイン」で有効にします。
+2. クライアントの MCP 設定にサーバーを加えます。Claude Code ならプロジェクトのフォルダの `.mcp.json` です。
+
+```json
+{
+  "mcpServers": {
+    "godot-mcp-pro": {
+      "command": "node",
+      "args": ["/path/to/godot-mcp-pro/server/build/index.js"]
+    }
+  }
+}
+```
+
+Node.js を入れていない場合、`command` にはフォルダの中の Node.js をフルパスで書きます。Windows は `C:/…/runtime/win-x64/node.exe`、ほかはセットアップが取得した `/…/runtime/<システム名>/node` です。この文書にあるほかの `node …` も同じように読み替えてください。
+
+モードはパスの後ろに書きます: `"args": ["/path/to/…/index.js", "--code"]`
+
+`GODOT_MCP_PORT` は、理由がなければ指定しないでください。サーバーが 6505〜6509 の空いているポートを使い、プラグインが見つけます。環境変数の一覧は [README.md](README.md#environment-variables) にあります。
+
+## HTTP でつなぐ場合
+
+URL で接続するクライアントだけに必要です。サーバーを自分で起動し、動かしたままにします。
+
+```bash
+node /path/to/godot-mcp-pro/server/build/index.js --http
+```
+
+接続先は `http://127.0.0.1:8001/mcp` です（`localhost` ではなく `127.0.0.1` と書いてください）。ポートは `--http-port <番号>` で変えられます。
+
+**1.24 から、つながるのはこの PC の中からだけです。** WSL・Docker・別の PC からつなぐ場合は、相手が使うこの PC のアドレスを `--http --http-host 192.168.1.20` のように指定し、URL にも同じアドレスを書きます。`0.0.0.0` を指定すると、すべてのネットワークに開きます。
+
+認証はありません。そのアドレスに届く相手は、開いているエディタを操作できます（任意の GDScript をこの PC で実行することを含む）。すべての機器を信頼できるネットワークでだけ使ってください。
+
+## 確認した環境
+
+| 環境 | 状況 |
+|---|---|
+| Windows 11、Godot 4.4.1・4.5.1・4.6.2・4.8 stable | この版で確認（内容は CHANGELOG） |
+| Node.js がない状態からのセットアップ: macOS（Apple シリコン）、Ubuntu x64 | この版で確認（Node.js の取得、setup・doctor・repair・undo、サーバーの起動）。Godot との接続は含みません |
+| macOS と Godot | v1.20.2 のときに 4.7.2 で手作業で確認。**この版では未確認** |
+| Ubuntu 26.04 と Godot | v1.20.x のときに 4.7.2（X11）で 250 手順の実動作試験。**この版では未確認** |
+| Node.js がない状態からのセットアップ: macOS（Intel）、Linux arm64 | **未確認** |
+| ARM 版 Windows | **未確認**。同梱の Node.js は x64 版で、Windows 11 のエミュレーションで動く想定です |
+
+ほかのディストリビューション、Flatpak 版・Steam 版の Godot、Wayland は未確認です。Claude Desktop に Linux 版はありません。
+
+## 問い合わせ
+
+abyo.software@gmail.com または [Discord](https://discord.gg/zJ2u5zNUBZ)。`setup.cmd doctor` の出力を添えてください。

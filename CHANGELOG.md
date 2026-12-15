@@ -4,6 +4,63 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ---
 
+## v1.24.0 — 2026-12-15
+
+**Minor** — One path from installing to a proven bug fix: a setup that installs and repairs itself, record-and-replay for bugs, repair of broken references, and a small Code mode (203 tools). **Update the addon and the server.** Existing configurations keep working, with one exception: `--http` used from WSL, Docker or another computer now needs `--http-host`. In `run_test_scenario`, `pressed: true` now holds the input.
+
+### Compatibility: `--http` listens on this computer only
+- **`--http` was open to the whole network.** It printed `127.0.0.1`, but accepted connections on every network interface, without authentication: anybody on the same network could control the open editor, which includes running any GDScript. Now it listens on `127.0.0.1`.
+- **What to do:** if you connect to it from WSL, Docker or another computer, add `--http-host <address>` with the address of this computer that they use (`0.0.0.0` for all of them). The server prints the address it really listens on and warns when others can reach it. If your client uses `http://localhost:…` and no longer connects, write `127.0.0.1`.
+- Without `--http` (nearly every installation: the AI client starts the server) nothing changes.
+
+### Added
+- **Setup in one step.** `setup.cmd` (double-click) or `sh setup.sh` at the top of the zip installs and enables the plugin in your project, registers the server with your AI clients, and checks the result by starting the server as the client would. The server comes ready to run: no `npm install`, no build.
+  - `doctor` finds out what is wrong (also plugin files that are missing or damaged) and changes nothing, `repair` fixes it, `undo` puts back every file the last run changed. Every file is kept before it is written, other servers and settings in a client's configuration stay, and a configuration that cannot be read is left alone instead of being replaced.
+  - **No Node.js needed beforehand.** The zip brings the official, unmodified and signed `node.exe` for Windows (26.15.0, in `runtime/win-x64`), so the zip is now about 37 MB. On macOS and Linux the setup offers to fetch the official one into the package folder, compares it with the SHA-256 written in `setup.sh` and deletes it when it differs. A Node.js 18+ on your computer is used instead, and configurations with `"command": "node"` stay as they are. `doctor` tells when a configuration starts a Node.js that is gone, `repair` corrects it.
+  - Clients: Claude Code, Codex, Claude Desktop, Cursor, VS Code, Antigravity, Gemini CLI, Windsurf / Devin Desktop, JetBrains Junie, OpenCode, Cline. An existing entry keeps its mode, port, environment and extra fields.
+- **Record a bug and prove the fix** — `repro_record`, `repro_finish`, `repro_replay`, `repro_list`.
+  - A recording runs the game with a fixed time step and random seed and keeps every key, mouse, touch and gamepad event with its frame, whether a person plays or the AI does.
+  - `repro_finish` replays it once and returns the first failure: the moment, the value that broke your check and how it got there, the input just before, script errors with file and line, and a picture.
+  - After the fix, `repro_replay` plays the same input in a separate process and answers `passes`, `still_fails` or `inconclusive` with the reason, the changed files, and before/after pictures. It does not say `passes` when the replay took another path than the recording or never reached the moment of the failure.
+  - Recordings are files in `res://.godot_mcp/repros/<name>`, so they can be kept as regression tests and shared with the project.
+- **Broken references** — `find_broken_references` lists references to files that are gone, in scenes, resources, scripts and project settings, with file, line and candidates: same name elsewhere, other letter case, a rename in the Git history. `repair_references` shows the changes as a diff and writes them with `apply: true`: with a backup, a new import and a load check of every changed file, and `undo`. It decides by itself only when exactly one solid candidate is left; a rename in Git is a hint, not proof.
+- **Code mode** (`--code`) — three tools instead of 203 definitions: `godot_search` finds tools and their parameters, `godot_run` runs JavaScript that calls them, `godot_inspect` does the same without being able to change anything. For clients that put every definition into the context. The default stays Full, and Full, 3D, Lite and Minimal have not changed. In our runs both ways finished the same tasks; Code mode read less and took about as long or a little longer.
+- Read-only tools are marked as such (`readOnlyHint`), so clients that ask before every change can let them pass.
+- CLI: `repro` and `refs` groups.
+
+### Compatibility: `pressed: true` in `run_test_scenario` holds the input
+- An input step with `pressed: true` was released one frame later, so `{type: "input", action: "move_right", pressed: true}` followed by a wait moved the player a few pixels. Nothing said that `auto_release: false` was needed. It now stays down until a step with `pressed: false`, or the end of the scenario, where it is released and named in `released_at_end`.
+- A step without `pressed` is a tap as before. `auto_release` still decides where it is given.
+- **What to do:** a scenario that presses a button with `pressed: true` and expects the release to follow: leave `pressed` out.
+
+### Fixed
+- **`setup.js configure` and `setup --yes` wrote only `.mcp.json`**, even when the project had `.cursor/mcp.json` or the file of another client. They now add the server to every client file in the project and keep what is in it. Clients set up for the whole computer are named, with the option that adds them, and not changed.
+- The "not connected" error had two full stops and said twice that the plugin has to be enabled. It no longer says so when the cause is an occupied port.
+- **The server in the 1.23.0 zip introduced itself as 1.22.0.** The release script now starts the packed servers, the one in the `.mcpb` included, and stops when a version or the logged number of tools is wrong.
+- **`simulate_key` and replayed keys did not trigger actions from the Input Map** when the action holds the physical key, as everything made in *Project Settings > Input Map* does. They now match the way a real key does. Keypad key names work too.
+- `start_recording` kept nothing when another game command came in between.
+- `run_headless_scene`, `run_headless_script` and `run_gut_tests` work on Windows when the project path has characters such as 日本語.
+
+### Changed
+- `simulate_sequence` has `wait_until_done`: the answer comes when the game has played the last event. Without it the answer comes at once, as before; the description now says so, and that frames are drawn frames, which are shorter than 1/60 s where nothing limits the frame rate.
+- Dependencies updated. `npm audit` listed 20 entries for the server's source folder (2 critical, 14 high). Most were in packages that are not in the server you run; see [SECURITY.md](SECURITY.md#dependencies) for which were, and for the one that is left.
+- `npm install` and `npm run build` are no longer part of an installation: `server/build` in the zip holds everything. The path `server/build/index.js` in existing client configurations stays valid, and a zip can be extracted over the old folder.
+- INSTALL is rewritten, with a Japanese version (`INSTALL.ja.md`).
+
+### Limits of a replay
+`randomize()`, a `RandomNumberGenerator` with its own seed, the real time of day, threads, the timing of sounds, saves in `user://` and network play are not repeated. Tools that change the running game directly (`set_game_node_property`, `execute_game_script`, `set_game_speed`) are noted in a recording, but a replay does not repeat them. A game that depends on such things can take another path; the result says so where it can tell.
+
+### Verified
+- **Windows 11, Godot 4.4.1, 4.5.1, 4.6.2 and 4.8 stable, and 4.7.2 .NET**: the whole regression run (`addon_tests/run_regressions.sh`), with 171 server tests, 47 to 50 add-on tests, 33 live editor checks, 39 for the script tools, 37 for record and replay, 43 to 45 for broken references. The C# run on Godot .NET 4.4.1 and 4.7.2: 36 of 36.
+- Record and replay with real editor and game windows on 4.4.1, 4.5.1, 4.6.2 and 4.8, with keys and clicks sent through Windows: 46 of 46 each. The positions of all bodies in the replay equal the recording to the last digit.
+- The release zip, extracted to a folder with Japanese characters and spaces: `setup`, record a bug, fix it, `passes`, repair a reference, Code mode, `doctor`, `repair`.
+- Setup without Node.js on macOS (Apple silicon) and Ubuntu (x64): the zip extracted on the real machine, the question answered with no and with yes, the official file fetched and checked, `setup`, the zip extracted again over the folder, `doctor`, `repair`, `undo`. Godot was not started there. On Windows by automatic tests, also with a Node.js that is too old. A wrong checksum, an interrupted download and no connection leave nothing behind.
+- `--http` on Windows 11: by default it answers on `127.0.0.1` and not on the address of the network card (1.23 did); with `--http-host` it answers there. Not tried from WSL, Docker or a second computer.
+- Configurations made for 1.23 with a fixed port: the new server with the 1.23 add-on in every mode, and the 1.23 server with the new add-on.
+- **Not verified (未確認):** macOS and Linux with Godot; setup without Node.js on a Mac with an Intel processor, Linux arm64 and Windows on ARM; Godot .NET 4.5, 4.6 and 4.8 with this version; recording with a real gamepad or touch screen; larger games. Of the AI clients, only Claude Code and Codex were started with the server, for the others the format of the configuration was checked; the `.mcpb` file was not installed in Claude Desktop. The GUT end-to-end test was not repeated.
+
+---
+
 ## v1.23.0 — 2026-12-11
 
 **Minor** — Godot 4.8 stable: verified, with theme sounds in a Theme resource and two fixes (197 tools). **Update the addon and the server.**
@@ -23,7 +80,7 @@ All notable changes to Godot MCP Pro will be documented in this file.
   - Regression suites: server 98/98, headless 46/46, live editor 19/19, `lint_gdscript` / `get_class_reference` 39/39.
   - C# on Godot 4.8 stable .NET with the .NET 10.0.405 SDK: 36/36 (create, build, attach, play, runtime tools on a C# node). A standard 4.8 editor: 4/4.
 - **No regressions** on 4.4.1, 4.5.1, 4.6.2 and 4.7.2 (all suites; C# on 4.4.1 and 4.7.2 .NET 36/36). On 4.7.2 the 250-step GUI smoke test gives the same 11 intentional negative cases.
-- New checks in `addon_tests/` (in the full package): `set_editor_camera` vectors, theme sounds in a Theme resource (on older versions, the "needs 4.8" error), and the target framework per Godot version in the C# test.
+- New checks in `addon_tests/`: `set_editor_camera` vectors, theme sounds in a Theme resource (on older versions, the "needs 4.8" error), and the target framework per Godot version in the C# test.
 - **Not verified (未確認):** macOS and Linux on 4.8 stable; a GUI .NET editor; exporting C# projects.
 
 ---
@@ -55,8 +112,8 @@ All notable changes to Godot MCP Pro will be documented in this file.
 - **AI instructions** (`instructions/*`, `AGENTS.md`, `skills.md`): a "Writing C# (Godot .NET)" workflow.
 
 ### Verified
-- Windows 11, headless Godot .NET editor 4.4.1 and 4.7.2, .NET SDK 8.0.428 / 9.0.318: `addon_tests/live_csharp.mjs` (in the full package) passes 36/36 checks on each — create (template, `.csproj`, `.sln`, assembly name), refusals, edit, build errors and warnings as data, `validate_script` on good and broken files, a missing dotnet, attach (and its two refusals), then `play_scene` and the runtime tools on the C# node: scene tree with the script, reading and writing an `[Export]` property, calling a C# method and receiving a C# `[Signal]` through `execute_game_script`, `find_nodes_by_script`. A standard (non-.NET) 4.7.2 editor answers with clear errors (4/4). The v1.21.0 tests still pass.
-- The two fixes: regression checks in all three layers — `test_regressions.gd` (38/38; with the previous code the 3 new checks fail), `live_regressions.mjs` (16/16: an action from project.godot, a played game running code with `await`), server tests (98/98) — in `addon_tests/` (in the full package), run by `run_regressions.sh`.
+- Windows 11, headless Godot .NET editor 4.4.1 and 4.7.2, .NET SDK 8.0.428 / 9.0.318: `addon_tests/live_csharp.mjs` passes 36/36 checks on each — create (template, `.csproj`, `.sln`, assembly name), refusals, edit, build errors and warnings as data, `validate_script` on good and broken files, a missing dotnet, attach (and its two refusals), then `play_scene` and the runtime tools on the C# node: scene tree with the script, reading and writing an `[Export]` property, calling a C# method and receiving a C# `[Signal]` through `execute_game_script`, `find_nodes_by_script`. A standard (non-.NET) 4.7.2 editor answers with clear errors (4/4). The v1.21.0 tests still pass.
+- The two fixes: regression checks in all three layers — `test_regressions.gd` (38/38; with the previous code the 3 new checks fail), `live_regressions.mjs` (16/16: an action from project.godot, a played game running code with `await`), server tests (98/98) — in `addon_tests/`, run by `run_regressions.sh`.
 - Godot 4.8-rc3 .NET: the build stops with `NETSDK1045` and the message that this Godot needs .NET 10, because only the .NET 8 and 9 SDKs are installed here.
 - **Not verified (未確認):** macOS and Linux; Godot 4.5 and 4.6 .NET; a successful C# build and run on Godot 4.8 .NET (needs the .NET 10 SDK); a GUI editor; exporting C# projects; Android/iOS with C#; `[GlobalClass]` C# types as `add_node` types; solutions with several C# projects.
 
@@ -77,7 +134,7 @@ All notable changes to Godot MCP Pro will be documented in this file.
 - **AI instructions** (`instructions/*`, which the server sends to clients, and `skills.md`): a "Writing GDScript" workflow (look up the API, lint the code, write, lint the file). The files in `instructions/` were older copies of `AGENTS.md` and are now in sync with it.
 
 ### Verified
-- Windows, headless editor, Godot 4.4.1, 4.5.1, 4.6.2, 4.7.2 and 4.8-rc3: `addon_tests/live_script_tools.mjs` (in the full package) passes 39/39 checks on each (exact signatures, descriptions from the doc cache, inherited members, enums, search, a `class_name` script, C# names; warnings with codes from the language server, parse errors in unwritten code, 2-space files against a 2-space and a tab setting, `.editorconfig`, `apply_fixes`, multi-line strings left alone; no language server on the port gives `compile_only`; another editor's language server is refused). The v1.20.3 regression suite still passes.
+- Windows, headless editor, Godot 4.4.1, 4.5.1, 4.6.2, 4.7.2 and 4.8-rc3: `addon_tests/live_script_tools.mjs` passes 39/39 checks on each (exact signatures, descriptions from the doc cache, inherited members, enums, search, a `class_name` script, C# names; warnings with codes from the language server, parse errors in unwritten code, 2-space files against a 2-space and a tab setting, `.editorconfig`, `apply_fixes`, multi-line strings left alone; no language server on the port gives `compile_only`; another editor's language server is refused). The v1.20.3 regression suite still passes.
 - **Not verified here:** a GUI editor (the tests use a headless editor, which runs the same language server); the fallback for a missing documentation cache; a language server on another host; macOS and Linux.
 
 ---
@@ -90,7 +147,7 @@ All notable changes to Godot MCP Pro will be documented in this file.
 - **`run_gut_tests` timed out every time, and so did any command whose result held raw control characters** (#51). GUT prints ANSI colour codes (ESC, 0x1B) even with colours off. Godot's `JSON.stringify` leaves control characters other than `\b \f \n \r \t` raw inside strings and writes a vertical tab as `\v`, which is not a JSON escape; the server's `JSON.parse` rejected the response, dropped it, and the call waited for its timeout. The addon now escapes every control character as `\u00XX` before sending (fix suggested in the report, extended to `\v`), and the server repairs such a message when an older addon sends one. A response that still cannot be parsed now fails that one call at once with a parse error, instead of a timeout. Thanks to **@Gillmog** for the diagnosis and the patch.
 
 ### Added
-- **Regression tests for closed issues** in `addon_tests/` of the full package (itch.io / Buy Me a Coffee; not part of the addon): #17/#48 (committed MCP autoloads survive editor sessions; a crashed session's leftovers are still removed), #37 (`edit_script` keeps 2-space indentation and never reindents), #39 (project names with a period), #40 (no invented compile errors in `get_editor_errors`), #43 (no unused member in the `execute_game_script` wrapper) and #51. Three layers: server unit tests (`vitest`), a headless Godot script, and a live run against a headless editor that only uses port 6514, so editors and MCP servers you have open are left alone. `run_regressions.sh <godot> [addons/gut]` runs all three.
+- **Regression tests for closed issues** in `addon_tests/` of the release zip (not part of the addon): #17/#48 (committed MCP autoloads survive editor sessions; a crashed session's leftovers are still removed), #37 (`edit_script` keeps 2-space indentation and never reindents), #39 (project names with a period), #40 (no invented compile errors in `get_editor_errors`), #43 (no unused member in the `execute_game_script` wrapper) and #51. Three layers: server unit tests (`vitest`), a headless Godot script, and a live run against a headless editor that only uses port 6514, so editors and MCP servers you have open are left alone. `run_regressions.sh <godot> [addons/gut]` runs all three.
 
 ### Verified
 - Windows, Godot 4.5.1, 4.6.2, 4.7.2 and 4.8-rc3: all three layers pass (96 server tests, 30 headless checks, 14 live checks including `run_gut_tests` with GUT 9.7.1 returning in about 3 s). Godot 4.4.1: everything passes except the GUT result checks, which are skipped because GUT 9.7.1 itself does not load on 4.4 (script errors); `run_gut_tests` still returns, with GUT's errors, when its `timeout_sec` ends.
