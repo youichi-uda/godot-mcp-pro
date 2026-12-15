@@ -2,7 +2,7 @@
 
 # Godot MCP Pro
 
-Servidor MCP (Model Context Protocol) premium para desenvolvimento de jogos Godot com IA. Conecta assistentes de IA como o Claude diretamente ao seu editor Godot com **197 ferramentas poderosas**.
+Servidor MCP (Model Context Protocol) premium para desenvolvimento de jogos Godot com IA. Conecta assistentes de IA como o Claude diretamente ao seu editor Godot com **203 ferramentas poderosas**.
 
 ## Arquitetura
 
@@ -25,52 +25,31 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 
 ## Início rápido
 
-### 1. Instale o plugin do Godot
+Precisa do Godot 4.4+. O pacote do Windows traz o Node.js; no macOS e no Linux o setup baixa o oficial para a própria pasta se você não tiver nenhum. (O Windows on Arm usa a cópia x64 e não foi testado.) Com o pacote pago completo:
 
-Copie a pasta `addons/godot_mcp/` para o diretório `addons/` do seu projeto Godot.
+1. Extraia o zip em um lugar onde ele possa ficar.
+2. Windows: dê dois cliques em **`setup.cmd`**. macOS / Linux: `sh setup.sh`. Escolha o projeto e seus clientes de IA.
+3. Abra o projeto no Godot e inicie seu cliente de IA na pasta do projeto.
 
-Ative o plugin: **Project → Project Settings → Plugins → Godot MCP Pro → Enable**
+O setup instala e ativa o plugin, adiciona o servidor à configuração dos seus clientes (as outras entradas permanecem) e verifica o resultado. `setup.cmd doctor` encontra problemas, `repair` os corrige, `undo` devolve todos os arquivos alterados ao estado anterior. Sem `npm install`, sem build. Detalhes, atualização e o caminho manual: [INSTALL.md](../INSTALL.md) ([日本語](../INSTALL.ja.md)).
 
-### 2. Instale o servidor MCP
+**Claude Desktop** sem o setup: dê dois cliques em `godot-mcp-pro.mcpb` do zip; o plugin ainda vai para o projeto.
 
-> O diretório `server/` só está incluído no **pacote pago completo** (veja acima). Depois de baixar e extrair o zip, execute:
+### 1. Escolha seu modo
 
-```bash
-cd server
-npm install
-npm run build
-```
-
-### 3. Configure o Claude Code
-
-Adicione ao seu `.mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "godot-mcp-pro": {
-      "command": "node",
-      "args": ["/path/to/server/build/index.js"],
-      "env": {
-        "GODOT_MCP_PORT": "6505"
-      }
-    }
-  }
-}
-```
-
-### 4. Escolha seu modo
-
-O Godot MCP Pro oferece quatro modos para se adequar ao limite de ferramentas de qualquer cliente:
+O Godot MCP Pro oferece cinco modos para se adequar ao limite de ferramentas de qualquer cliente:
 
 | Modo | Ferramentas | Ideal para |
 |------|-------|----------|
-| **Full** (padrão) | 197 | Claude Code, Cline, VS Code Copilot, Cursor |
+| **Full** (padrão) | 203 | Claude Code, Cline, VS Code Copilot, Cursor |
+| **Code** (`--code`) | 3 | Clientes que colocam todas as definições de ferramentas no contexto |
 | **3D** (`--3d`) | 100 | Antigravity e outros clientes com limite de 100 ferramentas que precisam de 3D |
 | **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode, LLMs locais com contexto pequeno |
 
-`--3d` inclui as ferramentas principais mais física, AnimationTree e navegação, mas omite `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text` e `show_editor_dock` para ficar dentro do limite de 100 ferramentas.
+No modo **Code**, 3 ferramentas alcançam as 203, e a IA precisa ler 4.900 caracteres em vez de 213.700.
+
+`--3d` inclui as ferramentas principais mais física, AnimationTree e navegação, mas omite `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `clear_editor_selection`, `reload_plugin`, `build_csharp` e `show_editor_dock` para ficar dentro do limite de 100 ferramentas.
 
 ```json
 {
@@ -88,9 +67,9 @@ Substitua `--lite` por `--minimal` para o menor footprint possível.
 - **Lite** inclui: ferramentas de project, scene, node, script, editor, input, runtime e input_map.
 - **Minimal** inclui: 35 ferramentas essenciais — informações do projeto, gerenciamento de cenas, CRUD de nós, edição de scripts, erros do editor, simulação de entrada e inspeção em tempo de execução.
 
-### 5. Modo CLI (alternativa ao MCP)
+### 2. Modo CLI (alternativa ao MCP)
 
-Para clientes sem suporte a MCP, ou quando você quer zero overhead de contexto, use a CLI diretamente de um terminal/ferramenta bash. A CLI exige que o servidor seja compilado primeiro (Passo 2).
+Para clientes sem suporte a MCP, ou quando você quer zero overhead de contexto, use a CLI diretamente de um terminal/ferramenta bash. A CLI não precisa de build: o servidor do zip já está pronto para rodar.
 
 ```bash
 # Top-level help — shows all command groups
@@ -112,12 +91,11 @@ Substitua `/path/to/` pelo caminho real onde você extraiu os arquivos.
 
 A CLI se conecta diretamente ao plugin do editor Godot via WebSocket. Ela exige:
 - Editor Godot em execução com o plugin MCP ativado
-- Servidor compilado (`node build/setup.js install`)
 - Uma porta disponível na faixa 6510-6514
 
 **Vantagem**: os LLMs descobrem as capacidades progressivamente via `--help` em vez de carregar todas as definições de ferramentas de uma vez. Funciona com qualquer cliente LLM que tenha acesso ao terminal, independentemente de limites de ferramentas.
 
-### 6. Compatibilidade de clientes
+### 3. Compatibilidade de clientes
 
 | Cliente | Modo recomendado | Observações |
 |--------|-----------------|-------|
@@ -133,11 +111,11 @@ A CLI se conecta diretamente ao plugin do editor Godot via WebSocket. Ela exige:
 | OpenCode | Minimal ou CLI | Os modelos pioram acima de ~40 ferramentas |
 | LLMs locais (LM Studio, etc.) | Minimal ou CLI | A janela de contexto é o gargalo |
 
-### 7. Use
+### 4. Use
 
 Abra seu projeto Godot com o plugin ativado e use o Claude Code para interagir com o editor.
 
-## Todas as 197 ferramentas
+## Todas as 203 ferramentas
 
 ### Ferramentas de projeto (10)
 | Ferramenta | Descrição |
@@ -424,6 +402,20 @@ Abra seu projeto Godot com o plugin ativado e use o Claude Code para interagir c
 | `set_game_speed` | Ler/definir o Engine.time_scale do jogo em execução (câmera lenta / avanço rápido) |
 | `get_test_report` | Obter relatório de resultados dos testes |
 
+### Ferramentas de reprodução de bugs (4)
+| Ferramenta | Descrição |
+|------|-------------|
+| `repro_record` | Iniciar o jogo e gravar toda a entrada por quadro, com passo de tempo e semente aleatória fixos |
+| `repro_finish` | Encerrar a gravação, reproduzi-la uma vez e retornar a primeira falha com valor, entrada anterior, erros de script e imagem |
+| `repro_replay` | Reproduzir a mesma entrada (p. ex., após uma correção): passes / still_fails / inconclusive, com imagens de antes e depois |
+| `repro_list` | Listar os bugs gravados com o último veredito |
+
+### Ferramentas de referências (2)
+| Ferramenta | Descrição |
+|------|-------------|
+| `find_broken_references` | Referências a arquivos que não existem, com arquivo, linha e candidatos (mesmo nome, renomeação no Git); arquivos cuja importação falhou |
+| `repair_references` | Mostrar o reparo como diff; aplicá-lo com backup, importar de novo e verificar se os arquivos carregam; desfazer |
+
 ### Ferramentas headless (4)
 | Ferramenta | Descrição |
 |------|-------------|
@@ -481,13 +473,15 @@ Abra seu projeto Godot com o plugin ativado e use o Claude Code para interagir c
 | AnimationTree | **9** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Análise | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Testes/QA | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
+| Reprodução de bugs | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
+| Referências | **2** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Assets/IA | 0 | 0 | 1 | 6 | 0 | 0 | 0 |
 | Materiais | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
 | Outros | 0 | 0 | 9 | 5 | 5 | 2 | 1 |
 | Headless | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Deploy Android | **3** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Conexão | **1** | 0 | 0 | 0 | 0 | 0 | 0 |
-| **Total** | **197** | ~30 | **32** | **39** | **13** | **19** | **10** |
+| **Total** | **203** | ~30 | **32** | **39** | **13** | **19** | **10** |
 
 ### Matriz de recursos
 
@@ -518,7 +512,7 @@ Abra seu projeto Godot com o plugin ativado e use o Claude Code para interagir c
 | **Shader** | 6 ferramentas | Criar/editar shaders, atribuir materiais, definir parâmetros |
 | **Exportação** | 4 ferramentas | Listar presets, obter comandos de exportação, verificar templates |
 | **Física** | 6 ferramentas | Configurar formas de colisão, corpos, raycasts e gerenciamento de camadas |
-| **Cena 3D** | 8 ferramentas | Adicionar malhas, câmeras, luzes, ambiente, suporte a GridMap |
+| **Cena 3D** | 9 ferramentas | Adicionar malhas, câmeras, luzes, ambiente, suporte a GridMap |
 | **Partículas** | 5 ferramentas | Criar partículas com materiais personalizados, presets e gradientes |
 | **Navegação** | 5 ferramentas | Configurar regiões de navegação, agentes, pathfinding, bake |
 | **Áudio** | 6 ferramentas | Sistema completo de barramentos de áudio, efeitos, players, gerenciamento ao vivo |
@@ -541,3 +535,5 @@ Abra seu projeto Godot com o plugin ativado e use o Claude Code para interagir c
 ## Licença
 
 Proprietária — veja [LICENSE](../LICENSE) para detalhes. A compra inclui atualizações vitalícias.
+
+O código-fonte TypeScript do servidor está no zip (`server/src`), então você pode ler o que ele faz. A LICENSE do zip permite usar o pacote em qualquer número de projetos seus, inclusive comerciais, e instalá-lo em qualquer número de máquinas suas. Ela não permite redistribuí-lo nem compartilhá-lo, nem compartilhar qualquer parte do código-fonte, nem redistribuir uma versão modificada como produto concorrente.

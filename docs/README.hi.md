@@ -2,7 +2,7 @@
 
 # Godot MCP Pro
 
-AI-powered Godot गेम डेवलपमेंट के लिए प्रीमियम MCP (Model Context Protocol) सर्वर। Claude जैसे AI assistants को सीधे आपके Godot editor से जोड़ता है, **197 powerful tools** के साथ।
+AI-powered Godot गेम डेवलपमेंट के लिए प्रीमियम MCP (Model Context Protocol) सर्वर। Claude जैसे AI assistants को सीधे आपके Godot editor से जोड़ता है, **203 powerful tools** के साथ।
 
 ## Architecture
 
@@ -25,52 +25,31 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 
 ## Quick Start
 
-### 1. Godot Plugin Install करें
+Godot 4.4+ चाहिए। Windows package के साथ Node.js आता है; macOS और Linux पर, अगर आपके पास Node.js नहीं है, तो setup आधिकारिक Node.js को अपने folder में ले आता है। (Windows on Arm x64 copy use करता है, इसे test नहीं किया गया है।) Full paid package के साथ:
 
-`addons/godot_mcp/` folder को अपने Godot project की `addons/` directory में copy करें।
+1. Zip को ऐसी जगह extract करें जहाँ वह बना रह सके।
+2. Windows: **`setup.cmd`** पर double-click करें। macOS / Linux: `sh setup.sh`। Project और अपने AI clients चुनें।
+3. Project को Godot में खोलें और अपना AI client project folder में शुरू करें।
 
-Plugin enable करें: **Project → Project Settings → Plugins → Godot MCP Pro → Enable**
+Setup plugin को install और enable करता है, server को आपके clients की configuration में जोड़ता है (बाकी entries जैसी हैं वैसी रहती हैं), और नतीजा जाँचता है। `setup.cmd doctor` समस्याएँ ढूँढता है, `repair` उन्हें ठीक करता है, `undo` बदली हुई हर फ़ाइल वापस रख देता है। `npm install` नहीं, build नहीं। Details, update और हाथ से करने के लिए: [INSTALL.md](../INSTALL.md)।
 
-### 2. MCP Server Install करें
+**Claude Desktop** बिना setup के: zip में से `godot-mcp-pro.mcpb` पर double-click करें; plugin फिर भी project में जाता है।
 
-> `server/` directory सिर्फ **full paid package** में शामिल है (ऊपर देखें)। Zip download और extract करने के बाद, run करें:
+### 1. अपना Mode चुनें
 
-```bash
-cd server
-npm install
-npm run build
-```
-
-### 3. Claude Code Configure करें
-
-अपनी `.mcp.json` में add करें:
-
-```json
-{
-  "mcpServers": {
-    "godot-mcp-pro": {
-      "command": "node",
-      "args": ["/path/to/server/build/index.js"],
-      "env": {
-        "GODOT_MCP_PORT": "6505"
-      }
-    }
-  }
-}
-```
-
-### 4. अपना Mode चुनें
-
-Godot MCP Pro हर client की tool limit के हिसाब से चार modes देता है:
+Godot MCP Pro हर client की सीमाओं के हिसाब से कई modes देता है:
 
 | Mode | Tools | किसके लिए सबसे अच्छा |
 |------|-------|----------|
-| **Full** (default) | 197 | Claude Code, Cline, VS Code Copilot, Cursor |
+| **Full** (default) | 203 | Claude Code, Codex, Cursor, VS Code Copilot, Cline |
+| **Code** (`--code`) | 3 | ऐसे clients जो हर tool definition को context में रख देते हैं |
 | **3D** (`--3d`) | 100 | Antigravity और 3D की जरूरत वाले अन्य 100-tool-limit clients |
 | **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode, छोटे context वाले local LLMs |
 
-`--3d` में core tools के साथ physics, AnimationTree और navigation शामिल हैं, लेकिन 100-tool cap के अंदर रहने के लिए `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text` और `show_editor_dock` को छोड़ दिया गया है।
+**Code** AI को 203 की जगह तीन tools देता है: `godot_search` tools और उनके parameters ढूँढता है, `godot_run` उन्हें बुलाने वाला JavaScript चलाता है, `godot_inspect` वही उन tools के साथ करता है जो कुछ बदलते नहीं। सभी 203 tools उपलब्ध रहते हैं। AI को 213,700 की जगह 4,900 characters पढ़ने पड़ते हैं।
+
+`--3d` में core tools के साथ physics, AnimationTree और navigation शामिल हैं, लेकिन 100-tool cap के अंदर रहने के लिए `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `clear_editor_selection`, `reload_plugin`, `build_csharp` और `show_editor_dock` को छोड़ दिया गया है।
 
 ```json
 {
@@ -88,9 +67,9 @@ Godot MCP Pro हर client की tool limit के हिसाब से च�
 - **Lite** में शामिल: project, scene, node, script, editor, input, runtime और input_map tools।
 - **Minimal** में शामिल: 35 essential tools — project info, scene management, node CRUD, script editing, editor errors, input simulation और runtime inspection।
 
-### 5. CLI Mode (MCP का विकल्प)
+### 2. CLI Mode (MCP का विकल्प)
 
-MCP support न रखने वाले clients के लिए, या जब आप zero context overhead चाहते हैं, terminal/bash tool से सीधे CLI use करें। CLI के लिए पहले server build होना जरूरी है (Step 2)।
+MCP support न रखने वाले clients के लिए, या जब आप zero context overhead चाहते हैं, terminal/bash tool से सीधे CLI use करें। CLI को build की ज़रूरत नहीं: zip का server चलने के लिए तैयार है। अगर Node.js इंस्टॉल नहीं है, तो `node` की जगह package में रखी कॉपी इस्तेमाल करें: Windows पर `runtime/win-x64/node.exe`, बाकी पर `runtime/<system>/node`।
 
 ```bash
 # Top-level help — shows all command groups
@@ -112,12 +91,12 @@ node /path/to/server/build/cli.js node add --type CharacterBody3D --name Player
 
 CLI WebSocket के जरिए सीधे Godot editor plugin से connect होता है। इसके लिए जरूरी है:
 - MCP plugin enabled के साथ Godot editor चल रहा हो
-- Server build हो (`node build/setup.js install`)
+- Server को build करने की ज़रूरत नहीं: zip का server चलने के लिए तैयार है
 - 6510-6514 range में एक available port
 
 **फायदा**: LLMs सभी tool definitions पहले से load करने की बजाय `--help` के जरिए capabilities को धीरे-धीरे discover करते हैं। यह terminal access वाले किसी भी LLM client के साथ काम करता है, tool count limits चाहे जो हों।
 
-### 6. Client Compatibility
+### 3. Client Compatibility
 
 | Client | Recommended Mode | Notes |
 |--------|-----------------|-------|
@@ -133,11 +112,11 @@ CLI WebSocket के जरिए सीधे Godot editor plugin से connec
 | OpenCode | Minimal or CLI | ~40 tools के बाद models degrade होते हैं |
 | Local LLMs (LM Studio, etc.) | Minimal or CLI | Context window bottleneck है |
 
-### 7. Use करना शुरू करें
+### 4. Use करना शुरू करें
 
 Plugin enabled state में अपना Godot project खोलें, फिर editor के साथ interact करने के लिए Claude Code use करें।
 
-## सभी 197 Tools
+## सभी 203 Tools
 
 ### Project Tools (10)
 | Tool | विवरण |
@@ -424,6 +403,20 @@ Plugin enabled state में अपना Godot project खोलें, फ�
 | `set_game_speed` | Running game का Engine.time_scale पढ़ें/set करें (slow motion / fast-forward) |
 | `get_test_report` | Test results report पाएं |
 
+### Bug Reproduction Tools (4)
+| Tool | विवरण |
+|------|-------------|
+| `repro_record` | Game शुरू करें और सारा input frame के हिसाब से record करें, fixed time step और random seed के साथ |
+| `repro_finish` | Recording खत्म करें, उसे एक बार replay करें और पहली failure लौटाएँ: value, उससे पहले का input, script errors और picture |
+| `repro_replay` | वही input फिर चलाएँ (जैसे fix के बाद): passes / still_fails / inconclusive, before/after pictures के साथ |
+| `repro_list` | Record किए गए bugs को उनके आख़िरी verdict के साथ list करें |
+
+### Reference Tools (2)
+| Tool | विवरण |
+|------|-------------|
+| `find_broken_references` | उन files के references जो मौजूद नहीं हैं, file, line और candidates (same name, Git में rename) के साथ; वे files जिनका import fail हुआ |
+| `repair_references` | Repair को diff के रूप में दिखाएँ; backup के साथ apply करें, फिर से import करें और जाँचें कि files load होती हैं; undo |
+
 ### Headless Tools (4)
 | Tool | विवरण |
 |------|-------------|
@@ -484,10 +477,12 @@ Plugin enabled state में अपना Godot project खोलें, फ�
 | Asset/AI | 0 | 0 | 1 | 6 | 0 | 0 | 0 |
 | Material | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
 | Other | 0 | 0 | 9 | 5 | 5 | 2 | 1 |
+| Bug Reproduction | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
+| References | **2** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Headless | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Android Deploy | **3** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Connection | **1** | 0 | 0 | 0 | 0 | 0 | 0 |
-| **Total** | **197** | ~30 | **32** | **39** | **13** | **19** | **10** |
+| **Total** | **203** | ~30 | **32** | **39** | **13** | **19** | **10** |
 
 ### Feature Matrix
 
@@ -518,7 +513,7 @@ Plugin enabled state में अपना Godot project खोलें, फ�
 | **Shader** | 6 tools | Shaders create/edit करें, materials assign करें, parameters set करें |
 | **Export** | 4 tools | Presets list करें, export commands पाएं, templates check करें |
 | **Physics** | 6 tools | Collision shapes, bodies, raycasts और layer management set up करें |
-| **3D Scene** | 8 tools | Meshes, cameras, lights, environment add करें, GridMap support |
+| **3D Scene** | 9 tools | Meshes, cameras, lights, environment add करें, GridMap support |
 | **Particle** | 5 tools | Custom materials, presets और gradients के साथ particles बनाएं |
 | **Navigation** | 5 tools | Navigation regions, agents, pathfinding, baking configure करें |
 | **Audio** | 6 tools | Complete audio bus system, effects, players, live management |
@@ -541,3 +536,5 @@ Plugin enabled state में अपना Godot project खोलें, फ�
 ## License
 
 Proprietary — details के लिए [LICENSE](../LICENSE) देखें। Purchase में lifetime updates शामिल हैं।
+
+Server का TypeScript source zip में है (`server/src`), इसलिए आप पढ़ सकते हैं कि वह क्या करता है। Zip का LICENSE आपको package को अपने कितने भी projects में, commercial projects सहित, इस्तेमाल करने और अपनी कितनी भी machines पर install करने देता है। यह आपको उसे या उसके source code के किसी भी हिस्से को redistribute या share करने की, या बदले हुए version को competing product के रूप में redistribute करने की अनुमति नहीं देता।

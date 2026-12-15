@@ -2,7 +2,7 @@
 
 # Godot MCP Pro
 
-AI駆動のGodotゲーム開発のためのプレミアムMCP（Model Context Protocol）サーバー。ClaudeなどのAIアシスタントをGodotエディタに直接接続し、**197の強力なツール**を提供します。
+AI駆動のGodotゲーム開発のためのプレミアムMCP（Model Context Protocol）サーバー。ClaudeなどのAIアシスタントをGodotエディタに直接接続し、**203の強力なツール**を提供します。
 
 ## アーキテクチャ
 
@@ -26,52 +26,31 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 
 ## クイックスタート
 
-### 1. Godotプラグインのインストール
+Godot 4.4以降が必要です。WindowsのパッケージにはNode.jsが入っています。macOSとLinuxでは、Node.jsがなければセットアップが公式版をフォルダの中に取得します。（Windows on Armはx64版を使います。動作は未確認です。）有料のフルパッケージで:
 
-`addons/godot_mcp/`フォルダをGodotプロジェクトの`addons/`ディレクトリにコピーします。
+1. zipを、置いたままにできる場所に展開します。
+2. Windows: **`setup.cmd`** をダブルクリック。macOS / Linux: `sh setup.sh`。プロジェクトと使うAIクライアントを選びます。
+3. Godotでプロジェクトを開き、プロジェクトのフォルダでAIクライアントを起動します。
 
-プラグインを有効化: **プロジェクト → プロジェクト設定 → プラグイン → Godot MCP Pro → 有効**
+セットアップは、プラグインを入れて有効にし、クライアントの設定にサーバーを加え（ほかの項目はそのまま）、結果を確かめます。`setup.cmd doctor` は問題を見つけ、`repair` は直し、`undo` は変更したファイルをすべて元に戻します。`npm install` もビルドも不要です。詳細、更新、手作業での導入: [INSTALL.ja.md](../INSTALL.ja.md)（[English](../INSTALL.md)）。
 
-### 2. MCPサーバーのインストール
+**Claude Desktop** をセットアップなしで入れる場合: zipの `godot-mcp-pro.mcpb` をダブルクリックします。プラグインは引き続きプロジェクトに入れます。
 
-> `server/`ディレクトリは**有料フルパッケージ**にのみ含まれています（上記参照）。zipをダウンロードして展開した後、以下を実行します:
+### 1. モードの選択
 
-```bash
-cd server
-npm install
-npm run build
-```
-
-### 3. Claude Codeの設定
-
-`.mcp.json`に追加:
-
-```json
-{
-  "mcpServers": {
-    "godot-mcp-pro": {
-      "command": "node",
-      "args": ["/path/to/server/build/index.js"],
-      "env": {
-        "GODOT_MCP_PORT": "6505"
-      }
-    }
-  }
-}
-```
-
-### 4. モードの選択
-
-Godot MCP Proは、各クライアントのツール数上限に合わせて4つのモードを提供します:
+Godot MCP Proは、各クライアントのツール数や定義の大きさの上限に合わせて複数のモードを提供します:
 
 | モード | ツール数 | 最適な用途 |
 |------|-------|----------|
-| **Full**（デフォルト） | 197 | Claude Code, Cline, VS Code Copilot, Cursor |
+| **Full**（デフォルト） | 203 | Claude Code, Cline, VS Code Copilot, Cursor |
+| **Code** (`--code`) | 3 | すべてのツール定義をコンテキストに入れるクライアント |
 | **3D** (`--3d`) | 100 | 3Dが必要なAntigravityなど、ツール上限100のクライアント |
 | **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode、コンテキストの小さいローカルLLM |
 
-`--3d`はコアツールに加えて物理、AnimationTree、ナビゲーションを含みますが、100ツールの上限に収めるため`uid_to_project_path`、`project_path_to_uid`、`compare_screenshots`、`clear_output`、`close_script`、`reload_open_scripts`、`set_anchor_preset`、`click_button_by_text`、`show_editor_dock`を除外しています。
+**Code**は、3つのツールで203すべてに届きます。AIが読む定義は213,700文字ではなく4,900文字です。
+
+`--3d`はコアツールに加えて物理、AnimationTree、ナビゲーションを含みますが、100ツールの上限に収めるため`uid_to_project_path`、`project_path_to_uid`、`compare_screenshots`、`clear_output`、`close_script`、`reload_open_scripts`、`set_anchor_preset`、`click_button_by_text`、`clear_editor_selection`、`reload_plugin`、`build_csharp`、`show_editor_dock`を除外しています。
 
 ```json
 {
@@ -89,9 +68,9 @@ Godot MCP Proは、各クライアントのツール数上限に合わせて4つ
 - **Lite**に含まれるもの: project、scene、node、script、editor、input、runtime、input_mapツール。
 - **Minimal**に含まれるもの: 35の必須ツール — プロジェクト情報、シーン管理、ノードCRUD、スクリプト編集、エディタエラー、入力シミュレーション、ランタイム検査。
 
-### 5. CLIモード（MCPの代替）
+### 2. CLIモード（MCPの代替）
 
-MCP非対応のクライアントや、コンテキストのオーバーヘッドをゼロにしたい場合は、ターミナル/bashツールからCLIを直接使用します。CLIを使うには、先にサーバーをビルドしておく必要があります（ステップ2）。
+MCP非対応のクライアントや、コンテキストのオーバーヘッドをゼロにしたい場合は、ターミナル/bashツールからCLIを直接使用します。ビルドは不要です。zipのサーバーはそのまま動きます。
 
 ```bash
 # Top-level help — shows all command groups
@@ -113,12 +92,11 @@ node /path/to/server/build/cli.js node add --type CharacterBody3D --name Player
 
 CLIはWebSocket経由でGodotエディタプラグインに直接接続します。必要なもの:
 - MCPプラグインを有効にした状態でGodotエディタが起動していること
-- サーバーがビルド済みであること（`node build/setup.js install`）
 - 6510〜6514の範囲に空きポートがあること
 
 **利点**: LLMはすべてのツール定義を最初に読み込む代わりに、`--help`を通じて段階的に機能を把握できます。ツール数の上限に関係なく、ターミナルにアクセスできるあらゆるLLMクライアントで動作します。
 
-### 6. クライアント互換性
+### 3. クライアント互換性
 
 | クライアント | 推奨モード | 備考 |
 |--------|-----------------|-------|
@@ -134,11 +112,11 @@ CLIはWebSocket経由でGodotエディタプラグインに直接接続します
 | OpenCode | MinimalまたはCLI | ツールが約40を超えるとモデルの性能が低下 |
 | ローカルLLM（LM Studioなど） | MinimalまたはCLI | コンテキストウィンドウがボトルネック |
 
-### 7. 使い方
+### 4. 使い方
 
 プラグインを有効にした状態でGodotプロジェクトを開き、Claude Codeを使ってエディタを操作します。
 
-## 全197ツール
+## 全203ツール
 
 ### プロジェクトツール (10)
 | ツール | 説明 |
@@ -425,6 +403,20 @@ CLIはWebSocket経由でGodotエディタプラグインに直接接続します
 | `set_game_speed` | 実行中ゲームのEngine.time_scaleを読み取り/設定（スローモーション/早送り） |
 | `get_test_report` | テスト結果レポートを取得 |
 
+### バグ再現ツール (4)
+| ツール | 説明 |
+|------|-------------|
+| `repro_record` | ゲームを起動し、固定のタイムステップと乱数シードで、すべての入力をフレーム単位で記録 |
+| `repro_finish` | 記録を終了して一度再生し、最初の失敗を、値、直前の入力、スクリプトエラー、画像とともに返す |
+| `repro_replay` | 同じ入力を再生（修正後など）: passes / still_fails / inconclusive を、修正前後の画像付きで返す |
+| `repro_list` | 記録したバグを、最後の判定とともに一覧表示 |
+
+### 参照ツール (2)
+| ツール | 説明 |
+|------|-------------|
+| `find_broken_references` | 存在しないファイルへの参照を、ファイル、行、候補（同名のファイル、Gitでの名前変更）とともに表示。インポートに失敗したファイルも対象 |
+| `repair_references` | 修復をdiffで表示。バックアップを取って適用し、再インポートして、ファイルが読み込めることを確認。元に戻すことも可能 |
+
 ### ヘッドレスツール (4)
 | ツール | 説明 |
 |------|-------------|
@@ -485,10 +477,12 @@ CLIはWebSocket経由でGodotエディタプラグインに直接接続します
 | アセット/AI | 0 | 0 | 1 | 6 | 0 | 0 | 0 |
 | マテリアル | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
 | その他 | 0 | 0 | 9 | 5 | 5 | 2 | 1 |
+| バグ再現 | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
+| 参照 | **2** | 0 | 0 | 0 | 0 | 0 | 0 |
 | ヘッドレス | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Androidデプロイ | **3** | 0 | 0 | 0 | 0 | 0 | 0 |
 | 接続 | **1** | 0 | 0 | 0 | 0 | 0 | 0 |
-| **合計** | **197** | ~30 | **32** | **39** | **13** | **19** | **10** |
+| **合計** | **203** | ~30 | **32** | **39** | **13** | **19** | **10** |
 
 ### 機能マトリクス
 
@@ -519,7 +513,7 @@ CLIはWebSocket経由でGodotエディタプラグインに直接接続します
 | **シェーダー** | 6ツール | シェーダーの作成/編集、マテリアル割り当て、パラメータ設定 |
 | **エクスポート** | 4ツール | プリセット一覧、エクスポートコマンド取得、テンプレート確認 |
 | **物理** | 6ツール | コリジョンシェイプ、ボディ、レイキャストのセットアップとレイヤー管理 |
-| **3Dシーン** | 8ツール | メッシュ、カメラ、ライト、環境の追加、GridMap対応 |
+| **3Dシーン** | 9ツール | メッシュ、カメラ、ライト、環境の追加、GridMap対応 |
 | **パーティクル** | 5ツール | カスタムマテリアル、プリセット、グラデーションでパーティクルを作成 |
 | **ナビゲーション** | 5ツール | ナビゲーションリージョン、エージェント、経路探索、ベイクを設定 |
 | **オーディオ** | 6ツール | 完全なオーディオバスシステム、エフェクト、プレイヤー、ライブ管理 |
@@ -542,3 +536,5 @@ CLIはWebSocket経由でGodotエディタプラグインに直接接続します
 ## ライセンス
 
 プロプライエタリ — 詳細は[LICENSE](../LICENSE)を参照してください。購入には生涯アップデートが含まれます。
+
+サーバーのTypeScriptソースはzipに入っています（`server/src`）。何をするのか、読んで確かめられます。zipのLICENSEでは、パッケージを自分の任意の数のプロジェクト（商用も含む）で使い、自分の任意の数のマシンにインストールできます。パッケージやそのソースコードの一部を再配布・共有すること、改変版を競合製品として再配布することは認められていません。

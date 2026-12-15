@@ -36,7 +36,7 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 
 ## Quick Start
 
-Needs Godot 4.4+. The Windows package brings Node.js; on macOS and Linux the setup fetches the official one into its folder if you have none. With the full paid package:
+Needs Godot 4.4+. The Windows package brings Node.js; on macOS and Linux the setup fetches the official one into its folder if you have none. (Windows on Arm uses the x64 copy and has not been tried.) With the full paid package:
 
 1. Extract the zip to a place where it can stay.
 2. Windows: double-click **`setup.cmd`**. macOS / Linux: `sh setup.sh`. Choose the project and your AI clients.
@@ -73,7 +73,7 @@ Files moved or deleted outside Godot leave scenes that do not open. `find_broken
 
 `setup.cmd setup --mode <name>` switches; by hand, put the option behind the path in `args`.
 
-- **Code** gives the AI three tools instead of 203: `godot_search` finds tools and their parameters, `godot_run` runs JavaScript that calls them, `godot_inspect` does the same with tools that change nothing. All 203 tools stay available. The definitions take about 3,700 characters instead of about 200,000.
+- **Code** gives the AI three tools instead of 203: `godot_search` finds tools and their parameters, `godot_run` runs JavaScript that calls them, `godot_inspect` does the same with tools that change nothing. All 203 tools stay available. Your AI reads 4,900 characters at the start (definitions and instructions) instead of 213,700.
 - **Lite** has the project, scene, node, script, editor, input, runtime and input map tools.
 - **3D** has the Lite tools plus physics, AnimationTree and navigation, without `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `show_editor_dock`, `clear_editor_selection`, `reload_plugin` and `build_csharp`.
 - **Minimal** has 35: project info, scenes, nodes, scripts, editor errors, input and a look into the running game.

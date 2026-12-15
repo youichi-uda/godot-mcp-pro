@@ -2,7 +2,7 @@
 
 # Godot MCP Pro
 
-用于 AI 驱动 Godot 游戏开发的高级 MCP（Model Context Protocol）服务器。将 Claude 等 AI 助手直接连接到你的 Godot 编辑器，提供 **197 个强大工具**。
+用于 AI 驱动 Godot 游戏开发的高级 MCP（Model Context Protocol）服务器。将 Claude 等 AI 助手直接连接到你的 Godot 编辑器，提供 **203 个强大工具**。
 
 ## 架构
 
@@ -25,52 +25,31 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 
 ## 快速开始
 
-### 1. 安装 Godot 插件
+需要 Godot 4.4+。Windows 版软件包自带 Node.js；在 macOS 和 Linux 上，如果没有 Node.js，安装向导会把官方版本获取到它自己的文件夹中。（Windows on Arm 使用 x64 版本，尚未测试。）使用完整的付费套件：
 
-将 `addons/godot_mcp/` 文件夹复制到你的 Godot 项目的 `addons/` 目录中。
+1. 把 zip 解压到可以长期保留的位置。
+2. Windows：双击 **`setup.cmd`**。macOS / Linux：`sh setup.sh`。选择项目和你的 AI 客户端。
+3. 在 Godot 中打开项目，并在项目文件夹中启动你的 AI 客户端。
 
-启用插件：**Project → Project Settings → Plugins → Godot MCP Pro → Enable**
+安装向导会安装并启用插件，把服务器添加到你的客户端配置中（其他条目保持不变），并检查结果。`setup.cmd doctor` 找出问题，`repair` 修复问题，`undo` 还原所有改动过的文件。无需 `npm install`，无需构建。详情、更新和手动安装：[INSTALL.md](../INSTALL.md)。
 
-### 2. 安装 MCP 服务器
+**Claude Desktop** 不用安装向导时：双击 zip 中的 `godot-mcp-pro.mcpb`；插件仍需放进项目。
 
-> `server/` 目录仅包含在**完整付费套件**中（见上文）。下载并解压 zip 后，运行：
+### 1. 选择模式
 
-```bash
-cd server
-npm install
-npm run build
-```
-
-### 3. 配置 Claude Code
-
-添加到你的 `.mcp.json`：
-
-```json
-{
-  "mcpServers": {
-    "godot-mcp-pro": {
-      "command": "node",
-      "args": ["/path/to/server/build/index.js"],
-      "env": {
-        "GODOT_MCP_PORT": "6505"
-      }
-    }
-  }
-}
-```
-
-### 4. 选择模式
-
-Godot MCP Pro 提供四种模式，以适应各客户端的工具数量限制：
+Godot MCP Pro 提供多种模式，以适应各客户端的工具数量和定义大小限制：
 
 | 模式 | 工具数 | 最适合 |
 |------|-------|----------|
-| **Full**（默认） | 197 | Claude Code, Cline, VS Code Copilot, Cursor |
+| **Full**（默认） | 203 | Claude Code, Cline, VS Code Copilot, Cursor |
+| **Code** (`--code`) | 3 | 把每个工具定义都放进上下文的客户端 |
 | **3D** (`--3d`) | 100 | Antigravity 及其他需要 3D 功能的 100 工具上限客户端 |
 | **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode、上下文较小的本地 LLM |
 
-`--3d` 包含核心工具以及物理、AnimationTree 和导航工具，但省略了 `uid_to_project_path`、`project_path_to_uid`、`compare_screenshots`、`clear_output`、`close_script`、`reload_open_scripts`、`set_anchor_preset`、`click_button_by_text` 和 `show_editor_dock`，以保持在 100 个工具的上限内。
+**Code** 用 3 个工具即可覆盖全部 203 个，AI 需要阅读的定义为 4,900 个字符，而不是 213,700 个。
+
+`--3d` 包含核心工具以及物理、AnimationTree 和导航工具，但省略了 `uid_to_project_path`、`project_path_to_uid`、`compare_screenshots`、`clear_output`、`close_script`、`reload_open_scripts`、`set_anchor_preset`、`click_button_by_text`、`clear_editor_selection`、`reload_plugin`、`build_csharp` 和 `show_editor_dock`，以保持在 100 个工具的上限内。
 
 ```json
 {
@@ -88,9 +67,9 @@ Godot MCP Pro 提供四种模式，以适应各客户端的工具数量限制：
 - **Lite** 包含：project、scene、node、script、editor、input、runtime 和 input_map 工具。
 - **Minimal** 包含：35 个核心工具 — 项目信息、场景管理、节点 CRUD、脚本编辑、编辑器错误、输入模拟和运行时检查。
 
-### 5. CLI 模式（MCP 的替代方案）
+### 2. CLI 模式（MCP 的替代方案）
 
-对于不支持 MCP 的客户端，或希望零上下文开销时，可以直接从终端/bash 工具使用 CLI。CLI 需要先构建服务器（第 2 步）。
+对于不支持 MCP 的客户端，或希望零上下文开销时，可以直接从终端/bash 工具使用 CLI。无需构建，zip 中的服务器可以直接运行。
 
 ```bash
 # Top-level help — shows all command groups
@@ -112,12 +91,11 @@ node /path/to/server/build/cli.js node add --type CharacterBody3D --name Player
 
 CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 - Godot 编辑器正在运行且已启用 MCP 插件
-- 服务器已构建（`node build/setup.js install`）
 - 6510-6514 范围内有可用端口
 
 **优势**：LLM 通过 `--help` 逐步发现功能，而不是预先加载所有工具定义。这适用于任何具有终端访问能力的 LLM 客户端，不受工具数量限制影响。
 
-### 6. 客户端兼容性
+### 3. 客户端兼容性
 
 | 客户端 | 推荐模式 | 备注 |
 |--------|-----------------|-------|
@@ -133,11 +111,11 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 | OpenCode | Minimal 或 CLI | 超过约 40 个工具后模型表现下降 |
 | 本地 LLM（LM Studio 等） | Minimal 或 CLI | 上下文窗口是瓶颈 |
 
-### 7. 开始使用
+### 4. 开始使用
 
 在启用插件的状态下打开你的 Godot 项目，然后使用 Claude Code 与编辑器交互。
 
-## 全部 197 个工具
+## 全部 203 个工具
 
 ### 项目工具 (10)
 | 工具 | 描述 |
@@ -424,6 +402,20 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 | `set_game_speed` | 读取/设置运行中游戏的 Engine.time_scale（慢动作 / 快进） |
 | `get_test_report` | 获取测试结果报告 |
 
+### Bug 复现工具 (4)
+| 工具 | 描述 |
+|------|-------------|
+| `repro_record` | 启动游戏，并以固定时间步长和随机种子按帧记录所有输入 |
+| `repro_finish` | 结束录制并回放一次，返回第一个失败：数值、之前的输入、脚本错误和截图 |
+| `repro_replay` | 回放同样的输入（例如修复之后）：passes / still_fails / inconclusive，附带修复前后的截图 |
+| `repro_list` | 列出已录制的 bug 及其最近一次的结论 |
+
+### 引用工具 (2)
+| 工具 | 描述 |
+|------|-------------|
+| `find_broken_references` | 查找指向不存在文件的引用，附带文件、行号和候选项（同名文件、Git 中的重命名）；以及导入失败的文件 |
+| `repair_references` | 以 diff 显示修复内容；备份后应用，重新导入并检查文件能否加载；可撤销 |
+
 ### Headless 工具 (4)
 | 工具 | 描述 |
 |------|-------------|
@@ -484,10 +476,12 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 | 资产/AI | 0 | 0 | 1 | 6 | 0 | 0 | 0 |
 | 材质 | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
 | 其他 | 0 | 0 | 9 | 5 | 5 | 2 | 1 |
+| Bug 复现 | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
+| 引用 | **2** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Headless | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
 | Android 部署 | **3** | 0 | 0 | 0 | 0 | 0 | 0 |
 | 连接 | **1** | 0 | 0 | 0 | 0 | 0 | 0 |
-| **合计** | **197** | ~30 | **32** | **39** | **13** | **19** | **10** |
+| **合计** | **203** | ~30 | **32** | **39** | **13** | **19** | **10** |
 
 ### 功能矩阵
 
@@ -518,7 +512,7 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 | **着色器** | 6 个工具 | 创建/编辑着色器、分配材质、设置参数 |
 | **导出** | 4 个工具 | 列出预设、获取导出命令、检查模板 |
 | **物理** | 6 个工具 | 设置碰撞形状、物理体、射线检测和层管理 |
-| **3D 场景** | 8 个工具 | 添加网格、相机、灯光、环境，支持 GridMap |
+| **3D 场景** | 9 个工具 | 添加网格、相机、灯光、环境，支持 GridMap |
 | **粒子** | 5 个工具 | 使用自定义材质、预设和渐变创建粒子 |
 | **导航** | 5 个工具 | 配置导航区域、代理、寻路、烘焙 |
 | **音频** | 6 个工具 | 完整的音频总线系统、效果、播放器、实时管理 |
@@ -541,3 +535,5 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 ## 许可证
 
 专有软件 — 详情请参阅 [LICENSE](../LICENSE)。购买包含终身更新。
+
+服务器的 TypeScript 源代码在 zip 中（`server/src`），你可以阅读它的实现。zip 中的 LICENSE 允许你在自己的任意数量的项目（包括商业项目）中使用该软件包，并安装到你自己的任意数量的机器上。它不允许你再分发或共享该软件包或其任何部分的源代码，也不允许把修改后的版本作为竞争产品再分发。
