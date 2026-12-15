@@ -47,7 +47,7 @@ O Godot MCP Pro oferece cinco modos para se adequar ao limite de ferramentas de 
 | **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode, LLMs locais com contexto pequeno |
 
-No modo **Code**, 3 ferramentas alcançam as 203, e a IA precisa ler 4.900 caracteres em vez de 213.700.
+No modo **Code**, 3 ferramentas alcançam as 203, e a IA precisa ler 4.900 caracteres em vez de 215.000.
 
 `--3d` inclui as ferramentas principais mais física, AnimationTree e navegação, mas omite `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `clear_editor_selection`, `reload_plugin`, `build_csharp` e `show_editor_dock` para ficar dentro do limite de 100 ferramentas.
 

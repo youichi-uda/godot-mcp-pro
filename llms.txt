@@ -47,7 +47,7 @@ The Godot plugin runs a WebSocket server inside the editor. The MCP server conne
 
 ## Key Features
 
-- **203 tools across 29 categories** — covering the whole build → run → playtest loop. Modes for clients with limits: 3D (100), Lite (92), Minimal (35), and Code (3 tools that reach all 203; the AI reads 4,900 characters of definitions instead of 213,700)
+- **203 tools across 29 categories** — covering the whole build → run → playtest loop. Modes for clients with limits: 3D (100), Lite (92), Minimal (35), and Code (3 tools that reach all 203; the AI reads 4,900 characters of definitions instead of 215,000)
 - **Full Undo/Redo** — every AI mutation is reversible with Ctrl+Z
 - **Signal management** — connect, disconnect, and inspect signals
 - **Input simulation** — keyboard, mouse, InputActions, multi-event sequences

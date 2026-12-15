@@ -47,7 +47,7 @@ Godot MCP Pro 提供多种模式，以适应各客户端的工具数量和定义
 | **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode、上下文较小的本地 LLM |
 
-**Code** 用 3 个工具即可覆盖全部 203 个，AI 需要阅读的定义为 4,900 个字符，而不是 213,700 个。
+**Code** 用 3 个工具即可覆盖全部 203 个，AI 需要阅读的定义为 4,900 个字符，而不是 215,000 个。
 
 `--3d` 包含核心工具以及物理、AnimationTree 和导航工具，但省略了 `uid_to_project_path`、`project_path_to_uid`、`compare_screenshots`、`clear_output`、`close_script`、`reload_open_scripts`、`set_anchor_preset`、`click_button_by_text`、`clear_editor_selection`、`reload_plugin`、`build_csharp` 和 `show_editor_dock`，以保持在 100 个工具的上限内。
 

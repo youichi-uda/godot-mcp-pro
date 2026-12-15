@@ -48,7 +48,7 @@ Godot MCP Proは、各クライアントのツール数や定義の大きさの�
 | **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode、コンテキストの小さいローカルLLM |
 
-**Code**は、3つのツールで203すべてに届きます。AIが読む定義は213,700文字ではなく4,900文字です。
+**Code**は、3つのツールで203すべてに届きます。AIが読む定義は215,000文字ではなく4,900文字です。
 
 `--3d`はコアツールに加えて物理、AnimationTree、ナビゲーションを含みますが、100ツールの上限に収めるため`uid_to_project_path`、`project_path_to_uid`、`compare_screenshots`、`clear_output`、`close_script`、`reload_open_scripts`、`set_anchor_preset`、`click_button_by_text`、`clear_editor_selection`、`reload_plugin`、`build_csharp`、`show_editor_dock`を除外しています。
 

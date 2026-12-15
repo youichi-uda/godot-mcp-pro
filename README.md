@@ -73,7 +73,7 @@ Files moved or deleted outside Godot leave scenes that do not open. `find_broken
 
 `setup.cmd setup --mode <name>` switches; by hand, put the option behind the path in `args`.
 
-- **Code** gives the AI three tools instead of 203: `godot_search` finds tools and their parameters, `godot_run` runs JavaScript that calls them, `godot_inspect` does the same with tools that change nothing. All 203 tools stay available. Your AI reads 4,900 characters at the start (definitions and instructions) instead of 213,700.
+- **Code** gives the AI three tools instead of 203: `godot_search` finds tools and their parameters, `godot_run` runs JavaScript that calls them, `godot_inspect` does the same with tools that change nothing. All 203 tools stay available. Your AI reads 4,900 characters at the start (definitions and instructions) instead of 215,000.
 - **Lite** has the project, scene, node, script, editor, input, runtime and input map tools.
 - **3D** has the Lite tools plus physics, AnimationTree and navigation, without `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `show_editor_dock`, `clear_editor_selection`, `reload_plugin` and `build_csharp`.
 - **Minimal** has 35: project info, scenes, nodes, scripts, editor errors, input and a look into the running game.
@@ -462,7 +462,7 @@ There are good free Godot MCP servers. We ran the same job through [xo](https://
 |---|---|---|---|
 | Price | $15 once | free, open source | free, open source |
 | Install | one command | build it from source (no download on that day), then 2 commands | unzip, uv or Python, 2 clicks |
-| Text your AI gets at the start (tool definitions and instructions) | 213,700 characters, 4,900 in Code mode | 3,800 | 127,100 |
+| Text your AI gets at the start (tool definitions and instructions) | 215,000 characters, 4,900 in Code mode | 3,800 | 127,100 |
 | Records what a person plays | yes | no | no |
 | Finds the first failing moment, judges the fix | yes | you or your AI do | you or your AI do |
 | Random objects move the same on every replay | yes | no | no |

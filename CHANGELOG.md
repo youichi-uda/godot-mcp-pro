@@ -6,7 +6,7 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ## v1.24.0 — 2026-12-15
 
-**Minor** — One path from installing to a proven bug fix: a setup that installs and repairs itself, record-and-replay for bugs, repair of broken references, and a small Code mode (203 tools). **Update the addon and the server.** Existing configurations keep working, with one exception: `--http` used from WSL, Docker or another computer now needs `--http-host`. In `run_test_scenario`, `pressed: true` now holds the input.
+**Minor** — One path from installing to a proven bug fix: a setup that installs and repairs itself, record-and-replay for bugs, repair of broken references, and a small Code mode (203 tools). **Update the addon and the server.** Existing configurations keep working, with one exception: `--http` used from WSL, Docker or another computer now needs `--http-host`. Tools now refuse what they used to ignore in silence (see *An answer you can believe*), and in `run_test_scenario`, `pressed: true` holds the input.
 
 ### Compatibility: `--http` listens on this computer only
 - **`--http` was open to the whole network.** It printed `127.0.0.1`, but accepted connections on every network interface, without authentication: anybody on the same network could control the open editor, which includes running any GDScript. Now it listens on `127.0.0.1`.
@@ -33,12 +33,31 @@ All notable changes to Godot MCP Pro will be documented in this file.
 - A step without `pressed` is a tap as before. `auto_release` still decides where it is given.
 - **What to do:** a scenario that presses a button with `pressed: true` and expects the release to follow: leave `pressed` out.
 
+### An answer you can believe
+After a customer's report about `open_scene` every one of the 203 tools was tried with wrong names, wrong values, missing and damaged files, write-protected files and nodes of other scenes, on Godot 4.4.1 and 4.8, and the real state was read back after each call. 288 answers were not true: "success" with nothing changed, with a part of it changed, or with something destroyed. 212 of them are repaired, among them all 82 heavy ones but one: `rename_node` and `move_node` do not correct animation tracks and node paths that lead to the node, but now list them. The 75 others are light or rare and on the list for the next version. The rules now:
+- **A value that cannot be read is refused**, with the reason, and the old value stays. Before, a misspelled color became black and a word became 0. A property that does not exist, a resource of the wrong class and a value that Godot does not take are refused too.
+- **All or nothing.** When one part of a call cannot be done, nothing is changed, or the answer names the part that is missing.
+- **No silent overwrite.** `create_script`, `create_theme` and `create_shader` refuse an existing file without `force: true`.
+- **`edit_script`**: when one of several replacements does not match, nothing is written. A text that is in the file more than once is refused with the line numbers, unless the replacement has `replace_all: true`.
+- **What another program changed stays.** Saving a project setting, or only closing the editor, wrote the whole `project.godot` from memory and undid what Git or a text editor had changed in it. `edit_resource` and `cross_scene_set_property` did the same with resources and scenes. What was changed in the editor only and is not saved yet stays too; when both sides changed the same setting, the call is refused and names it.
+- **Nodes that belong to another scene.** Changes inside an instanced scene without *Editable Children* looked fine and were gone when the scene was opened again. They are refused, with the scene to open instead.
+- **Audio buses** are saved to the project's bus layout. Before, they were gone when the editor was closed. A layout file that another program changed or that cannot be read is not replaced.
+- **Undo of `delete_node` and `move_node`** puts the node back where it was, with all its children. Children lost their owner before, and the next save dropped them.
+- **The running game.** `click_button_by_text` sends a real press and release, so check boxes and lists react, takes "Start" and not "Restart", and refuses a button that is hidden, disabled, covered or off the screen: a player could not press it either. Simulated input refuses keys and actions that do not exist. `execute_game_script` and `execute_editor_script` return an error when the code stopped half-way.
+- **No pass without a check.** `run_test_scenario` without an `assert` step, a check on a property that does not exist, a GUT run without a test and a headless scene whose script does not compile counted as passed. `repro_finish` and `repro_replay` say when a check could not be read.
+- **Errors are found** in an editor in any language and on Godot 4.4, where `get_editor_errors` answered "0 errors".
+- **Misspelled parameters**: a parameter that the tool does not know but that looks like one of its own is refused with the right name; any other is named as ignored. The CLI refuses unknown options; `node add --parent` and `input key --duration`, which the documentation showed, now exist.
+
+**What to do:** if a prompt, a script or a saved workflow stops at one of these errors, the call did not do what it said before either. The error names the correction.
+
 ### Fixed
 - **`setup.js configure` and `setup --yes` wrote only `.mcp.json`**, even when the project had `.cursor/mcp.json` or the file of another client. They now add the server to every client file in the project and keep what is in it. Clients set up for the whole computer are named, with the option that adds them, and not changed.
 - The "not connected" error had two full stops and said twice that the plugin has to be enabled. It no longer says so when the cause is an occupied port.
 - **The server in the 1.23.0 zip introduced itself as 1.22.0.** The release script now starts the packed servers, the one in the `.mcpb` included, and stops when a version or the logged number of tools is wrong.
 - **`simulate_key` and replayed keys did not trigger actions from the Input Map** when the action holds the physical key, as everything made in *Project Settings > Input Map* does. They now match the way a real key does. Keypad key names work too.
 - **`open_scene` reported success without looking** (reported by a customer). When the scene misses a file, is damaged or is no scene, the editor shows a dialog or nothing and stays where it is, and the next edits went into the wrong scene. It now answers when the editor really shows the scene, and after 5 seconds without that returns an error with the scene that is still active and the dialog that came up. A request that Godot 4.4 drops because it is still changing to another scene is made again.
+- **`record_frames` never worked**: the plugin had no such command. It now saves up to 600 pictures to a new folder in `user://mcp_recorded_frames/` and returns their paths.
+- `navigate_to` took left for right, `wait_for_node` gave up too early on fast screens, `repro_record` with `overwrite` deleted the old recording before the new one had started.
 - `start_recording` kept nothing when another game command came in between.
 - `run_headless_scene`, `run_headless_script` and `run_gut_tests` work on Windows when the project path has characters such as 日本語.
 
@@ -52,7 +71,8 @@ All notable changes to Godot MCP Pro will be documented in this file.
 `randomize()`, a `RandomNumberGenerator` with its own seed, the real time of day, threads, the timing of sounds, saves in `user://` and network play are not repeated. Tools that change the running game directly (`set_game_node_property`, `execute_game_script`, `set_game_speed`) are noted in a recording, but a replay does not repeat them. A game that depends on such things can take another path; the result says so where it can tell.
 
 ### Verified
-- **Windows 11, Godot 4.4.1, 4.5.1, 4.6.2 and 4.8 stable, and 4.7.2 .NET**: the whole regression run (`addon_tests/run_regressions.sh`), with 171 server tests (187 after the last changes to the setup), 47 to 50 add-on tests, 33 live editor checks, 39 for the script tools, 37 for record and replay, 43 to 45 for broken references. The C# run on Godot .NET 4.4.1 and 4.7.2: 36 of 36.
+- **Windows 11, Godot 4.4.1, 4.5.1, 4.6.2 and 4.8 stable, and 4.7.2 .NET**: the whole regression run (`addon_tests/run_regressions.sh`), with 194 server tests, 146 to 149 add-on tests, 33 live editor checks, 39 for the script tools, 37 for record and replay, 43 to 45 for broken references. The C# run on Godot .NET 4.4.1 and 4.7.2: 36 of 36.
+- The answers of all 203 tools against the real state (`addon_tests/truth`), on the same five versions: 1,906 to 1,958 checks each, none failed. 119 to 124 more stand for the known cases on the list for the next version.
 - `open_scene` on 4.4.1, 4.5.1, 4.6.2, 4.7.2 .NET and 4.8, and with editor windows on all of them but 4.7.2: 27 of 27 each (`addon_tests/live_open_scene.mjs`). Among them a scene open in another tab, the active one with unsaved changes, the question whether to save on the screen, a missing file, a damaged file, and several requests at once.
 - Record and replay with real editor and game windows on 4.4.1, 4.5.1, 4.6.2 and 4.8, with keys and clicks sent through Windows: 46 of 46 each. The positions of all bodies in the replay equal the recording to the last digit.
 - The release zip, extracted to a folder with Japanese characters and spaces: `setup`, record a bug, fix it, `passes`, repair a reference, Code mode, `doctor`, `repair`.
