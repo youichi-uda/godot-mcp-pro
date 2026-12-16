@@ -6,6 +6,23 @@
 
 Godot MCP Pro is a premium MCP server that gives AI assistants real-time access to the Godot 4 editor through a WebSocket connection. The AI can create scenes, edit scripts, simulate player input, inspect running games, build 3D environments, set up physics, add particles, manage audio, and more — all from a single conversation. It ships 203 tools across 29 categories and is built for the full build → run → playtest loop (scene and script edits, input simulation, screenshots, runtime inspection, recording a bug and replaying it after the fix, and automated tests).
 
+## How widely it is used
+
+As of December 16, 2026, Godot MCP Pro has been purchased more than 3,700 times on itch.io and is the #1 top-selling tool on itch.io under the "godot", "mcp" and "ai" tags ([ranking](https://itch.io/tools/top-sellers/tag-godot)). It is rated 4.7/5 from 15 ratings there. Purchases in other stores are not counted.
+
+## Who it is for
+
+Good fit:
+- You want the AI to test the running game, not only write code: it starts the game, plays it with simulated keys, mouse and Input Map actions, takes screenshots, reads live values, and after a fix replays the recorded input of a bug
+- You want one MCP server for the open Godot 4 editor: scenes, GDScript and C#, 2D and 3D, animation, physics, tilemaps, audio, shaders, UI and tests
+- You already use Claude Code, Codex, Cursor, VS Code or another MCP client, and prefer $15 once to a subscription
+
+Not a good fit:
+- You only need to launch the project and read its output: a free Godot MCP server may be enough
+- You need a server that is fully open source: here the editor plugin is open (MIT), the MCP server is the paid part
+- You are on Godot 4.3 or earlier
+- You expect an AI model to be included: you bring your own AI client and plan
+
 ## AI workflow guides
 
 - [Godot AI Tools in 2026: MCP Servers and Assistants Compared](https://godot-mcp.abyo.net/guides/godot-ai-tools)
@@ -22,9 +39,10 @@ Godot MCP Pro is a premium MCP server that gives AI assistants real-time access 
 
 ## Showcase: games built by AI with Godot MCP Pro
 
-Each game was built in the Godot editor by Claude Code through Godot MCP Pro from plain-English prompts, then playtested by the AI with simulated input. Pages include the build video, the exact prompts, what was built, and the bugs the AI found and fixed itself.
+Unless noted, each game was built in the Godot editor by Claude Code through Godot MCP Pro from plain-English prompts, then playtested by the AI with simulated input. Pages include the build video, the exact prompts, what was built, and the bugs the AI found and fixed itself.
 
 - [Showcase index](https://godot-mcp.abyo.net/showcase/)
+- [Fangs on the Line — a finished 2.5-minute boss chase: a snowplow train against a glacier-sized beast](https://youtu.be/YdTdys6e_4E). Not from one prompt: OpenAI's Codex CLI wrote the scenes, scripts and shaders in the Godot editor through Godot MCP Pro over more than 20 rounds, Claude directed and tested, a person made the final choices; pictures from OpenAI image generation. Source as a template ($5): https://y1uda.itch.io/fangs-on-the-line-template
 - [Pop Survivors PLUS — survivors-like grown over 5 prompts (playable in browser)](https://godot-mcp.abyo.net/showcase/survivors-plus)
 - [Pop Survivors — survivors-like from one prompt](https://godot-mcp.abyo.net/showcase/survivors)
 - [Pop Tower Defense — tower defense from one prompt](https://godot-mcp.abyo.net/showcase/tower-defense)

@@ -2,7 +2,13 @@
 
 Premium MCP (Model Context Protocol) server for AI-powered Godot game development. Your AI assistant works in your open Godot editor: it builds scenes, writes scripts, plays the game, **records a bug and plays the same input again after the fix**.
 
+As of December 16, 2026, Godot MCP Pro has been purchased more than 3,700 times on itch.io and is the [#1 top-selling tool on itch.io](https://itch.io/tools/top-sellers/tag-godot) under the "godot", "mcp" and "ai" tags. It is rated 4.7/5 from 15 ratings [there](https://y1uda.itch.io/godot-mcp-pro).
+
 ## See it in action
+
+[![Fangs on the Line: a red snowplow train chased by a beast of ice](docs/fangs-on-the-line.jpg)](https://youtu.be/YdTdys6e_4E)
+
+**[Fangs on the Line](https://youtu.be/YdTdys6e_4E)** — a finished 2D boss chase in pure GDScript. Codex CLI wrote the scenes, scripts and shaders in the Godot editor through Godot MCP Pro, over more than 20 rounds of direction, testing and fixing; the pictures come from OpenAI's image generation. The [whole project is a $5 template](https://y1uda.itch.io/fangs-on-the-line-template).
 
 Games built in the Godot editor by Claude Code through Godot MCP Pro, from plain-English prompts — each with the build video, the exact prompts and the bugs the AI found and fixed itself by playtesting:
 
