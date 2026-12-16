@@ -2,7 +2,7 @@
 
 # Godot MCP Pro
 
-用于 AI 驱动 Godot 游戏开发的高级 MCP（Model Context Protocol）服务器。将 Claude 等 AI 助手直接连接到你的 Godot 编辑器，提供 **203 个强大工具**。
+用于 AI 驱动 Godot 游戏开发的高级 MCP（Model Context Protocol）服务器。将 Claude 等 AI 助手直接连接到你的 Godot 编辑器，提供 **207 个强大工具**。
 
 ## 架构
 
@@ -14,7 +14,7 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 - **编辑器集成**：完整访问 Godot 编辑器 API、UndoRedo 系统和场景树
 - **JSON-RPC 2.0**：标准协议，提供规范的错误码和建议
 
-**已测试：** 1.24 在 Windows 11 上用 Godot 4.4.1、4.5.1、4.6.2、4.8 stable 和 4.7.2 .NET 测试。在 macOS（Apple silicon）和 Ubuntu（x64）上只测试了安装，没有启动 Godot。
+**已测试：** 1.25 在 Windows 11 上用 Godot 4.4.1、4.5.1、4.6.2、4.8 stable 和 4.7.2 .NET 测试。这个版本没有在 macOS 和 Linux 上测试。1.24 时在 macOS（Apple silicon）和 Ubuntu（x64）上也只测试了安装，没有启动 Godot。
 
 ## 本仓库包含的内容
 
@@ -43,13 +43,13 @@ Godot MCP Pro 提供多种模式，以适应各客户端的工具数量和定义
 
 | 模式 | 工具数 | 最适合 |
 |------|-------|----------|
-| **Full**（默认） | 203 | Claude Code, Cline, VS Code Copilot, Cursor |
+| **Full**（默认） | 207 | Claude Code, Cline, VS Code Copilot, Cursor |
 | **Code** (`--code`) | 3 | 把每个工具定义都放进上下文的客户端 |
 | **3D** (`--3d`) | 100 | Antigravity 及其他需要 3D 功能的 100 工具上限客户端 |
 | **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode、上下文较小的本地 LLM |
 
-**Code** 用 3 个工具即可覆盖全部 203 个，AI 需要阅读的定义为 约 4,900 个字符，而不是 约 215,000 个。
+**Code** 用 3 个工具即可覆盖全部 207 个，AI 需要阅读的定义为 约 5,000 个字符，而不是 约 220,000 个。
 
 `--3d` 包含核心工具以及物理、AnimationTree 和导航工具，但省略了 `uid_to_project_path`、`project_path_to_uid`、`compare_screenshots`、`clear_output`、`close_script`、`reload_open_scripts`、`set_anchor_preset`、`click_button_by_text`、`clear_editor_selection`、`reload_plugin`、`build_csharp` 和 `show_editor_dock`，以保持在 100 个工具的上限内。
 
@@ -68,6 +68,8 @@ Godot MCP Pro 提供多种模式，以适应各客户端的工具数量和定义
 
 - **Lite** 包含：project、scene、node、script、editor、input、runtime 和 input_map 工具。
 - **Minimal** 包含：35 个核心工具 — 项目信息、场景管理、节点 CRUD、脚本编辑、编辑器错误、输入模拟和运行时检查。
+
+如果在 Godot 中同时打开多个项目，请在服务器的配置中加入 `"env": { "GODOT_MCP_PROJECT": "C:/games/my-game" }`。服务器就不会向其他项目发送任何内容。不设置时，它使用最先连接的编辑器，那不一定是你想要的项目。
 
 ### 2. CLI 模式（MCP 的替代方案）
 
@@ -117,7 +119,15 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 
 在启用插件的状态下打开你的 Godot 项目，然后使用 Claude Code 与编辑器交互。
 
-## 全部 203 个工具
+## 撤销 AI 的更改
+
+在工具第一次更改你的项目之前，插件会自动创建一个检查点。MCP Pro 面板的 **History** 标签页会逐行显示之后的更改，以及是谁改的：工具、你在编辑器中，还是 Godot 之外的程序。你可以还原工具的全部更改，也可以只还原选中的文件。你自己的更改不会被自动选中。还原之前会先备份当前状态，因此还原操作本身也可以撤回。
+
+在 Full 和 Code 模式下，AI 也可以撤销它自己的更改。在 Lite、3D 和 Minimal 模式下同样会创建检查点，由你在面板中还原。
+
+**它不能代替 Git。** 副本保存在项目内的 `.godot_mcp/` 中（Git 会忽略），合计最多 1 GB。其中是你的文件原样，因此把项目文件夹交给别人时请不要包含这个文件夹。单个超过 20 MB 或合计超过 500 MB 的二进制文件不会被复制。大型项目的首次复制需要一些时间（在我们的电脑上 10,000 个文件需要 30 到 45 秒），在此期间，会更改内容的工具会回答需要等待。无法还原到第一个检查点之前，也不包括项目文件夹之外的内容。其他限制：[Known limits](../README.md#known-limits-of-125)（英文）。
+
+## 全部 207 个工具
 
 ### 项目工具 (10)
 | 工具 | 描述 |
@@ -418,6 +428,14 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 | `find_broken_references` | 查找指向不存在文件的引用，附带文件、行号和候选项（同名文件、Git 中的重命名）；以及导入失败的文件 |
 | `repair_references` | 以 diff 显示修复内容；备份后应用，重新导入并检查文件能否加载；可撤销 |
 
+### 检查点工具 (4)
+| 工具 | 描述 |
+|------|-------------|
+| `checkpoint_create` | 创建带名称的项目检查点，包括编辑器中未保存的内容 |
+| `checkpoint_list` | 列出检查点 |
+| `checkpoint_diff` | 显示检查点之后的更改，包括具体行以及是谁改的：工具、你在编辑器中，或 Godot 之外 |
+| `checkpoint_restore` | 显示将要还原的内容；使用 `apply: true` 撤销工具的更改。你自己的更改保持不变 |
+
 ### Headless 工具 (4)
 | 工具 | 描述 |
 |------|-------------|
@@ -441,6 +459,7 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 ## 主要特性
 
 - **撤销**：大多数场景编辑会经过 Godot 的 UndoRedo，可用 Ctrl+Z 撤销。脚本、其他文件和项目设置不在其中，因此请用 Git 管理项目
+- **检查点**：还原 AI 更改的内容，包括文件和项目设置。它不能代替 Git
 - **智能类型解析**：`"Vector2(100, 200)"`、`"#ff0000"`、`"Color(1,0,0)"` 自动转换
 - **自动重连**：指数退避重连（1s → 2s → 4s ... → 60s max）
 - **心跳**：10s 的 ping/pong 保持连接存活
@@ -454,7 +473,7 @@ Godot 有不错的免费 MCP 服务器。我们用 [xo](https://github.com/xibbo
 |---|---|---|---|
 | 价格 | 15 美元，一次性 | 免费，开源 | 免费，开源 |
 | 安装 | 一条命令 | 从源码构建（当天没有可下载的版本），再执行 2 条命令 | 解压，uv 或 Python，点击 2 次 |
-| AI 一开始读到的文本 | 约 215,000 个字符；Code 模式约 4,900 个 | 3,800 | 127,100 |
+| AI 一开始读到的文本 | 约 220,000 个字符；Code 模式约 5,000 个（1.25） | 3,800 | 127,100 |
 | 录制人的操作 | 可以 | 不可以 | 不可以 |
 | 找到第一次失败的时刻并判断修复结果 | 可以 | 由你或你的 AI 完成 | 由你或你的 AI 完成 |
 | 随机移动的箱子在 5 次回放中停在同一位置 | 是 | 否 | 否 |

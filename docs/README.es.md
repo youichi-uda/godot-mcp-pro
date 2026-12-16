@@ -2,7 +2,7 @@
 
 # Godot MCP Pro
 
-Servidor MCP (Model Context Protocol) premium para desarrollo de juegos con Godot potenciado por IA. Conecta asistentes de IA como Claude directamente a tu editor de Godot con **203 herramientas potentes**.
+Servidor MCP (Model Context Protocol) premium para desarrollo de juegos con Godot potenciado por IA. Conecta asistentes de IA como Claude directamente a tu editor de Godot con **207 herramientas potentes**.
 
 ## Arquitectura
 
@@ -14,7 +14,7 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 - **Integración con el editor**: acceso completo a la API del editor de Godot, al sistema UndoRedo y al árbol de escena
 - **JSON-RPC 2.0**: protocolo estándar con códigos de error y sugerencias adecuados
 
-**Probado:** la versión 1.24 se probó en Windows 11 con Godot 4.4.1, 4.5.1, 4.6.2 y 4.8 stable, y 4.7.2 .NET. En macOS (Apple silicon) y Ubuntu (x64) solo se probó el setup, sin Godot.
+**Probado:** la versión 1.25 se probó en Windows 11 con Godot 4.4.1, 4.5.1, 4.6.2 y 4.8 stable, y 4.7.2 .NET. Esta versión no se probó en macOS ni en Linux. Con la 1.24, en macOS (Apple silicon) y Ubuntu (x64) solo se probó el setup, sin Godot.
 
 ## Qué contiene este repositorio
 
@@ -43,13 +43,13 @@ Godot MCP Pro ofrece cinco modos para adaptarse al límite de herramientas de cu
 
 | Modo | Herramientas | Ideal para |
 |------|-------|----------|
-| **Full** (predeterminado) | 203 | Claude Code, Cline, VS Code Copilot, Cursor |
+| **Full** (predeterminado) | 207 | Claude Code, Cline, VS Code Copilot, Cursor |
 | **Code** (`--code`) | 3 | Clientes que cargan todas las definiciones de herramientas en el contexto |
 | **3D** (`--3d`) | 100 | Antigravity y otros clientes con límite de 100 herramientas que necesitan 3D |
 | **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode, LLM locales con contexto pequeño |
 
-Con el modo **Code**, 3 herramientas dan acceso a las 203, y la IA tiene que leer unos 4.900 caracteres en lugar de unos 215.000.
+Con el modo **Code**, 3 herramientas dan acceso a las 207, y la IA tiene que leer unos 5.000 caracteres en lugar de unos 220.000.
 
 `--3d` incluye las herramientas principales más física, AnimationTree y navegación, pero omite `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `clear_editor_selection`, `reload_plugin`, `build_csharp` y `show_editor_dock` para no superar el límite de 100 herramientas.
 
@@ -68,6 +68,8 @@ Sustituye `--lite` por `--minimal` para la menor huella posible.
 
 - **Lite** incluye: herramientas de project, scene, node, script, editor, input, runtime e input_map.
 - **Minimal** incluye: 35 herramientas esenciales — información del proyecto, gestión de escenas, CRUD de nodos, edición de scripts, errores del editor, simulación de entrada e inspección en tiempo de ejecución.
+
+Si tienes varios proyectos abiertos en Godot, añade `"env": { "GODOT_MCP_PROJECT": "C:/games/my-game" }` a la configuración del servidor. Así no envía nada a ningún otro proyecto. Sin ella usa el editor que se conecta primero, que puede no ser el que quieres.
 
 ### 2. Modo CLI (alternativa a MCP)
 
@@ -117,7 +119,15 @@ La CLI se conecta directamente al plugin del editor de Godot mediante WebSocket.
 
 Abre tu proyecto de Godot con el plugin activado y usa Claude Code para interactuar con el editor.
 
-## Las 203 herramientas
+## Deshacer lo que cambió la IA
+
+Antes de que una herramienta cambie tu proyecto por primera vez, el plugin crea por sí solo un punto de control. La pestaña **History** del panel MCP Pro muestra lo que cambió desde entonces, con las líneas, y quién lo cambió: una herramienta, tú en el editor o algo fuera de Godot. Puedes restaurar todo lo que cambiaron las herramientas o solo los archivos que elijas. Lo que cambiaste tú nunca se selecciona por ti. Antes de restaurar se copia el estado actual, así que también puedes revertir la restauración.
+
+En los modos Full y Code, la IA también puede deshacer sus propios cambios. Con Lite, 3D y Minimal los puntos de control se crean igualmente, y restauras desde el panel.
+
+**No sustituye a Git.** Las copias están dentro del proyecto, en `.godot_mcp/` (Git las ignora), con un máximo de 1 GB en total. Contienen tus archivos tal como son, así que excluye esa carpeta cuando entregues el proyecto a alguien. Los archivos binarios de más de 20 MB cada uno, o de más de 500 MB en conjunto, no se copian. En un proyecto grande las primeras copias tardan un poco (de 30 a 45 segundos para 10.000 archivos en nuestro ordenador); hasta entonces, las herramientas que cambian algo responden que tienen que esperar. No se puede volver a antes del primer punto de control, ni se incluye lo que está fuera de la carpeta del proyecto. Otros límites: [Known limits](../README.md#known-limits-of-125) (en inglés).
+
+## Las 207 herramientas
 
 ### Herramientas de proyecto (10)
 | Herramienta | Descripción |
@@ -418,6 +428,14 @@ Abre tu proyecto de Godot con el plugin activado y usa Claude Code para interact
 | `find_broken_references` | Referencias a archivos que no existen, con archivo, línea y candidatos (mismo nombre, renombrado en Git); archivos cuya importación falló |
 | `repair_references` | Mostrar la reparación como diff; aplicarla con copia de seguridad, importar de nuevo y comprobar que los archivos cargan; deshacer |
 
+### Herramientas de puntos de control (4)
+| Herramienta | Descripción |
+|------|-------------|
+| `checkpoint_create` | Crear un punto de control con nombre del proyecto, incluido el trabajo sin guardar en el editor |
+| `checkpoint_list` | Listar los puntos de control |
+| `checkpoint_diff` | Qué cambió desde un punto de control, con las líneas y quién lo cambió: una herramienta, tú en el editor o algo fuera de Godot |
+| `checkpoint_restore` | Mostrar lo que se restauraría; con `apply: true` deshace lo que cambiaron las herramientas. Lo que cambiaste tú no se toca |
+
 ### Herramientas headless (4)
 | Herramienta | Descripción |
 |------|-------------|
@@ -441,6 +459,7 @@ Abre tu proyecto de Godot con el plugin activado y usa Claude Code para interact
 ## Características principales
 
 - **Deshacer**: la mayoría de las ediciones de escena pasan por UndoRedo de Godot y admiten Ctrl+Z. Los scripts, otros archivos y los ajustes del proyecto no, así que guarda el proyecto en Git
+- **Puntos de control**: restaura lo que cambió la IA, también archivos y ajustes del proyecto. No sustituyen a Git
 - **Análisis inteligente de tipos**: `"Vector2(100, 200)"`, `"#ff0000"`, `"Color(1,0,0)"` se convierten automáticamente
 - **Reconexión automática**: reconexión con backoff exponencial (1s → 2s → 4s ... → 60s máx.)
 - **Heartbeat**: ping/pong cada 10s mantiene la conexión activa
@@ -454,7 +473,7 @@ Hay buenos servidores MCP gratuitos para Godot. Hicimos el mismo trabajo con [xo
 |---|---|---|---|
 | Precio | 15 USD, pago único | gratis, código abierto | gratis, código abierto |
 | Instalación | un comando | compilarlo (ese día no había descarga) y 2 comandos | descomprimir, uv o Python, 2 clics |
-| Texto que tu IA recibe al empezar | unos 215.000 caracteres; unos 4.900 en modo Code | 3.800 | 127.100 |
+| Texto que tu IA recibe al empezar | unos 220.000 caracteres; unos 5.000 en modo Code (1.25) | 3.800 | 127.100 |
 | Graba lo que juega una persona | sí | no | no |
 | Encuentra el primer momento del fallo y juzga el arreglo | sí | lo haces tú o tu IA | lo haces tú o tu IA |
 | Una caja movida al azar acabó en el mismo sitio en las 5 repeticiones | sí | no | no |

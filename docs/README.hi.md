@@ -2,7 +2,7 @@
 
 # Godot MCP Pro
 
-AI-powered Godot गेम डेवलपमेंट के लिए प्रीमियम MCP (Model Context Protocol) सर्वर। Claude जैसे AI assistants को सीधे आपके Godot editor से जोड़ता है, **203 powerful tools** के साथ।
+AI-powered Godot गेम डेवलपमेंट के लिए प्रीमियम MCP (Model Context Protocol) सर्वर। Claude जैसे AI assistants को सीधे आपके Godot editor से जोड़ता है, **207 powerful tools** के साथ।
 
 ## Architecture
 
@@ -14,7 +14,7 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 - **Editor Integration**: Godot के editor API, UndoRedo system और scene tree तक पूरी access
 - **JSON-RPC 2.0**: सही error codes और suggestions के साथ standard protocol
 
-**Tested:** 1.24 को Windows 11 पर Godot 4.4.1, 4.5.1, 4.6.2, 4.8 stable और 4.7.2 .NET के साथ test किया गया। macOS (Apple silicon) और Ubuntu (x64) पर सिर्फ setup test हुआ, Godot के बिना।
+**Tested:** 1.25 को Windows 11 पर Godot 4.4.1, 4.5.1, 4.6.2, 4.8 stable और 4.7.2 .NET के साथ test किया गया। यह version macOS और Linux पर test नहीं हुआ। 1.24 के साथ macOS (Apple silicon) और Ubuntu (x64) पर सिर्फ setup test हुआ था, Godot के बिना।
 
 ## इस repo में क्या है
 
@@ -43,13 +43,13 @@ Godot MCP Pro हर client की सीमाओं के हिसाब स
 
 | Mode | Tools | किसके लिए सबसे अच्छा |
 |------|-------|----------|
-| **Full** (default) | 203 | Claude Code, Codex, Cursor, VS Code Copilot, Cline |
+| **Full** (default) | 207 | Claude Code, Codex, Cursor, VS Code Copilot, Cline |
 | **Code** (`--code`) | 3 | ऐसे clients जो हर tool definition को context में रख देते हैं |
 | **3D** (`--3d`) | 100 | Antigravity और 3D की जरूरत वाले अन्य 100-tool-limit clients |
 | **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode, छोटे context वाले local LLMs |
 
-**Code** AI को 203 की जगह तीन tools देता है: `godot_search` tools और उनके parameters ढूँढता है, `godot_run` उन्हें बुलाने वाला JavaScript चलाता है, `godot_inspect` वही उन tools के साथ करता है जो कुछ बदलते नहीं। सभी 203 tools उपलब्ध रहते हैं। AI को करीब 215,000 की जगह करीब 4,900 characters पढ़ने पड़ते हैं।
+**Code** AI को 207 की जगह तीन tools देता है: `godot_search` tools और उनके parameters ढूँढता है, `godot_run` उन्हें बुलाने वाला JavaScript चलाता है, `godot_inspect` वही उन tools के साथ करता है जो कुछ बदलते नहीं। सभी 207 tools उपलब्ध रहते हैं। AI को करीब 220,000 की जगह करीब 5,000 characters पढ़ने पड़ते हैं।
 
 `--3d` में core tools के साथ physics, AnimationTree और navigation शामिल हैं, लेकिन 100-tool cap के अंदर रहने के लिए `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `clear_editor_selection`, `reload_plugin`, `build_csharp` और `show_editor_dock` को छोड़ दिया गया है।
 
@@ -68,6 +68,8 @@ Godot MCP Pro हर client की सीमाओं के हिसाब स
 
 - **Lite** में शामिल: project, scene, node, script, editor, input, runtime और input_map tools।
 - **Minimal** में शामिल: 35 essential tools — project info, scene management, node CRUD, script editing, editor errors, input simulation और runtime inspection।
+
+अगर Godot में कई projects खुले हैं, तो server की configuration में `"env": { "GODOT_MCP_PROJECT": "C:/games/my-game" }` जोड़ें। तब server किसी दूसरे project को कुछ नहीं भेजता। इसके बिना वह सबसे पहले connect हुए editor को use करता है, जो शायद वह न हो जो आप चाहते हैं।
 
 ### 2. CLI Mode (MCP का विकल्प)
 
@@ -118,7 +120,15 @@ CLI WebSocket के जरिए सीधे Godot editor plugin से connec
 
 Plugin enabled state में अपना Godot project खोलें, फिर editor के साथ interact करने के लिए Claude Code use करें।
 
-## सभी 203 Tools
+## AI के बदलाव वापस लें
+
+कोई tool पहली बार आपका project बदले, उससे पहले plugin खुद एक checkpoint बनाता है। MCP Pro panel का **History** tab दिखाता है कि उसके बाद क्या बदला, lines के साथ, और किसने बदला: किसी tool ने, आपने editor में, या Godot के बाहर किसी चीज़ ने। Tools के सारे बदलाव वापस लें, या सिर्फ चुनी हुई files। आपके अपने बदलाव कभी अपने आप select नहीं होते। वापस लेने से पहले मौजूदा state की copy बनती है, इसलिए इस undo को भी वापस लिया जा सकता है।
+
+Full और Code mode में AI भी अपने बदलाव वापस ले सकता है। Lite, 3D और Minimal में भी checkpoints बनते हैं, और आप panel से बदलाव वापस लेते हैं।
+
+**यह Git की जगह नहीं लेता।** Copies project के अंदर `.godot_mcp/` में रहती हैं (Git इन्हें ignore करता है), कुल मिलाकर ज़्यादा से ज़्यादा 1 GB। इनमें आपकी files जैसी हैं वैसी ही होती हैं, इसलिए project folder किसी को देते समय यह folder शामिल न करें। 20 MB से बड़ी, या कुल 500 MB से ऊपर की binary files copy नहीं होतीं। बड़े project में पहली copies में समय लगता है (हमारे computer पर 10,000 files के लिए 30 से 45 सेकंड); तब तक बदलाव करने वाले tools जवाब देते हैं कि उन्हें इंतज़ार करना है। पहले checkpoint से पहले की state पर नहीं लौटा जा सकता, और project folder के बाहर की चीज़ें शामिल नहीं हैं। बाकी सीमाएँ: [Known limits](../README.md#known-limits-of-125) (English में)।
+
+## सभी 207 Tools
 
 ### Project Tools (10)
 | Tool | विवरण |
@@ -419,6 +429,14 @@ Plugin enabled state में अपना Godot project खोलें, फ�
 | `find_broken_references` | उन files के references जो मौजूद नहीं हैं, file, line और candidates (same name, Git में rename) के साथ; वे files जिनका import fail हुआ |
 | `repair_references` | Repair को diff के रूप में दिखाएँ; backup के साथ apply करें, फिर से import करें और जाँचें कि files load होती हैं; undo |
 
+### Checkpoint Tools (4)
+| Tool | विवरण |
+|------|-------------|
+| `checkpoint_create` | Project का नाम वाला checkpoint बनाएं, editor का unsaved काम भी शामिल |
+| `checkpoint_list` | Checkpoints list करें |
+| `checkpoint_diff` | Checkpoint के बाद क्या बदला, lines के साथ, और किसने बदला: tool ने, आपने editor में, या Godot के बाहर किसी चीज़ ने |
+| `checkpoint_restore` | दिखाएं कि क्या वापस रखा जाएगा; `apply: true` के साथ tools के बदलाव वापस लें। आपके बदलाव वैसे ही रहते हैं |
+
 ### Headless Tools (4)
 | Tool | विवरण |
 |------|-------------|
@@ -442,6 +460,7 @@ Plugin enabled state में अपना Godot project खोलें, फ�
 ## मुख्य Features
 
 - **Undo**: ज़्यादातर scene edits Godot के UndoRedo से होकर जाते हैं और Ctrl+Z support करते हैं। Scripts, दूसरी files और project settings नहीं, इसलिए project को Git में रखें
+- **Checkpoints**: AI ने जो बदला उसे वापस लें, files और project settings भी। ये Git की जगह नहीं लेते
 - **Smart Type Parsing**: `"Vector2(100, 200)"`, `"#ff0000"`, `"Color(1,0,0)"` auto-convert होते हैं
 - **Auto-Reconnect**: Exponential backoff reconnection (1s → 2s → 4s ... → 60s max)
 - **Heartbeat**: 10s ping/pong connection को alive रखता है
@@ -455,7 +474,7 @@ Godot के लिए अच्छे free MCP servers मौजूद है�
 |---|---|---|---|
 | कीमत | $15, एक बार | free, open source | free, open source |
 | Install | एक command | source से build (उस दिन download नहीं था), फिर 2 commands | unzip, uv या Python, 2 clicks |
-| शुरू में AI को मिलने वाला text | करीब 215,000 characters; Code mode में करीब 4,900 | 3,800 | 127,100 |
+| शुरू में AI को मिलने वाला text | करीब 220,000 characters; Code mode में करीब 5,000 (1.25) | 3,800 | 127,100 |
 | इंसान का खेला हुआ record करता है | हाँ | नहीं | नहीं |
 | पहला failure ढूँढता है और fix को जाँचता है | हाँ | आप या आपका AI | आप या आपका AI |
 | Random से चलने वाला crate पाँचों replays में एक ही जगह रुका | हाँ | नहीं | नहीं |
