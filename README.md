@@ -27,9 +27,9 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 - **Editor Integration**: Works through Godot's editor API, scene tree and undo history
 - **JSON-RPC 2.0**: Standard protocol with proper error codes and suggestions
 
-**Platforms:** Windows 11 is tested for every version. For 1.24, only the setup was tested on macOS (Apple silicon) and Ubuntu (x64); with a Godot editor, macOS and Linux (Ubuntu 26.04, Godot 4.7.2) were last tested with v1.20. See [INSTALL.md](INSTALL.md#tested-on).
+**Platforms:** Windows 11 is tested for every version. 1.25 was not tested on macOS or Linux. There, the setup was last tested with v1.24 (Apple silicon and Ubuntu x64), and the work with a Godot editor with v1.20 (macOS and Ubuntu 26.04, Godot 4.7.2). See [INSTALL.md](INSTALL.md#tested-on).
 
-**Godot versions:** 4.4 or later. 1.24 was tested on 4.4.1, 4.5.1, 4.6.2 and **4.8 stable**, and on 4.7.2 .NET. C# was tested on Godot .NET 4.4.1 and 4.7.2; on .NET 4.8 it was last tested with v1.23. A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
+**Godot versions:** 4.4 or later. 1.25 was tested on 4.4.1, 4.5.1, 4.6.2 and **4.8 stable**, and on 4.7.2 .NET. C# was tested on Godot .NET 4.7.2; on .NET 4.4.1 it was last tested with v1.24, on .NET 4.8 with v1.23. A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
 
 ## What's in this repo
 
@@ -67,11 +67,22 @@ A recording runs with a fixed time step and random seed. In our tests the positi
 
 Files moved or deleted outside Godot leave scenes that do not open. `find_broken_references` lists each one with file and line and the possible replacements: renames in the Git history, files of the same name. `repair_references` shows the changes as a diff, writes them only when told to, keeps a backup, and loads every changed file to see whether it works. With several candidates it never chooses by itself.
 
+## Undo what the AI changed
+
+The plugin makes a checkpoint by itself before a tool changes your project for the first time. The **History** tab of the MCP Pro panel shows what changed since then, with the lines, and who changed it: a tool, you in the editor, or something outside Godot.
+
+- Put back everything the tools changed, or only the files you choose. What you changed yourself is never selected for you.
+- Before anything is put back the present state is copied, so you can take the undo back.
+- Scenes, scripts, resources, images and their import settings, project settings, autoloads and input actions are covered, also renamed and deleted files, and scene edits that are not saved yet.
+- In Full and Code mode the AI can undo its own changes, too. It shows the plan first. A file that you changed as well is your decision, in the panel. With Lite, 3D and Minimal the checkpoints are made all the same, and you use the panel.
+
+**It does not replace Git.** The copies are inside the project, in `.godot_mcp/` (Git ignores them), at most 1 GB together. They hold your files as they are, so leave that folder out when you give the project folder to somebody. Binary files above 20 MB each, or above 500 MB together, are not copied; they are named. In a large project the first copies take a while: 30 to 45 seconds for 10,000 files on our computer. Until then, tools that change something answer that they have to wait. More under [Known limits](#known-limits-of-125).
+
 ## Modes
 
 | Mode | Tools | For |
 |------|-------|----------|
-| **Full** (default) | 203 | Claude Code, Codex, Cursor, VS Code Copilot, Cline |
+| **Full** (default) | 207 | Claude Code, Codex, Cursor, VS Code Copilot, Cline |
 | **Code** (`--code`) | 3 | Clients that put every tool definition into the context |
 | **3D** (`--3d`) | 100 | Antigravity and other clients with a limit of 100 tools, for 3D |
 | **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
@@ -79,12 +90,12 @@ Files moved or deleted outside Godot leave scenes that do not open. `find_broken
 
 `setup.cmd setup --mode <name>` switches; by hand, put the option behind the path in `args`.
 
-- **Code** gives the AI three tools instead of 203: `godot_search` finds tools and their parameters, `godot_run` runs JavaScript that calls them, `godot_inspect` does the same with tools that change nothing. All 203 tools stay available. Your AI reads about 4,900 characters at the start (definitions and instructions) instead of about 215,000.
+- **Code** gives the AI three tools instead of 207: `godot_search` finds tools and their parameters, `godot_run` runs JavaScript that calls them, `godot_inspect` does the same with tools that change nothing. All 207 tools stay available. Your AI reads about 5,000 characters at the start (definitions and instructions) instead of about 220,000.
 - **Lite** has the project, scene, node, script, editor, input, runtime and input map tools.
 - **3D** has the Lite tools plus physics, AnimationTree and navigation, without `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `show_editor_dock`, `clear_editor_selection`, `reload_plugin` and `build_csharp`.
 - **Minimal** has 35: project info, scenes, nodes, scripts, editor errors, input and a look into the running game.
 
-Bug recording, broken references, animation, audio, shaders and the other groups are in Full and Code.
+Bug recording, broken references, checkpoints, animation, audio, shaders and the other groups are in Full and Code.
 
 ## HTTP instead of stdio
 
@@ -92,16 +103,27 @@ For clients that connect by URL, start the server yourself: `node /path/to/serve
 
 **Changed in 1.24:** it accepts connections from this computer only. To connect from WSL, Docker or another computer over the network, add `--http-host <address>` with the address of this computer that they use (`0.0.0.0` for all of them). There is no authentication: whoever reaches that address can control the open editor, which includes running any GDScript. See [SECURITY.md](SECURITY.md).
 
+Several clients can connect at the same time, and again after they have closed. Without `--http-host`, requests for another name than `127.0.0.1` or `localhost`, and those from web pages of other sites, are refused.
+
 ## Environment variables
 
 | Variable | Effect |
 |---|---|
 | `GODOT_MCP_PORT` | Use exactly this port instead of the first free one from 6505 to 6509. Leave it out unless you need it: a port that is taken cannot be replaced by another one |
 | `GODOT_MCP_CONNECT_WAIT_MS` | When a tool is called before the editor has connected, wait up to this many ms instead of failing at once (default `0`). `wait_for_editor` does the same on demand |
-| `GODOT_MCP_PROJECT` | Project directory (or its `project.godot`). Only the editor with this project connects to this server |
+| `GODOT_MCP_PROJECT` | Project directory (or its `project.godot`). This server sends nothing to an editor with another project. Set it when you have several projects open |
 | `GODOT_MCP_EXCLUSIVE` | `1`: while this server runs, a Godot editor talks to it alone. If several servers claim, the lowest port wins |
 
-**One editor, one server.** By default the plugin connects to every MCP server it finds (one per client session), so two sessions can drive the same editor. To bind them, start the server with `GODOT_MCP_EXCLUSIVE=1` and `GODOT_MCP_PROJECT`, or set the project setting `godot_mcp_pro/allowed_ports` (e.g. `6506`; the editor's environment variable `GODOT_MCP_ALLOWED_PORTS` overrides it) together with `GODOT_MCP_PORT`.
+**Several projects open in Godot.** Set `GODOT_MCP_PROJECT` in the `env` of the server in your AI client's configuration:
+
+```json
+"env": { "GODOT_MCP_PROJECT": "C:/games/my-game" }
+```
+
+- **With it**, commands only go to that project. When another one is open instead, the tool fails and names both folders. **Changed in 1.25:** a wrong or old folder is always refused, also when `allowed_ports` is set. Correct the line or remove it.
+- **Without it**, the server uses the editor that connects first, which may not be the one you mean. The first answer after a second project has connected says so in one line.
+
+**Several AI sessions, one editor.** By default the plugin connects to every MCP server it finds (one per client session), so two sessions can drive the same editor. To keep an editor to one server, start that server with `GODOT_MCP_EXCLUSIVE=1` and `GODOT_MCP_PROJECT`. Or set the project setting `godot_mcp_pro/allowed_ports` (e.g. `6506`; the editor's environment variable `GODOT_MCP_ALLOWED_PORTS` overrides it) together with `GODOT_MCP_PORT`. This only says which servers the editor looks for, not which project a server may change: set `GODOT_MCP_PROJECT` as well.
 
 ## Command line
 
@@ -114,9 +136,9 @@ node /path/to/server/build/cli.js repro replay --name falls-off-bridge
 node /path/to/server/build/cli.js refs find
 ```
 
-Groups: project, scene, node, script, editor, input, repro, refs, runtime. The Godot editor has to be open with the plugin on; the CLI uses ports 6510 to 6514.
+Groups: project, scene, node, script, editor, input, repro, refs, undo, runtime. The Godot editor has to be open with the plugin on; the CLI uses ports 6510 to 6514. With several projects open, set the environment variable `GODOT_MCP_PROJECT` (see above).
 
-## All 203 Tools
+## All 207 Tools
 
 ### Project Tools (10)
 | Tool | Description |
@@ -417,6 +439,14 @@ Groups: project, scene, node, script, editor, input, repro, refs, runtime. The G
 | `find_broken_references` | References to files that are not there, with file, line and candidates (same name, rename in Git); files whose import failed |
 | `repair_references` | Show the repair as a diff; apply it with a backup, import again and check that the files load; undo |
 
+### Checkpoint Tools (4)
+| Tool | Description |
+|------|-------------|
+| `checkpoint_create` | Make a named checkpoint of the project, unsaved work in the editor included |
+| `checkpoint_list` | List the checkpoints |
+| `checkpoint_diff` | What changed since a checkpoint, with the lines and who changed it: a tool, you in the editor, or something outside Godot |
+| `checkpoint_restore` | Show what would be put back; with `apply: true` undo what tools changed. What you changed is left alone |
+
 ### Headless Tools (4)
 | Tool | Description |
 |------|-------------|
@@ -448,13 +478,14 @@ Godot MCP Pro works in a Godot .NET editor with C# scripts (v1.22.0+):
 - Needs the .NET SDK: 8.0+ for Godot 4.4 to 4.7, 10.0+ for Godot 4.8 (its packages target `net10.0`). `dotnet` is looked up in its usual install folders and on PATH; pass `dotnet_path` otherwise.
 - GDScript-only: `lint_gdscript` (on a `.cs` file it points to `validate_script` / `build_csharp`), `run_gut_tests` (GUT), and the code of `execute_editor_script` / `execute_game_script`.
 
-**Verified:** Windows 11, headless Godot .NET editor 4.4.1 and 4.7.2 with .NET SDK 8.0/9.0, and 4.8 stable with .NET SDK 10.0 (last tested with v1.23) (`addon_tests/live_csharp.mjs`: create, edit, build errors, attach, `play_scene`, then reading and writing a C# property, calling a C# method and receiving a C# signal in the running game); a standard (non-.NET) 4.7.2 or 4.8 editor answers C# requests with a clear error, and an SDK too old for the Godot version (e.g. .NET 9 with Godot 4.8) is named with the version to install.
+**Verified:** Windows 11, headless Godot .NET editor 4.7.2, 4.4.1 (last tested with v1.24) and 4.8 stable with .NET SDK 10.0 (last tested with v1.23) (`addon_tests/live_csharp.mjs`: create, edit, build errors, attach, `play_scene`, then reading and writing a C# property, calling a C# method and receiving a C# signal in the running game); a standard (non-.NET) 4.7.2 or 4.8 editor answers C# requests with a clear error, and an SDK too old for the Godot version (e.g. .NET 9 with Godot 4.8) is named with the version to install.
 
 **Not verified (未確認):** macOS and Linux; Godot 4.5 and 4.6 .NET; a GUI editor; exporting C# projects; Android/iOS with C#; `[GlobalClass]` C# types as `add_node` types; C# projects with several `.csproj` files.
 
 ## Key Features
 
 - **Undo**: Most scene edits go through Godot's UndoRedo and support Ctrl+Z. Scripts, other files and project settings do not, so keep the project in Git
+- **Checkpoints**: Put back what the AI changed, also files and project settings. They do not replace Git
 - **Smart Type Parsing**: `"Vector2(100, 200)"`, `"#ff0000"`, `"Color(1,0,0)"` auto-converted
 - **Auto-Reconnect**: Exponential backoff reconnection (1s → 2s → 4s ... → 60s max)
 - **Heartbeat**: 10s ping/pong keeps connection alive
@@ -468,16 +499,30 @@ There are good free Godot MCP servers. We ran the same job through [xo](https://
 |---|---|---|---|
 | Price | $15 once | free, open source | free, open source |
 | Install | one command | build it from source (no download on that day), then 2 commands | unzip, uv or Python, 2 clicks |
-| Text your AI gets at the start (tool definitions and instructions) | about 215,000 characters, about 4,900 in Code mode | 3,800 | 127,100 |
+| Text your AI gets at the start (tool definitions and instructions) | about 220,000 characters, about 5,000 in Code mode (version 1.25) | 3,800 | 127,100 |
 | Records what a person plays | yes | no | no |
 | Finds the first failing moment, judges the fix | yes | you or your AI do | you or your AI do |
 | A crate moved by random numbers ended at the same place in all 5 replays | yes | no | no |
 
 **Choose a free one** when a fixed list of inputs is enough to show your bugs: both replayed it reliably. xo reads lightest and can set breakpoints; godot-ai needs no compiler, supports many clients and has many users. **Choose Godot MCP Pro** when you want to play until the bug shows and have the recording, the moment of the failure and the verdict on the fix.
 
-## Known limits of 1.24
+## Known limits of 1.25
 
-Every tool was tried with wrong names, values and files. 288 answers were not true, 212 of them are corrected. Of the 76 that are left, all but one are light or rare. The one to know: `rename_node` and `move_node` do not correct animation tracks and node paths that point to the node. They list them, so that you or the AI can correct them.
+For 1.24 every tool was tried with wrong names, values and files, and 288 answers were not true. 1.24 corrected 212 of them, 1.25 the other 76. These limits remain:
+
+- **Renaming and moving nodes.** `rename_node` and `move_node` correct animation tracks, node paths and viewport textures in the open scene. Paths written in scripts are not corrected. Other paths that could not be corrected, such as those in a file that other scenes may use, are listed in `lost_paths` with the reason.
+- **Checkpoints** cannot:
+  - go back to before the first checkpoint, or cover what is outside the project folder (`user://`, installed programs, online services).
+  - tell whether you or your AI client's own file tools changed a file outside Godot. Such changes are listed, and only you can put them back, in the panel.
+  - put back a part of a scene that both you and a tool edited: a scene goes back as a whole. Its Ctrl+Z history is cleared.
+  - copy text that you typed into a script inside a scene file, or changes to a resource in the Inspector, before you save them. Such files are left alone until you do.
+  - close a scene tab on Godot 4.4: if a scene that the AI made is open, close its tab first.
+- **When no copy can be made** (the disk is full, the limit is reached), a tool stops before it changes anything. In the History tab you can let tools go on without copies, or switch automatic checkpoints off.
+- **Several projects open in Godot:** without `GODOT_MCP_PROJECT` the server may work with the one you did not mean.
+- **Replays** do not repeat everything, see [What a replay cannot repeat](#record-a-bug-fix-it-replay-it).
+- **Not verified for 1.25 (未確認):** macOS and Linux, with Godot and for the setup; putting back on a file system that tells letter case apart; the History tab by hand on a screen (the tests press its buttons without a window); recording and `open_scene` with editor windows; the `.mcpb` file in Claude Desktop; Godot .NET other than 4.7.2; GUT end to end.
+
+All changes and what was tested: [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
