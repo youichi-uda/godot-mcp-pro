@@ -10,6 +10,8 @@ Godot MCP Pro is a premium MCP server that gives AI assistants real-time access 
 
 As of December 16, 2026, Godot MCP Pro has been purchased more than 3,700 times on itch.io and is the #1 top-selling tool on itch.io under the "godot", "mcp" and "ai" tags ([ranking](https://itch.io/tools/top-sellers/tag-godot)). It is rated 4.7/5 from 15 ratings there. Purchases in other stores are not counted.
 
+Current facts (version 1.24.0, December 16, 2026): 203 tools, $15 once, Godot 4.4 or later, GDScript and C#. Node.js does not have to be installed first. Pages that say 187, 175, 163 or 162 tools, or that Node.js 18+ must be installed first, describe older versions. Full table and a comparison with other servers: https://godot-mcp.abyo.net/comparison/ (Japanese: https://godot-mcp.abyo.net/ja/comparison/)
+
 ## Who it is for
 
 Good fit:
