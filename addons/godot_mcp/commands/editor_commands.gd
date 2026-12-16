@@ -2,6 +2,7 @@
 extends "res://addons/godot_mcp/commands/base_command.gd"
 
 const RuntimeCommands := preload("res://addons/godot_mcp/commands/runtime_commands.gd")
+const LintCommands := preload("res://addons/godot_mcp/commands/gdscript_lint_commands.gd")
 
 
 func get_commands() -> Dictionary:
@@ -365,6 +366,8 @@ func run() -> Variant:
 
 	if err != OK:
 		var why := _stop_error_logger(logger, script, wrapped_code)
+		if why.is_empty():
+			why = await _ask_language_server(wrapped_code)
 		return error(-32002, "Script compilation failed: %s" % (why[0]["text"] if not why.is_empty() else "get_editor_errors has the reason"), {
 			"error": error_string(err),
 			"code": wrapped_code,
@@ -489,6 +492,26 @@ func _stop_error_logger(logger: Object, script: GDScript, source: String) -> Arr
 	return found
 
 
+## The same for code that does not compile, from the editor's own analyser. For
+## Godot 4.4, which has no Logger.
+func _ask_language_server(source: String) -> Array:
+	var lint: Node = LintCommands.new()
+	add_child(lint)
+	var read: Dictionary = await lint._lsp_diagnostics(source, "res://__mcp_editor_script__.gd", 5.0, 0)
+	if is_instance_valid(lint):
+		lint.queue_free()
+	var lines := source.split("\n")
+	var found: Array = []
+	for one: Dictionary in read.get("diagnostics", []):
+		if int(one.get("severity", 1)) == 1:
+			var line := int((one.get("range", {}) as Dictionary).get("start", {}).get("line", -1))
+			var text := str(one.get("message", "")).trim_suffix(".")
+			if line >= 0 and line < lines.size():
+				text += ", at the line '%s'" % lines[line].strip_edges()
+			found.append({"function": "", "text": text})
+	return found
+
+
 func _guard_editor_script_file_io(code: String, allow_unsafe_editor_io: bool) -> Dictionary:
 	if allow_unsafe_editor_io:
 		return {}
@@ -571,10 +594,121 @@ func _deferred_reload_plugin(ei: EditorInterface, plugin_name: String) -> void:
 
 func _reload_project(params: Dictionary) -> Dictionary:
 	# Rescan filesystem and reload changed scripts
-	var ei := get_editor()
-	ei.get_resource_filesystem().scan()
+	var files := get_editor().get_resource_filesystem()
+	var give_up := Time.get_ticks_msec() + 15000
+	# A scan that runs already may have passed the changed files.
+	while files.is_scanning() and Time.get_ticks_msec() < give_up:
+		await get_tree().process_frame
+	files.scan()
+	await get_tree().process_frame
+	while files.is_scanning() and Time.get_ticks_msec() < give_up:
+		await get_tree().process_frame
+	if files.is_scanning():
+		return success({"reloaded": false, "scanning": true, "message": "The filesystem scan has started and still runs. Scripts were not reloaded yet. Use wait_for_import, or call this again."})
 
-	return success({"reloaded": true, "message": "Filesystem rescanned."})
+	var found := {"changed": {}, "kept": [], "not_read": [], "old_tabs": []}
+	_collect_changed_scripts(files.get_filesystem(), _scripts_with_typing(), found)
+	var changed: Dictionary = found["changed"]  # script: what is on the disk
+	var kept: Array = found["kept"]
+	var not_read: Array = found["not_read"]
+	for script: GDScript in changed:
+		script.source_code = changed[script]
+	var reloaded: Array = []
+	for script: GDScript in _scripts_with_errors.keys():
+		# Those that were passed over this time stay on the list.
+		if changed.has(script) or not FileAccess.file_exists(script.resource_path):
+			_scripts_with_errors.erase(script)
+	for script: GDScript in changed:
+		if script.reload(true) != OK:
+			_scripts_with_errors[script] = true
+	for script: GDScript in _scripts_with_errors.keys():
+		# It may have needed one that came after it.
+		if changed.has(script) and script.reload(true) == OK:
+			_scripts_with_errors.erase(script)
+	for script: GDScript in changed:
+		if not _scripts_with_errors.has(script):
+			reloaded.append(script.resource_path)
+	var payload := {"reloaded": true, "message": "Filesystem rescanned.", "scripts_reloaded": reloaded}
+	var old_tabs := _show_in_tabs(changed.keys() + found["old_tabs"])
+	if not old_tabs.is_empty():
+		payload["tabs_with_old_text"] = old_tabs
+		payload["tabs_warning"] = "The script editor still shows the old text of tabs_with_old_text, and saving there would undo what is on the disk. Close those tabs without saving and open the scripts again."
+	if not _scripts_with_errors.is_empty():
+		payload["scripts_with_errors"] = _scripts_with_errors.keys().map(func(script: GDScript) -> String: return script.resource_path)
+		payload["warning"] = "scripts_with_errors do not compile, so they were not reloaded: see validate_script or lint_gdscript."
+	if not not_read.is_empty():
+		payload["not_read"] = not_read  # locked, just deleted or no text; the scripts in memory stay
+	if not kept.is_empty():
+		payload["kept_unsaved"] = kept
+		payload["note"] = "kept_unsaved: the script editor has unsaved changes in these, so they were left alone."
+	return success(payload)
+
+
+## Scripts whose last reload failed: they are tried again next time.
+var _scripts_with_errors := {}
+
+
+## Brings the open tabs of these scripts up to date. Returns the paths of those
+## that still show the old text: Godot looks at the time of a file, in seconds,
+## and before 4.7 a tab cannot be reloaded from here. The files are only read.
+func _show_in_tabs(scripts: Array) -> Array:
+	var is_old := func(script: GDScript) -> bool:
+		var shown: Variant = get_script_buffer_text(script.resource_path)
+		return shown is String and (shown as String).replace("\r\n", "\n") != FileAccess.get_file_as_string(script.resource_path).replace("\r\n", "\n")
+	var old := scripts.filter(is_old)
+	if not old.is_empty() and get_protected_unsaved_buffers().is_empty() and reload_script_editor_buffers():
+		old = old.filter(is_old)
+	return old.map(func(script: GDScript) -> String: return script.resource_path)
+
+
+## The scripts whose tab has typing that is not on the disk. Godot lists them from
+## 4.7 on; the text field itself knows in every version.
+func _scripts_with_typing() -> Array:
+	var out: Array = get_protected_unsaved_buffers()
+	var listed: Variant = get_unsaved_script_paths()
+	if listed is Array:
+		out = out + listed
+	for pair: Dictionary in get_open_script_editor_pairs():
+		var field: Control = (pair["editor"] as ScriptEditorBase).get_base_editor()
+		if field is TextEdit and (field as TextEdit).get_version() != (field as TextEdit).get_saved_version():
+			out.append(normalize_project_path(pair["path"]))
+	return out
+
+
+## Finds scripts in memory whose text is not the one on the disk: Godot does not
+## reload them by itself while something uses them. Not the add-on itself, which
+## reload_plugin is for. `unsaved`: scripts with typing that is not saved. `found`
+## gets changed {script: text on the disk}, kept, not_read (paths) and old_tabs:
+## scripts that are up to date but whose tab is not.
+func _collect_changed_scripts(folder: EditorFileSystemDirectory, unsaved: Array, found: Dictionary) -> void:
+	if folder == null or (folder.get_path().trim_suffix("/") + "/").begins_with("res://addons/godot_mcp/"):
+		return
+	for i: int in folder.get_file_count():
+		var path := folder.get_file_path(i)
+		if path.get_extension().to_lower() != "gd" or not ResourceLoader.has_cached(path):
+			continue
+		var script := load(path) as GDScript
+		if script == null:
+			continue
+		var file := read_text_checked(path, "a script")
+		if not file.has("text"):
+			found["not_read"].append(path)
+			continue
+		var on_disk: String = file["text"]
+		var as_is := on_disk
+		on_disk = on_disk.replace("\r\n", "\n")
+		var in_memory := script.source_code.replace("\r\n", "\n")
+		var typed: Variant = get_script_buffer_text(path)
+		var other_tab: bool = typed is String and (typed as String).replace("\r\n", "\n") != on_disk
+		if in_memory == on_disk and not _scripts_with_errors.has(script):
+			if other_tab and not path in unsaved:
+				found["old_tabs"].append(script)
+		elif path in unsaved and (other_tab or not typed is String):
+			found["kept"].append(path)
+		else:
+			found["changed"][script] = as_is
+	for i: int in folder.get_subdir_count():
+		_collect_changed_scripts(folder.get_subdir(i), unsaved, found)
 
 
 func _get_signals(params: Dictionary) -> Dictionary:
@@ -646,7 +780,12 @@ func _compare_screenshots(params: Dictionary) -> Dictionary:
 		return result2[1]
 	var image_b_value: String = result2[0]
 
-	var threshold: int = optional_int(params, "threshold", 10)
+	var blocked := guard_values(params, {"threshold": TYPE_FLOAT})
+	if not blocked.is_empty():
+		return blocked
+	var threshold: float = optional_float(params, "threshold", 10.0)
+	if threshold < 0.0 or threshold > 255.0:
+		return error_invalid_params("threshold goes from 0 (every difference counts) to 255 (none does), not %s" % str(params["threshold"]))
 
 	# Load images (from path or base64)
 	var load_a := _load_image_from_param(image_a_value, "image_a")
@@ -676,7 +815,7 @@ func _compare_screenshots(params: Dictionary) -> Dictionary:
 			var dr := absi(int(ca.r8) - int(cb.r8))
 			var dg := absi(int(ca.g8) - int(cb.g8))
 			var db := absi(int(ca.b8) - int(cb.b8))
-			var max_diff := maxi(dr, maxi(dg, db))
+			var max_diff := maxi(maxi(dr, absi(int(ca.a8) - int(cb.a8))), maxi(dg, db))
 			if max_diff > threshold:
 				changed_pixels += 1
 				# Red highlight for changed pixels
@@ -755,6 +894,11 @@ func _set_editor_camera(params: Dictionary) -> Dictionary:
 		if params.has(key) and _camera_vec3(params[key], Vector3.ZERO) == null:
 			return error_invalid_params("'%s' must be {\"x\", \"y\", \"z\"} or [x, y, z]" % key)
 
+	if params.has("look_at"):
+		var from: Vector3 = _camera_vec3(params.get("position"), cam.global_position) if params.has("position") else cam.global_position
+		if from.is_equal_approx(_camera_vec3(params["look_at"], Vector3.ZERO)):
+			return error_invalid_params("Nothing was changed. The camera cannot look at its own place: look_at and the position are both %s" % from)
+
 	# Set position
 	if params.has("position"):
 		cam.global_position = _camera_vec3(params["position"], cam.global_position)
@@ -771,13 +915,64 @@ func _set_editor_camera(params: Dictionary) -> Dictionary:
 	if params.has("fov"):
 		cam.fov = optional_float(params, "fov")
 
+	var wanted := cam.global_transform
+	var stays := await _keep_camera(cam)
+	if not is_instance_valid(cam):
+		return error_internal("The 3D view was closed while the camera was placed")
 	var pos := cam.global_position
 	var rot := cam.rotation_degrees
-	return success({
+	var payload := {
 		"position": {"x": pos.x, "y": pos.y, "z": pos.z},
 		"rotation_degrees": {"x": rot.x, "y": rot.y, "z": rot.z},
 		"fov": cam.fov,
-	})
+	}
+	if not stays:
+		payload["warning"] = "The editor moves this camera at the same time (it was asked for %s). This is where it is now; call again when the view is still." % wanted.origin
+	return success(payload)
+
+
+## The editor has its own idea of where its camera is. When the camera is moved
+## from outside, it glides back towards that for a moment, and its field of view
+## jumps back at the next movement. So the camera is put back until the editor
+## leaves it alone. Returns whether that worked.
+func _keep_camera(cam: Camera3D) -> bool:
+	var place := cam.global_transform
+	var fov := cam.fov
+	var size := cam.size
+	var fov_field := _editor_fov_field(cam)
+	if fov_field != null and not is_equal_approx(fov_field.value, fov):
+		fov_field.value = fov
+	var still := 0
+	var give_up := Time.get_ticks_msec() + 3000
+	while still < 5:
+		if Time.get_ticks_msec() > give_up or not is_instance_valid(cam):
+			return false
+		await get_tree().process_frame
+		if cam.global_transform.is_equal_approx(place) and is_equal_approx(cam.fov, fov) and is_equal_approx(cam.size, size):
+			still += 1
+			continue
+		still = 0
+		cam.global_transform = place
+		cam.fov = fov
+		cam.size = size
+	return true
+
+
+## The field "Perspective VFOV" of the 3D view's settings, which the editor takes
+## the angle from, or null.
+func _editor_fov_field(cam: Camera3D) -> SpinBox:
+	var view: Node = cam
+	while view != null and view.get_class() != "Node3DEditor":
+		view = view.get_parent()
+	if view == null or cam.projection != Camera3D.PROJECTION_PERSPECTIVE:
+		return null
+	for dialog: Node in view.get_children():
+		if dialog is ConfirmationDialog:
+			# The angle, the near and the far end of the view.
+			var fields := dialog.find_children("*", "SpinBox", true, false)
+			if fields.size() == 3 and (fields[0] as SpinBox).max_value <= 180.0 and is_equal_approx((fields[1] as SpinBox).value, cam.near):
+				return fields[0]
+	return null
 
 
 ## {"x", "y", "z"} (missing axes from `fallback`) or [x, y, z] -> Vector3;
@@ -885,14 +1080,15 @@ func _focus_node(params: Dictionary) -> Dictionary:
 		selection.clear()
 		selection.add_node(node)
 
-	# Let the viewport render the new view, so a screenshot taken right after
-	# this call shows it.
-	await get_tree().process_frame
-	await get_tree().process_frame
+	# This also lets the viewport render the new view, so a screenshot taken
+	# right after this call shows it.
+	var stays := await _keep_camera(cam)
+	if not is_instance_valid(node) or not is_instance_valid(cam):
+		return error_internal("The scene was closed while the camera was placed")
 
 	var pos := cam.global_position
 	var rot := cam.rotation_degrees
-	return success({
+	var payload := {
 		"node_path": str(root.get_path_to(node)),
 		"view": view,
 		"has_geometry": bounds["has_geometry"],
@@ -910,7 +1106,10 @@ func _focus_node(params: Dictionary) -> Dictionary:
 			"rotation_degrees": {"x": rot.x, "y": rot.y, "z": rot.z},
 			"fov": cam.fov,
 		},
-	})
+	}
+	if not stays:
+		payload["warning"] = "The editor moves this camera at the same time, so the node may not be in view. Call again when the view is still."
+	return success(payload)
 
 
 const FOCUS_VIEWS := ["current", "front", "back", "left", "right", "top", "bottom", "three_quarter"]
@@ -979,25 +1178,16 @@ func _collect_world_aabb(node: Node3D) -> Dictionary:
 ## (unknown), never an empty list that would read as "all saved".
 ##
 ## Before 4.7 the scene list falls back to the editor's scene tabs, which mark
-## unsaved scenes with "(*)". That fallback is used here only — save_all keeps
-## the API-only view, since tab titles refresh a frame late.
+## unsaved scenes with "(*)". Tab titles refresh a frame late, see _tabs_up_to_date().
 func _get_unsaved_state(_params: Dictionary) -> Dictionary:
-	var state := _collect_unsaved_state()
-	if state["unsaved_scenes"] != null:
-		state["unsaved_scenes_source"] = "api"
-		return success(state)
-	var from_tabs: Variant = _unsaved_scenes_from_tabs()
-	if from_tabs == null:
-		return success(state)
-	state["unsaved_scenes"] = from_tabs
-	state["unsaved_scenes_source"] = "scene_tabs"
-	var notes: Array = []
-	for n: Variant in state.get("notes", []):
-		if not str(n).begins_with("unsaved_scenes "):
-			notes.append(n)
-	notes.append("unsaved_scenes was read from the scene tab titles (the \"(*)\" marker) because this Godot has no EditorInterface.get_unsaved_scenes (4.7+). Scenes never saved to a file are counted in untitled_open_scenes, not listed.")
-	state["notes"] = notes
-	return success(state)
+	await _tabs_up_to_date()
+	return success(_collect_unsaved_state())
+
+
+func _tabs_up_to_date() -> void:
+	if not EditorInterface.has_method("get_unsaved_scenes"):
+		for _i: int in 3:
+			await get_tree().process_frame
 
 
 ## Paths of open scenes whose scene tab carries Godot's "(*)" unsaved marker,
@@ -1052,22 +1242,48 @@ func _collect_unsaved_state() -> Dictionary:
 		for scene_root in EditorInterface.call("get_open_scene_roots"):
 			if scene_root is Node and (scene_root as Node).scene_file_path.is_empty():
 				untitled_scenes += 1
+	else:
+		untitled_scenes = Array(EditorInterface.get_open_scenes()).count("")
+	# The scene that is being edited, when Godot does not list it.
+	var root := get_edited_root()
+	if untitled_scenes == 0 and root != null and root.scene_file_path.is_empty():
+		untitled_scenes = 1
+
+	var unsaved_scenes: Variant = get_unsaved_scene_paths()
+	var source := "api"
+	if unsaved_scenes == null:
+		unsaved_scenes = _unsaved_scenes_from_tabs()
+		source = "scene_tabs"
+	# Godot takes its mark off a scene also when the save failed.
+	_prune_failed_scene_saves()
+	if unsaved_scenes is Array:
+		for scene_path: String in _failed_scene_saves:
+			if not unsaved_scenes.has(scene_path):
+				unsaved_scenes.append(scene_path)
 
 	var state := {
-		"unsaved_scenes": get_unsaved_scene_paths(),
+		"unsaved_scenes": unsaved_scenes,
 		"unsaved_scripts": get_unsaved_script_paths(),
 		"open_scenes": get_open_scene_paths(),
 		"open_scripts": open_scripts,
 		"godot_version": get_godot_version_string(),
 	}
+	if unsaved_scenes != null:
+		state["unsaved_scenes_source"] = source
 	if untitled_scenes > 0:
 		state["untitled_open_scenes"] = untitled_scenes
+	if not _failed_scene_saves.is_empty():
+		state["failed_scene_saves"] = _failed_scene_saves.keys()
 	# Buffers whose text is not what is on disk, whatever Godot's modified
 	# flag says (a failed save clears the flag but keeps the edits unsaved).
 	state["buffers_differ_from_disk"] = get_buffers_differing_from_disk()
 	var notes: Array = []
 	if state["unsaved_scenes"] == null:
-		notes.append("unsaved_scenes requires Godot 4.7+ (EditorInterface.get_unsaved_scenes). null means unknown, not clean.")
+		notes.append("unsaved_scenes could not be read: this Godot has no EditorInterface.get_unsaved_scenes (4.7+), and its scene tabs do not match the open scenes. null means unknown, not clean.")
+	elif source == "scene_tabs":
+		notes.append("unsaved_scenes was read from the scene tab titles (the \"(*)\" marker) because this Godot has no EditorInterface.get_unsaved_scenes (4.7+). Scenes never saved to a file are counted in untitled_open_scenes, not listed.")
+	if not _failed_scene_saves.is_empty():
+		notes.append("failed_scene_saves: saving these failed earlier, and their file has not changed since. Godot itself shows them as saved. Correct the cause (a write-protected file, for example), make any edit to them and save again.")
 	if state["unsaved_scripts"] == null:
 		notes.append("unsaved_scripts requires Godot 4.7+ (ScriptEditor.get_unsaved_files). null means unknown, not clean.")
 	if not notes.is_empty():
@@ -1108,6 +1324,7 @@ func _save_all(params: Dictionary) -> Dictionary:
 	if save_scripts and not save_scenes and not can_save_scripts:
 		return error_requires_godot("save_all with scripts=true", "4.7")
 
+	await _tabs_up_to_date()
 	var before := _collect_unsaved_state()
 	var notes: Array = []
 	var script_md5_rewritten: Array = []
@@ -1201,8 +1418,6 @@ func _save_all(params: Dictionary) -> Dictionary:
 
 	if save_scenes:
 		_prune_failed_scene_saves()
-		if not _failed_scene_saves.is_empty():
-			notes.append("Scenes whose earlier save failed stay reported as not saved until their file on disk changes (Godot no longer marks them modified): %s. Make any edit to them and save again." % ", ".join(PackedStringArray(_failed_scene_saves.keys())))
 		# Untitled scenes have no path to save to; Godot skips them (and may
 		# show a "could not save" warning), so point at save_scene instead.
 		if before.get("untitled_open_scenes", 0) > 0:
@@ -1246,6 +1461,7 @@ func _save_all(params: Dictionary) -> Dictionary:
 	# Saving emits resource_saved and filesystem updates on the same frame;
 	# let them settle before measuring what is still unsaved.
 	await get_tree().process_frame
+	await _tabs_up_to_date()
 	if can_track_saves and editor_plugin.is_connected("scene_saved", on_scene_saved):
 		editor_plugin.disconnect("scene_saved", on_scene_saved)
 	var after := _collect_unsaved_state()
@@ -1281,11 +1497,15 @@ func _save_all(params: Dictionary) -> Dictionary:
 		for sp: String in _failed_scene_saves.keys():
 			if not still.has(sp):
 				still.append(sp)
-		if after["unsaved_scenes"] == null:
-			scenes_saved = null
-		elif not still.is_empty():
+		if still.is_empty():
+			if after["unsaved_scenes"] == null:
+				scenes_saved = null
+		else:
 			scenes_saved = false
 			failed["scenes"] = still
+			for sp: String in still:
+				if after["unsaved_scenes"] is Array and not after["unsaved_scenes"].has(sp):
+					after["unsaved_scenes"].append(sp)
 			for sp in still:
 				var fp := str(sp)
 				if FileAccess.file_exists(fp) and not _failed_scene_saves.has(fp):
@@ -1352,7 +1572,10 @@ func _save_all(params: Dictionary) -> Dictionary:
 	if not failed.is_empty():
 		payload["failed_to_save"] = failed
 		payload["suggestion"] = "Godot could not save these (read-only file, missing folder, or a saver error). Check the Output panel, fix the cause, and call save_all again."
-		return error(-32000, "save_all could not save everything it was asked to", payload)
+		# The server passes on the message, not the rest.
+		var names: Array = failed.get("scenes", []) + failed.get("scripts", [])
+		var more := " and %d more" % (names.size() - 20) if names.size() > 20 else ""
+		return error(-32000, "save_all could not save everything it was asked to. Still unsaved: %s%s" % [", ".join(PackedStringArray(names.slice(0, 20))), more], payload)
 	return success(payload)
 
 

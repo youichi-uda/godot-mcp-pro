@@ -1,6 +1,8 @@
 @tool
 extends "res://addons/godot_mcp/commands/base_command.gd"
 
+const MainLoopCheck := preload("res://addons/godot_mcp/utils/main_loop_check.gd")
+
 ## Runs the project in a separate headless Godot process and returns its output.
 ##
 ## This is the CI-shaped half of the toolset: projects whose test suites run as
@@ -113,7 +115,44 @@ func _run_headless_script(params: Dictionary) -> Dictionary:
 	if not FileAccess.file_exists(script_path):
 		return error_not_found("Script '%s'" % script_path)
 
-	return await _run_headless(params, ["--script", script_path], script_path)
+	if script_path.get_extension().to_lower() == "cs":
+		await _wait_for_assembly()
+	var answer := await _run_headless(params, ["--script", script_path], script_path)
+	if answer.has("error"):
+		return answer
+	var payload: Dictionary = answer["result"]
+	if payload["exit_code"] == 1 and not payload["timed_out"]:
+		var reason := _why_not_loaded(script_path, str(payload["output"]))
+		if not reason.is_empty():
+			payload["message"] = reason
+	return answer
+
+
+## The .NET editor notices a new build only after a moment; until then it
+## answers for the classes of the one before.
+func _wait_for_assembly() -> void:
+	const SETTLED_SEC := 3
+	var age := int(Time.get_unix_time_from_system()) - MainLoopCheck.assembly_time()
+	if age >= 0 and age < SETTLED_SEC:
+		await get_tree().create_timer(SETTLED_SEC - age).timeout
+
+
+## What Godot printed when it could not load this script itself, as a sentence.
+## "" when it ran: another script that it loads can have the same errors.
+static func _why_not_loaded(path: String, output: String) -> String:
+	var own := path.replace("\\", "\\\\")
+	for mark: String in "+*?[]{}()|^$.":
+		own = own.replace(mark, "\\" + mark)
+	if RegEx.create_from_string("(?m)^ERROR: Cannot instantiate C# script because .*'%s'" % own).search(output) != null:
+		return "The script did not run: its C# class is not in the built assembly, or is not named like the file. Run build_csharp first."
+	if RegEx.create_from_string("(?m)^ERROR: (?:Failed to load script \"%s\"|Can't load script: %s\\s*$)" % [own, own]).search(output) == null:
+		return ""
+	var parse := RegEx.create_from_string("(?m)^SCRIPT ERROR: (.*?)\\s*\\n\\s+at: .*\\(%s:(\\d+)\\)" % own).search(output)
+	if parse != null:
+		return "The script did not run. Line %s: %s. validate_script lists all its errors." % [parse.get_string(2), parse.get_string(1).trim_suffix(".")]
+	if output.contains("contains invalid unicode"):
+		return "The script did not run: it is not saved as UTF-8."
+	return "The script did not run: Godot could not load it. See output."
 
 
 # ── GUT test runner (issue #44) ───────────────────────────────────────────────
@@ -345,6 +384,11 @@ func _run_headless(params: Dictionary, target_args: Array, target: String, max_t
 	var godot_bin := OS.get_executable_path()
 	if godot_bin.is_empty():
 		return error_internal("Could not determine the Godot executable path")
+
+	# Godot would show a message box on the screen and wait for a click.
+	var problem := MainLoopCheck.problem(target_args)
+	if not problem.is_empty():
+		return error_invalid_params(problem)
 
 	var project_dir := ProjectSettings.globalize_path("res://")
 	var timeout_sec: float = clampf(

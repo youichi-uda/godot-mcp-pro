@@ -494,7 +494,8 @@ func _sample(f: int) -> void:
 			now["%s:position" % node.get_path()] = plain(node.get("position"))
 	for w: Dictionary in _watch:
 		var read := _read_property(str(w.get("node_path", "")), str(w.get("property", "")))
-		now["%s:%s" % [w.get("node_path", ""), w.get("property", "")]] = plain(read.get("value"))
+		if read["found"]:
+			now["%s:%s" % [w.get("node_path", ""), w.get("property", "")]] = plain(read["value"])
 	var changed := {}
 	for key: String in now:
 		if not _last_sample.has(key) or _last_sample[key] != now[key]:
@@ -612,6 +613,9 @@ func _evaluate_checks(f: int) -> void:
 				check.erase("_note")
 			continue
 		var r := _test(check, f)
+		if r.has("invalid"):
+			check["_invalid"] = "in frame %d %s" % [f, r["invalid"]]
+			continue
 		if not r["ran"]:
 			if int(check["_seen"]) > 0:
 				check["_gaps"] += 1
@@ -634,12 +638,20 @@ func _finish_checks(f: int) -> void:
 	for check: Dictionary in _checks:
 		if not str(check["_status"]).is_empty() or check.has("_problem"):
 			continue
+		if check.has("_invalid"):
+			# Nobody knows whether it held there.
+			check["_status"] = "not_evaluated"
+			check["_note"] = check["_invalid"]
+			continue
 		match str(check.get("when", "always")):
 			"end":
 				var r := _test(check, f)
 				check["_seen"] += 1
 				_remember(check, f, r["value"])
-				if r["ran"] and r["ok"]:
+				if r.has("invalid"):
+					check["_status"] = "not_evaluated"
+					check["_note"] = r["invalid"]
+				elif r["ran"] and r["ok"]:
 					check["_status"] = "pass"
 				elif not r["ran"] and not check.has("_readable"):
 					check["_status"] = "not_evaluated"
@@ -662,7 +674,8 @@ func _finish_checks(f: int) -> void:
 						check["_note"] = "%s: could not be read in %d frames, first in frame %d" % [check.get("_note", ""), gaps, check["_first_gap"]]
 
 
-## {"ran": could it be evaluated, "ok": does it hold, "value": what it saw}
+## {"ran": could it be evaluated, "ok": does it hold, "value": what it saw,
+## "invalid": why the value cannot be compared, if so}
 func _test(check: Dictionary, f: int) -> Dictionary:
 	if check.has("_expr"):
 		var scene := get_tree().current_scene
@@ -683,22 +696,35 @@ func _test(check: Dictionary, f: int) -> Dictionary:
 	if not read["found"]:
 		check["_note"] = "%s not found" % read["missing"]
 		return {"ran": false, "ok": false, "value": null}
-	return {"ran": true, "ok": compare(read["value"], op, check.get("value")), "value": read["value"]}
+	var result: Variant = compare(read["value"], op, check.get("value"))
+	if result is String:
+		return {"ran": false, "ok": false, "value": null, "invalid": result}
+	return {"ran": true, "ok": result, "value": read["value"]}
 
 
-func compare(actual: Variant, op: String, wanted: Variant) -> bool:
+## true or false, or a text that says why the two cannot be compared.
+func compare(actual: Variant, op: String, wanted: Variant) -> Variant:
 	if op == "contains":
 		return str(wanted) in (actual if actual is Array or actual is PackedStringArray else str(actual))
 	var to: Variant = wanted
 	# Numbers as they are: an int property can be checked against 3.5.
 	if wanted is String and (actual is int or actual is float) and (wanted as String).is_valid_float():
 		to = float(wanted)
+	var needs_order := op in ["<", "<=", ">", ">="]
+	if needs_order and not typeof(actual) in [TYPE_BOOL, TYPE_INT, TYPE_FLOAT, TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH]:
+		return "%s is neither more nor less than something else, so '%s' says nothing. Compare a number, e.g. position:y" % ["nothing (null)" if actual == null else "a " + type_string(typeof(actual)), op]
+	if needs_order and (wanted == null or ((actual is String or actual is StringName or actual is NodePath) and not (wanted is String or wanted is StringName))):
+		return "the property is a %s, and %s is not: '%s' says nothing" % [type_string(typeof(actual)), JSON.stringify(wanted), op]
 	if wanted is Array and typeof(actual) in [TYPE_VECTOR2, TYPE_VECTOR2I, TYPE_VECTOR3, TYPE_VECTOR3I, TYPE_COLOR]:
 		return _ordered(op, 0 if _close(plain(actual), wanted) else 1, false)
 	var both_numbers := (actual is int or actual is float) and (to is int or to is float)
 	if _inspector != null and typeof(actual) != typeof(wanted) and not both_numbers:
 		to = _inspector._parse_value_for_type(wanted, typeof(actual))
+	if needs_order and to == null:
+		return "%s is no value that is more or less than something: '%s' says nothing" % [JSON.stringify(wanted), op]
 	var numbers := (actual is float or actual is int or actual is bool) and (to is float or to is int or to is bool)
+	if not numbers and to != null and (actual is float or actual is int or actual is bool):
+		return "the property is a %s, and %s is not: they cannot be compared" % [type_string(typeof(actual)), JSON.stringify(wanted)]
 	# Whole numbers exactly. Those from JSON may be floats.
 	if actual is int and (to is int or (to is float and to == roundf(to))):
 		return _ordered(op, 0 if actual == to else (-1 if actual < to else 1), true)

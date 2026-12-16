@@ -134,7 +134,7 @@ func _lint_gdscript(params: Dictionary) -> Dictionary:
 	out["style"] = style["issues"]
 
 	# 3. Fixes.
-	var fixed := _apply_whitespace_fixes(code, indent_cfg, style["indentation"])
+	var fixed := _apply_whitespace_fixes(code, indent_cfg, style["plan"])
 	var fixes: Array = fixed["fixes"]
 	var fixed_text: String = fixed["text"]
 	var warn_fix := _apply_warning_fixes(fixed_text, warnings)
@@ -500,7 +500,7 @@ func _split_lines(code: String) -> Dictionary:
 	var crlf := false
 	var inside := false
 	var at := 0
-	for i in lines.size():
+	for i: int in lines.size():
 		begins.append(inside)
 		at += lines[i].length()
 		# The end of the text: inside only when a string was never closed.
@@ -529,8 +529,8 @@ func _style_issues(code: String, cfg: Dictionary) -> Dictionary:
 	var ends_in_string: Array[bool] = split["ends"]
 	var tab_lines := 0
 	var space_lines := 0
-	var smallest := 0
-	for i in lines.size():
+	var plan := _indent_plan(code, split, cfg)
+	for i: int in lines.size():
 		if in_string[i]:
 			continue
 		var line: String = lines[i]
@@ -548,8 +548,6 @@ func _style_issues(code: String, cfg: Dictionary) -> Dictionary:
 			tab_lines += 1
 		elif ws.begins_with(" "):
 			space_lines += 1
-			if smallest == 0 or ws.length() < smallest:
-				smallest = ws.length()
 		if not ends_in_string[i] and line != line.strip_edges(false, true):
 			issues.append({"line": i + 1, "rule": "trailing_whitespace", "message": "Trailing whitespace.", "fixable": true})
 		if line.replace("\t", "    ").length() > _MAX_LINE_LENGTH:
@@ -561,21 +559,29 @@ func _style_issues(code: String, cfg: Dictionary) -> Dictionary:
 	elif tab_lines > 0:
 		file_style = "tabs"
 	elif space_lines > 0:
-		file_style = "%d spaces" % smallest
+		file_style = "%d spaces" % plan["unit"] if plan["widths"].size() < 2 else "spaces of different width per level (%s)" % ", ".join(plan["widths"])
 	var expected: String = "tabs" if cfg["style"] == "tabs" else "%d spaces" % int(cfg["size"])
+	var mismatch: bool = not plan["undecided"].is_empty() or not plan["changed"].is_empty()
 	var indentation := {
 		"expected": expected,
 		"expected_source": cfg["source"],
 		"file": file_style if not file_style.is_empty() else "none",
-		"space_unit": smallest,
+		"space_unit": plan["unit"],
+		"matches": not mismatch,
 	}
-	var mismatch := not file_style.is_empty() and file_style != expected
-	indentation["matches"] = not mismatch
-	if mismatch:
+	if not plan["undecided"].is_empty():
+		indentation["undecided_lines"] = plan["undecided"].slice(0, 20)
+		issues.append({
+			"line": plan["undecided"][0],
+			"rule": "indent_style",
+			"message": "How deep these lines are meant to be cannot be told from their indentation, so no line was re-indented: %s. Correct them, then run this again." % ", ".join(plan["undecided"].slice(0, 20)),
+			"fixable": false,
+		})
+	elif mismatch:
 		issues.append({
 			"line": 0,
 			"rule": "indent_style",
-			"message": "The code is indented with %s but the project uses %s (%s)." % [file_style, expected, cfg["source"]],
+			"message": "%d line(s), the first one line %d, are not indented as the project wants it: %s (%s). The file has: %s." % [plan["changed"].size(), plan["changed"][0], expected, cfg["source"], indentation["file"]],
 			"fixable": true,
 		})
 	if split["crlf"]:
@@ -584,10 +590,208 @@ func _style_issues(code: String, cfg: Dictionary) -> Dictionary:
 		issues.append({"line": lines.size(), "rule": "final_newline", "message": "No newline at the end of the file.", "fixable": true})
 	elif text.ends_with("\n\n"):
 		issues.append({"line": lines.size(), "rule": "final_newline", "message": "More than one blank line at the end of the file.", "fixable": true})
-	return {"issues": issues, "indentation": indentation}
+	return {"issues": issues, "indentation": indentation, "plan": plan}
 
 
-func _apply_whitespace_fixes(code: String, cfg: Dictionary, indentation: Dictionary) -> Dictionary:
+## How every line is to be indented, taken from the blocks as Godot sees them: a
+## line is one level deeper than the one before it when that one ends with ":",
+## whatever the number of its spaces. {indents: Array of String, or null for "as
+## it is"; changed, undecided: line numbers; unit: spaces of the first level;
+## widths: all the widths that one level has}
+##
+## A file that mixes tabs and spaces does not say how many spaces a tab stands
+## for. Every usual number is tried, the likely ones first; when those that fit
+## disagree about a line, that line is undecided and nothing is re-indented.
+func _indent_plan(code: String, split: Dictionary, cfg: Dictionary) -> Dictionary:
+	var lines: PackedStringArray = split["lines"]
+	var bare := _bare_lines(code)
+	var size := maxi(1, int(cfg["size"]))
+	var read := _read_blocks(lines, bare, split["begins"], size)
+	var spaces := 0  # the greatest number that all of them are a multiple of
+	var tabs := false
+	for i: int in read["depths"]:
+		var ws := _leading_ws(lines[i])
+		tabs = tabs or ws.contains("\t")
+		var rest := ws.count(" ")
+		while rest > 0:
+			var left := spaces % rest
+			spaces = rest
+			rest = left
+	var tab := size
+	if tabs and spaces > 0:
+		var fits: Array = []
+		var likely := range(4 if spaces % 4 == 0 else mini(spaces, 2), spaces + 1).filter(func(width: int) -> bool: return spaces % width == 0)
+		var tried := {}
+		for width: int in likely + range(2, 9) + [size]:
+			if tried.has(width):
+				continue
+			tried[width] = true
+			var one := _read_blocks(lines, bare, split["begins"], width)
+			one["tab"] = width
+			if one["bad"].is_empty():
+				fits.append(one)
+			if fits.is_empty() and (not read.has("tab") or one["bad"].size() < read["bad"].size()):
+				read = one
+		if not fits.is_empty():
+			read = fits[0]
+			for other: Dictionary in fits.slice(1):
+				for i: int in read["depths"]:
+					if other["depths"].get(i) != read["depths"][i] and i + 1 not in read["bad"]:
+						read["bad"].append(i + 1)
+		tab = read["tab"]
+	var widths: Array = read["widths"].keys()
+	widths.sort()
+	var plan := {"indents": [], "changed": [], "undecided": read["bad"], "unit": widths[0] if not widths.is_empty() else 0, "widths": widths}
+	if not read["bad"].is_empty():
+		plan["undecided"].sort()
+		return plan
+	var want_tabs: bool = cfg["style"] == "tabs"
+	var after := {}  # the next statement: {column, depth}
+	plan["indents"].resize(lines.size())
+	for i: int in range(lines.size() - 1, -1, -1):
+		if split["begins"][i] or lines[i].strip_edges().is_empty():
+			continue
+		var ws := _leading_ws(lines[i])
+		var column := _column(ws, tab)
+		var depth := 0
+		var rest := 0
+		if read["depths"].has(i):
+			depth = read["depths"][i]
+			after = {"column": column, "depth": depth}
+		elif read["levels"].has(i):
+			# The rest of a statement, or a comment: its place next to the line it
+			# belongs to is kept.
+			depth = read["levels"][i][0]
+			rest = read["levels"][i][1]
+			if bare[i].strip_edges().is_empty() and after.get("column", -1) == column:
+				depth = after["depth"]
+				rest = 0
+		var new_ws := ("\t".repeat(depth) if want_tabs else " ".repeat(depth * size)) + " ".repeat(rest)
+		if new_ws == ws:
+			continue
+		if not read["depths"].has(i):
+			# Any indentation is right there, as long as it is of the right kind.
+			var right_kind := not ws.contains(" \t") and (ws.contains("\t") or ws.length() < size) if want_tabs else not ws.contains("\t")
+			if right_kind and not _will_change(lines, read, read["levels"][i][2], want_tabs, size):
+				continue
+		plan["indents"][i] = new_ws
+		plan["changed"].append(i + 1)
+	plan["changed"].reverse()
+	return plan
+
+
+## Does the statement that begins in this line get another indentation?
+func _will_change(lines: PackedStringArray, read: Dictionary, line: int, want_tabs: bool, size: int) -> bool:
+	if line < 0:
+		return false
+	var depth: int = read["depths"].get(line, 0)
+	return _leading_ws(lines[line]) != ("\t".repeat(depth) if want_tabs else " ".repeat(depth * size))
+
+
+func _column(ws: String, tab: int) -> int:
+	return ws.count("\t") * tab + ws.count(" ")
+
+
+## The lines without their comments, every character of a string as "_".
+func _bare_lines(code: String) -> PackedStringArray:
+	var mask := _string_mask(code)
+	var out: PackedStringArray = []
+	var at := 0
+	for line: String in code.split("\n"):
+		var from := 0
+		var bare := ""
+		for i: int in line.length():
+			if mask[at + i] == 1:
+				bare += line.substr(from, i - from) + "_"
+				from = i + 1
+			elif line[i] == "#":
+				bare += line.substr(from, i - from)
+				from = line.length()
+				break
+		out.append(bare + line.substr(from))
+		at += line.length() + 1
+	return out
+
+
+## Goes through the blocks. {depths: {line: depth} of the lines that begin a
+## statement; levels: {line: [depth, further spaces, line of the statement]} of
+## the others; bad: numbers of the lines that fit nowhere; widths: {columns of one
+## level: true}}
+func _read_blocks(lines: PackedStringArray, bare: PackedStringArray, in_string: Array[bool], tab: int) -> Dictionary:
+	var depths := {}
+	var levels := {}
+	var bad: Array = []
+	var widths := {}
+	# The blocks around a line; a new set for a function inside brackets.
+	var sets: Array = [{"brackets": 0, "columns": [0], "depths": [0], "statement": -1}]
+	var brackets := 0
+	var continued := false
+	var opened := false
+	var statement := -1
+	var function := RegEx.create_from_string("\\bfunc\\b|^\\)")
+	for i: int in lines.size():
+		var text := bare[i].strip_edges()
+		var column := _column(_leading_ws(lines[i]), tab)
+		var here: Dictionary = sets[-1]
+		if text.is_empty() and not in_string[i]:
+			levels[i] = _level_there(here, column, tab, -1)
+			continue
+		var begins: bool = not in_string[i] and not continued and brackets == here["brackets"]
+		if begins and sets.size() > 1 and (column <= here["columns"][0] or text[0] in [")", "]", "}", ","]):
+			# The function inside the brackets is over, its call goes on.
+			statement = here["statement"]
+			sets.pop_back()
+			here = sets[-1]
+			begins = false
+		if begins:
+			statement = i
+			var columns: Array = here["columns"]
+			if opened and column > columns[-1]:
+				widths[column - columns[-1]] = true
+				columns.append(column)
+				here["depths"].append(here["depths"][-1] + 1)
+			else:
+				while columns.size() > 1 and columns[-1] > column:
+					columns.pop_back()
+					here["depths"].pop_back()
+				if opened or columns[-1] != column:
+					bad.append(i + 1)
+			depths[i] = here["depths"][-1]
+		elif not in_string[i]:
+			levels[i] = _level_there(here, column, tab, statement)
+		for character: String in text:
+			if character in ["(", "[", "{"]:
+				brackets += 1
+			elif character in [")", "]", "}"]:
+				brackets -= 1
+				while sets.size() > 1 and brackets < sets[-1]["brackets"]:
+					statement = sets[-1]["statement"]
+					sets.pop_back()
+		continued = text.ends_with("\\")
+		opened = text.ends_with(":") and brackets == sets[-1]["brackets"]
+		if text.ends_with(":") and brackets > sets[-1]["brackets"] and function.search(text) != null:
+			opened = true
+			var level: Array = levels.get(i, [depths.get(i, 0), 0])
+			if level[1] > 0:
+				bad.append(i + 1)
+			sets.append({"brackets": brackets, "columns": [column], "depths": [level[0]], "statement": statement})
+	if brackets != 0 and statement >= 0:
+		bad.append(statement + 1)
+	return {"depths": depths, "levels": levels, "bad": bad, "widths": widths}
+
+
+func _level_there(blocks: Dictionary, column: int, tab: int, statement: int) -> Array:
+	var columns: Array = blocks["columns"]
+	var at := columns.size() - 1
+	while at > 0 and columns[at] > column:
+		at -= 1
+	var step: int = columns[at] - columns[at - 1] if at > 0 else (columns[1] - columns[0] if columns.size() > 1 else tab)
+	if columns[at] > column:  # further left than the line with the function
+		return [column / tab, column % tab, statement]
+	return [blocks["depths"][at] + (column - columns[at]) / step, (column - columns[at]) % step, statement]
+
+
+func _apply_whitespace_fixes(code: String, cfg: Dictionary, plan: Dictionary) -> Dictionary:
 	var fixes: Array = []
 	var split := _split_lines(code)
 	var lines: PackedStringArray = split["lines"]
@@ -595,12 +799,11 @@ func _apply_whitespace_fixes(code: String, cfg: Dictionary, indentation: Diction
 		fixes.append("Converted CRLF line endings to LF (not inside strings, where they are part of the value).")
 	var in_string: Array[bool] = split["begins"]
 	var ends_in_string: Array[bool] = split["ends"]
-	var unit: int = int(indentation.get("space_unit", 0))
 	var want_tabs: bool = cfg["style"] == "tabs"
 	var size: int = maxi(1, int(cfg["size"]))
 	var reindented := 0
 	var trimmed := 0
-	for i in lines.size():
+	for i: int in lines.size():
 		if in_string[i]:
 			continue
 		var line: String = lines[i]
@@ -613,23 +816,9 @@ func _apply_whitespace_fixes(code: String, cfg: Dictionary, indentation: Diction
 		if stripped != line:
 			trimmed += 1
 			line = stripped
-		if not indentation.get("matches", true) or line.begins_with(" \t"):
-			var ws := _leading_ws(line)
-			var levels := 0
-			var rest_spaces := 0
-			for ch in ws:
-				if ch == "\t":
-					levels += 1
-					rest_spaces = 0
-				else:
-					rest_spaces += 1
-			if unit > 0:
-				levels += rest_spaces / unit
-				rest_spaces = rest_spaces % unit
-			var new_ws := ("\t".repeat(levels) if want_tabs else " ".repeat(levels * size)) + " ".repeat(rest_spaces)
-			if new_ws != ws:
-				line = new_ws + line.substr(ws.length())
-				reindented += 1
+		if not plan["indents"].is_empty() and plan["indents"][i] != null:
+			line = plan["indents"][i] + line.substr(_leading_ws(line).length())
+			reindented += 1
 		lines[i] = line
 	var text := "\n".join(lines)
 	if reindented > 0:

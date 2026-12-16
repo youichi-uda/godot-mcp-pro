@@ -38,7 +38,7 @@ Clients: `claude-code`, `codex`, `claude-desktop`, `cursor`, `vscode`, `antigrav
 
 | Command (`setup.cmd` / `sh setup.sh`) | What it does |
 |---|---|
-| `setup.cmd doctor --project <dir>` | Finds out what is wrong: Node.js, server, plugin, client configuration, ports, and whether the open editor answers. Changes nothing |
+| `setup.cmd doctor --project <dir>` | Finds out what is wrong: Node.js, server, plugin, client configuration, ports, and whether the open editor answers, and other projects that are open. Changes nothing |
 | `setup.cmd repair --project <dir>` | Fixes what doctor found |
 | `setup.cmd undo` | Puts back every file the last run changed. `undo --list` shows all runs |
 
@@ -59,8 +59,8 @@ Clients limit the number of tools or the size of their definitions in different 
 
 | Mode | Tools | For |
 |---|---|---|
-| `full` (default) | 203 | Claude Code, Codex, Cursor, VS Code, Cline: they load tool definitions only when needed, or have room for them |
-| `code` | 3 | Clients that put every definition into the context. The AI writes short JavaScript that calls the 203 tools |
+| `full` (default) | 207 | Claude Code, Codex, Cursor, VS Code, Cline: they load tool definitions only when needed, or have room for them |
+| `code` | 3 | Clients that put every definition into the context. The AI writes short JavaScript that calls the 207 tools |
 | `3d` | 100 | Clients with a limit of 100 tools, for 3D work |
 | `lite` | 92 | Clients with a limit of 100 tools (Windsurf, Junie, Gemini CLI) |
 | `minimal` | 35 | OpenCode, local models with a small context |
@@ -89,6 +89,8 @@ A mode goes behind the path: `"args": ["/path/to/…/index.js", "--code"]`.
 
 Do not set `GODOT_MCP_PORT` unless you have a reason: the server takes a free port from 6505 to 6509 and the plugin finds it. All variables are in [README.md](README.md#environment-variables).
 
+**Several projects open in Godot?** Add `"env": { "GODOT_MCP_PROJECT": "C:/games/my-game" }` to the entry. The server then sends nothing to any other project. Without it, it uses the editor that connects first, which may not be the one you mean. `GODOT_MCP_PORT` and the project setting `godot_mcp_pro/allowed_ports` do not protect against that. The folder has to be right: since 1.25 a wrong one is refused in every case, and the error names both folders.
+
 ## HTTP
 
 Only for clients that connect by URL. Start the server yourself and leave it running:
@@ -97,7 +99,7 @@ Only for clients that connect by URL. Start the server yourself and leave it run
 node /path/to/godot-mcp-pro/server/build/index.js --http
 ```
 
-The address is `http://127.0.0.1:8001/mcp` (write `127.0.0.1`, not `localhost`); `--http-port <port>` changes the port.
+The address is `http://127.0.0.1:8001/mcp` (write `127.0.0.1`, not `localhost`); `--http-port <port>` changes the port. Several clients can use it at once, and a client that closes can connect again.
 
 **Since 1.24 only this computer can connect.** From WSL, Docker or another computer, add `--http-host` with the address of this computer that they use, e.g. `--http --http-host 192.168.1.20`, and put the same address into the URL. `0.0.0.0` opens it on every network.
 
@@ -107,9 +109,9 @@ There is no authentication: whoever can reach that address can control the open 
 
 | Platform | Status |
 |---|---|
-| Windows 11, Godot 4.4.1, 4.5.1, 4.6.2, 4.8 stable | Verified for this version (see CHANGELOG for what was run) |
+| Windows 11, Godot 4.4.1, 4.5.1, 4.6.2, 4.7.2 .NET, 4.8 stable | Verified for this version (see CHANGELOG for what was run) |
 | Setup without Node.js in the PATH: Windows 11 | Verified for this version, up to the connection with Godot 4.8 |
-| Setup without Node.js: macOS on Apple silicon, Ubuntu x64 | Verified for this version: fetching Node.js, setup, doctor, repair, undo, server start. Not with Godot |
+| Setup without Node.js: macOS on Apple silicon, Ubuntu x64 | Verified with v1.24.0, not repeated for this version: fetching Node.js, setup, doctor, repair, undo, server start. Not with Godot |
 | macOS with Godot | 4.7.2 with v1.20.2, by hand. **Not repeated for this version (未確認)** |
 | Ubuntu 26.04 with Godot | 4.7.2 (X11) with v1.20.x, 250-step live test. **Not repeated for this version (未確認)** |
 | Setup without Node.js: macOS on Intel, Linux arm64 | **Not tried (未確認)** |

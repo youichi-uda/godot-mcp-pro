@@ -4,6 +4,7 @@ extends "res://addons/godot_mcp/commands/base_command.gd"
 ## Test automation framework tools.
 ## Editor-side orchestration + runtime assertions via file-based IPC.
 
+const MainLoopCheck := preload("res://addons/godot_mcp/utils/main_loop_check.gd")
 const InputService := preload("res://addons/godot_mcp/mcp_input_service.gd")
 const InputCommands := preload("res://addons/godot_mcp/commands/input_commands.gd")
 const RuntimeCommands := preload("res://addons/godot_mcp/commands/runtime_commands.gd")
@@ -56,6 +57,9 @@ func _run_test_scenario(params: Dictionary) -> Dictionary:
 			var ext := scene_path.get_extension().to_lower()
 			if ext != "tscn" and ext != "scn":
 				return error_invalid_params("'%s' is not a scene file (.tscn/.scn)" % scene_path)
+		var problem := MainLoopCheck.play_problem(self)
+		if not problem.is_empty():
+			return error(-32000, problem)
 		if ei.is_playing_scene():
 			# Same as stop_scene: end the session so waiting writers cannot
 			# publish into the next game.

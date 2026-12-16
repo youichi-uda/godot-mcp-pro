@@ -12,6 +12,8 @@ const COLOR_SUCCESS := Color(0.6, 1, 0.6)
 const COLOR_ERROR := Color(1, 0.6, 0.6)
 const COLOR_DIM := Color(0.6, 0.6, 0.6)
 
+const HistoryTab := preload("res://addons/godot_mcp/ui/history_tab.gd")
+
 const BASE_PORT := 6505
 const MAX_PORT := 6509
 
@@ -34,6 +36,7 @@ var _port_labels: Dictionary = {}  # port -> {icon: Label, label: Label}
 # Tools tab
 var _filter_edit: LineEdit
 var _tools_container: VBoxContainer
+var _history_tab: HistoryTab
 var _tool_checkboxes: Dictionary = {}  # method_name -> CheckBox
 
 
@@ -62,6 +65,7 @@ func setup(ws_server: Node, cmd_router: Node = null) -> void:
 
 	if command_router:
 		_populate_tools_list()
+		_history_tab.setup(command_router.checkpoints)
 
 
 ## Drops any connections made by a previous setup() call.
@@ -117,6 +121,8 @@ func _build_ui() -> void:
 	add_child(_tab_container)
 
 	_build_activity_tab()
+	_history_tab = HistoryTab.new()
+	_tab_container.add_child(_history_tab)
 	_build_clients_tab()
 	_build_tools_tab()
 

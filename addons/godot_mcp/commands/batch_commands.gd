@@ -29,22 +29,52 @@ func _find_nodes_by_type(params: Dictionary) -> Dictionary:
 
 	var recursive: bool = optional_bool(params, "recursive", true)
 	var matches: Array = []
-	_search_by_type(root, type_name, recursive, matches)
+	_add_if_type(root, type_name, matches)
+	for child: Node in root.get_children():
+		_search_by_type(child, type_name, recursive, matches)
 
+	if matches.is_empty() and not _is_node_type(type_name):
+		var what := "'%s' is not a node type" if ClassDB.class_exists(type_name) or ProjectSettings.get_global_class_list().any(func(entry: Dictionary) -> bool: return entry["class"] == type_name) else "There is no class '%s', neither in Godot nor as a class_name in this project"
+		return error_invalid_params(what % type_name)
 	return success({"type": type_name, "matches": matches, "count": matches.size()})
 
 
+func _is_node_type(type_name: String) -> bool:
+	if ClassDB.class_exists(type_name):
+		return ClassDB.is_parent_class(type_name, "Node")
+	for entry: Dictionary in ProjectSettings.get_global_class_list():
+		if entry["class"] == type_name:
+			var script := load(entry["path"]) as Script
+			return script == null or ClassDB.is_parent_class(script.get_instance_base_type(), "Node")
+	return false
+
+
 func _search_by_type(node: Node, type_name: String, recursive: bool, matches: Array) -> void:
-	if node.is_class(type_name) or node.get_class() == type_name:
-		var root := get_edited_root()
-		matches.append({
-			"name": node.name,
-			"path": str(root.get_path_to(node)),
-			"type": node.get_class(),
-		})
+	_add_if_type(node, type_name, matches)
 	if recursive:
 		for child in node.get_children():
 			_search_by_type(child, type_name, recursive, matches)
+
+
+## A class of Godot, or a class_name of the project: the node's script or one that
+## it extends.
+func _add_if_type(node: Node, type_name: String, matches: Array) -> void:
+	var script_class := ""
+	var script: Script = node.get_script()
+	while script != null and script_class.is_empty():
+		if script.get_global_name() == type_name:
+			script_class = type_name
+		script = script.get_base_script()
+	if not node.is_class(type_name) and script_class.is_empty():
+		return
+	var entry := {
+		"name": node.name,
+		"path": str(get_edited_root().get_path_to(node)),
+		"type": node.get_class(),
+	}
+	if not script_class.is_empty():
+		entry["script"] = (node.get_script() as Script).resource_path
+	matches.append(entry)
 
 
 func _find_signal_connections(params: Dictionary) -> Dictionary:
@@ -56,29 +86,43 @@ func _find_signal_connections(params: Dictionary) -> Dictionary:
 	var node_filter: String = optional_string(params, "node_path", "")
 
 	var connections: Array = []
-	_collect_signals(root, root, signal_filter, node_filter, connections)
+	var looked_at := {"nodes": 0, "signals": 0}
+	_collect_signals(root, root, signal_filter, node_filter, connections, looked_at)
 
-	return success({"connections": connections, "count": connections.size()})
+	if looked_at["nodes"] == 0:
+		return error_not_found("A node whose path contains '%s'" % node_filter, "Use get_scene_tree to see available nodes")
+	var payload := {"connections": connections, "count": connections.size()}
+	if looked_at["signals"] == 0:
+		payload["message"] = "None of these nodes has a signal whose name contains '%s'." % signal_filter
+	return success(payload)
 
 
-func _collect_signals(node: Node, root: Node, signal_filter: String, node_filter: String, connections: Array) -> void:
+func _collect_signals(node: Node, root: Node, signal_filter: String, node_filter: String, connections: Array, looked_at: Dictionary) -> void:
 	var node_path := str(root.get_path_to(node))
 
-	if node_filter.is_empty() or node_path.contains(node_filter):
+	# find_node_by_path() takes the root's own name, so it is taken here as well.
+	if node_filter.is_empty() or node_path.contains(node_filter) or (node == root and node_filter == root.name):
+		looked_at["nodes"] += 1
 		for sig_info in node.get_signal_list():
 			var sig_name: String = sig_info["name"]
 			if not signal_filter.is_empty() and not sig_name.contains(signal_filter):
 				continue
+			looked_at["signals"] += 1
 			for conn in node.get_signal_connection_list(sig_name):
+				# The editor connects itself to the nodes it shows; only what is saved
+				# with a scene is one of the user's connections.
+				var target := conn["callable"].get_object() as Node
+				if int(conn["flags"]) & CONNECT_PERSIST == 0 or target == null or (target != root and not root.is_ancestor_of(target)):
+					continue
 				connections.append({
 					"source": node_path,
 					"signal": sig_name,
-					"target": str(root.get_path_to(conn["callable"].get_object())),
+					"target": str(root.get_path_to(target)),
 					"method": conn["callable"].get_method(),
 				})
 
 	for child in node.get_children():
-		_collect_signals(child, root, signal_filter, node_filter, connections)
+		_collect_signals(child, root, signal_filter, node_filter, connections, looked_at)
 
 
 func _batch_set_property(params: Dictionary) -> Dictionary:
@@ -270,23 +314,26 @@ func _find_node_references(params: Dictionary) -> Dictionary:
 
 	# Search through all .tscn and .gd files for references
 	var matches: Array = []
-	_search_files_for_pattern("res://", pattern, matches, 100)
+	var total := _search_files_for_pattern("res://", pattern, matches, 100)
 
-	return success({"pattern": pattern, "matches": matches, "count": matches.size()})
+	var payload := {"pattern": pattern, "matches": matches, "count": matches.size()}
+	if total > matches.size():
+		payload["truncated"] = true
+		payload["total_files"] = total
+	return success(payload)
 
 
-func _search_files_for_pattern(path: String, pattern: String, matches: Array, max_results: int) -> void:
-	if matches.size() >= max_results:
-		return
-
+## Adds up to max_results files to matches. Returns in how many files the text is.
+func _search_files_for_pattern(path: String, pattern: String, matches: Array, max_results: int) -> int:
+	var total := 0
 	var dir := DirAccess.open(path)
 	if dir == null:
-		return
+		return total
 
 	dir.list_dir_begin()
 	var file_name := dir.get_next()
 
-	while not file_name.is_empty() and matches.size() < max_results:
+	while not file_name.is_empty():
 		if file_name.begins_with("."):
 			file_name = dir.get_next()
 			continue
@@ -294,28 +341,34 @@ func _search_files_for_pattern(path: String, pattern: String, matches: Array, ma
 		var full_path := path.path_join(file_name)
 
 		if dir.current_is_dir():
-			_search_files_for_pattern(full_path, pattern, matches, max_results)
+			total += _search_files_for_pattern(full_path, pattern, matches, max_results)
 		elif file_name.get_extension() in ["tscn", "gd", "cs", "tres", "gdshader"]:
 			var file := FileAccess.open(full_path, FileAccess.READ)
 			if file:
 				var content := file.get_as_text()
 				file.close()
 				if content.contains(pattern):
-					# Find line numbers
-					var lines := content.split("\n")
-					var line_matches: Array = []
-					for i in lines.size():
-						if lines[i].contains(pattern):
-							line_matches.append(i + 1)
-							if line_matches.size() >= 5:
-								break
-					matches.append({
-						"file": full_path,
-						"lines": line_matches,
-					})
+					total += 1
+					if matches.size() < max_results:
+						matches.append(_lines_with(full_path, content, pattern))
 
 		file_name = dir.get_next()
 	dir.list_dir_end()
+	return total
+
+
+## {file, lines: the first five}, and how many there are when there are more.
+func _lines_with(file: String, content: String, pattern: String) -> Dictionary:
+	var lines := content.split("\n")
+	var found: Array = []
+	for i: int in lines.size():
+		if lines[i].contains(pattern):
+			found.append(i + 1)
+	var entry := {"file": file, "lines": found.slice(0, 5)}
+	if found.size() > 5:
+		entry["truncated"] = true
+		entry["total_lines"] = found.size()
+	return entry
 
 
 func _cross_scene_set_property(params: Dictionary) -> Dictionary:
@@ -485,14 +538,71 @@ func _get_scene_dependencies(params: Dictionary) -> Dictionary:
 	if not FileAccess.file_exists(path):
 		return error_not_found("File '%s'" % path)
 
-	var deps := ResourceLoader.get_dependencies(path)
+	if path.get_extension().to_lower() in ["gd", "cs"]:
+		var used := _files_named_in_code(path)
+		return success({"path": path, "dependencies": used, "count": used.size(), "note": "Only files that the code names. Classes it uses by their class_name are listed when it extends them."})
+
 	var dependencies: Array = []
-	for dep: String in deps:
-		# Format: "path::type"
-		var parts := dep.split("::")
-		dependencies.append({
-			"path": parts[0] if parts.size() > 0 else dep,
-			"type": parts[2] if parts.size() > 2 else "",
-		})
+	for dep: String in ResourceLoader.get_dependencies(path):
+		# "path", "path::type" or "uid::type::path"; the UID counts.
+		var entry := {"path": "", "type": ""}
+		for part: String in dep.split("::"):
+			if part.begins_with("uid://"):
+				entry["uid"] = part
+			elif part.contains("://"):
+				entry["path"] = part
+			elif not part.is_empty():
+				entry["type"] = part
+		var id := ResourceUID.text_to_id(entry.get("uid", ""))
+		if entry.has("uid") and id != ResourceUID.INVALID_ID and ResourceUID.has_id(id) and FileAccess.file_exists(ResourceUID.get_id_path(id)):
+			entry["path"] = ResourceUID.get_id_path(id)
+		if not FileAccess.file_exists(entry["path"]):
+			entry["missing"] = true
+		dependencies.append(entry)
+	# A file that cannot be read has no dependencies either.
+	if dependencies.is_empty() and ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) == null:
+		return error_invalid_params("'%s' cannot be loaded, so what it depends on is not known. It is damaged, or no scene or resource." % path)
 
 	return success({"path": path, "dependencies": dependencies, "count": dependencies.size()})
+
+
+## What a script names: res://, uid://, for preload and extends also a path beside
+## it, for load one from res:// on, and the class it extends.
+func _files_named_in_code(path: String) -> Array:
+	var out: Array = []
+	var add := func(file: String) -> void:
+		var entry := {"path": file, "type": ""}
+		if file.begins_with("uid://"):
+			var id := ResourceUID.text_to_id(file)
+			entry["uid"] = file
+			entry["path"] = ResourceUID.get_id_path(id) if id != ResourceUID.INVALID_ID and ResourceUID.has_id(id) else file
+		if not FileAccess.file_exists(entry["path"]):
+			entry["missing"] = true
+		if not out.any(func(other: Dictionary) -> bool: return other["path"] == entry["path"]):
+			out.append(entry)
+	var is_gd := path.get_extension().to_lower() == "gd"
+	var strings := RegEx.create_from_string(STRINGS_IN_GDSCRIPT if is_gd else STRINGS_IN_CODE)
+	var beside := RegEx.create_from_string(PRELOAD_IN_CODE)
+	var base := RegEx.create_from_string(NOT_IN_STRINGS + "(?m)^\\s*" + ANNOTATIONS + "(?:class(?:_name)?\\s+\\w+\\s+)?extends\\s+(\\w+)")
+	var code := code_without_comments(FileAccess.get_file_as_string(path), "#" if is_gd else "//")
+	for m: RegExMatch in strings.search_all(code):
+		var quote := 3 if m.get_string().length() >= 6 and m.get_string().left(3) in ["\"\"\"", "'''"] else 1
+		var target := m.get_string().substr(quote, m.get_string().length() - 2 * quote).c_unescape()
+		if not (target.begins_with("res://") or target.begins_with("uid://")) or "\n" in target:
+			continue
+		# A folder, or a path that is put together at run time, is no file.
+		if target.begins_with("uid://") or FileAccess.file_exists(target) or (not target.get_extension().is_empty() and not target.contains("%") and not target.contains("{") and not target.contains("*")):
+			add.call(target)
+	for m: RegExMatch in resource_loads_in(code, true) if is_gd else RegEx.create_from_string(LOAD_IN_CSHARP).search_all(code):
+		add.call("res://".path_join(path_in_code(code, m)).simplify_path())
+	if not is_gd:
+		return out
+	for m: RegExMatch in beside.search_all(code):
+		add.call(path.get_base_dir().path_join(path_in_code(code, m)).simplify_path())
+	for m: RegExMatch in base.search_all(code):
+		if ClassDB.class_exists(m.get_string(1)):
+			continue
+		for entry: Dictionary in ProjectSettings.get_global_class_list():
+			if entry["class"] == m.get_string(1):
+				add.call(entry["path"])
+	return out

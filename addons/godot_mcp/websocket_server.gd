@@ -14,7 +14,10 @@ extends Node
 ##   exclusive; while such a server is announced, the editor talks to it alone
 ##   (the lowest such port if there are several).
 ## - A server started with GODOT_MCP_PROJECT=<project dir> is only dialled by
-##   the editor that has that project open.
+##   the editor that has that project open. This holds for allowed_ports, too.
+##   Servers from 1.25 on ask for the project ("identify") and send nothing to
+##   another one, so they are dialled all the same: they know links to the
+##   folder, and can tell the AI which project is open instead.
 
 signal client_connected()
 signal client_disconnected()
@@ -73,6 +76,7 @@ var _retry_delay: Dictionary = {}  # port -> float (current reconnect interval)
 var _fail_streak: Dictionary = {}  # port -> int (dials in a row that never reached OPEN)
 var _entry_info: Dictionary = {}  # port -> {"exclusive": bool, "project": String} from the registry
 var _allowed_ports: Dictionary = {}  # port -> true; empty = every port allowed
+var _ports_told: String = ""  # the allowed_ports value the last warning was about
 var _project_dir: String = ""
 
 
@@ -217,13 +221,15 @@ func _refresh_registry() -> void:
 ## Registry entry {"pid","port"[,"exclusive"][,"project"]} -> the parts that
 ## decide whether this editor may dial it. Unreadable entries claim nothing.
 func _parse_entry(text: String) -> Dictionary:
-	var info := {"exclusive": false, "project": ""}
+	var info := {"exclusive": false, "project": "", "project_real": "", "checks_project": false}
 	var data: Variant = JSON.parse_string(text)
 	if data is Dictionary:
 		info["exclusive"] = bool((data as Dictionary).get("exclusive", false))
-		var project: Variant = (data as Dictionary).get("project", "")
-		if project is String:
-			info["project"] = _normalize_project_dir(project)
+		info["checks_project"] = (data as Dictionary).get("checks_project") == true
+		for key: String in ["project", "project_real"]:
+			var project: Variant = (data as Dictionary).get(key, "")
+			if project is String:
+				info[key] = _normalize_project_dir(project)
 	return info
 
 
@@ -244,15 +250,43 @@ func _read_allowed_ports() -> Dictionary:
 	var raw := ""
 	if ProjectSettings.has_setting(ALLOWED_PORTS_SETTING):
 		raw = str(ProjectSettings.get_setting(ALLOWED_PORTS_SETTING))
+	var from := ALLOWED_PORTS_SETTING
 	if OS.has_environment("GODOT_MCP_ALLOWED_PORTS"):
 		raw = OS.get_environment("GODOT_MCP_ALLOWED_PORTS")
+		from = "GODOT_MCP_ALLOWED_PORTS"
+	var parsed := _parse_ports(raw)
+	# This is read every second: say it once for each value.
+	if raw != _ports_told:
+		_ports_told = raw
+		var warning := _ports_warning(from, parsed)
+		if not warning.is_empty():
+			push_warning(warning)
+	return parsed["ports"]
+
+
+## {"ports": port -> true, "ignored": what is no port of an MCP server}
+func _parse_ports(raw: String) -> Dictionary:
 	var ports := {}
+	var ignored := PackedStringArray()
 	for part: String in raw.replace(";", ",").replace(" ", ",").split(",", false):
-		if part.strip_edges().is_valid_int():
-			var p := part.strip_edges().to_int()
-			if p >= BASE_PORT and p <= MAX_PORT:
-				ports[p] = true
-	return ports
+		var item := part.strip_edges()
+		if item.is_empty():
+			continue
+		var p := item.to_int() if item.is_valid_int() else -1
+		if p >= BASE_PORT and p <= MAX_PORT:
+			ports[p] = true
+		else:
+			ignored.append(item)
+	return {"ports": ports, "ignored": ignored}
+
+
+func _ports_warning(from: String, parsed: Dictionary) -> String:
+	if parsed["ignored"].is_empty():
+		return ""
+	var text := "[MCP] %s: %s ignored. MCP servers only use the ports %d-%d." % [from, ", ".join(parsed["ignored"]), BASE_PORT, MAX_PORT]
+	if parsed["ports"].is_empty():
+		return text + " No port is left, so the value limits nothing: this editor connects as if it were empty. Correct it or empty it: the next version will connect to no server instead."
+	return text + " This editor connects only to: %s." % ", ".join(parsed["ports"].keys().map(str))
 
 
 ## The exclusive server this editor is bound to, or -1 when none claims it.
@@ -272,15 +306,15 @@ func _exclusive_port() -> int:
 func _project_matches(p: int) -> bool:
 	var info: Dictionary = _entry_info.get(p, {})
 	var project: String = info.get("project", "")
-	return project.is_empty() or project == _project_dir
+	return project.is_empty() or project == _project_dir or info["project_real"] == _project_dir
 
 
 ## Whether this editor may talk to port p at all, before registry/backoff.
 func _is_permitted(p: int) -> bool:
+	if not _project_matches(p) and not _entry_info[p]["checks_project"]:
+		return false
 	if not _allowed_ports.is_empty():
 		return _allowed_ports.has(p)
-	if not _project_matches(p):
-		return false
 	var exclusive := _exclusive_port()
 	return exclusive == -1 or exclusive == p
 
@@ -405,6 +439,10 @@ func _process(delta: float) -> void:
 						_connected[p] = false
 						_peers[p] = null
 						_timers[p] = 0.0
+						# A server for another project that does not know the
+						# token of this one: no more tries until it is restarted.
+						if not _project_matches(p):
+							_fail_streak[p] = MAX_REGISTERED_FAILURES
 						client_disconnected.emit()
 						continue
 
@@ -592,6 +630,14 @@ func _dispatch_message(text: String, source_port: int) -> void:
 			"code": -32001,
 			"message": "This editor requires a connection token. Send {\"method\":\"auth\",\"params\":{\"token\":...}} first; the token is in user://mcp_auth_token. See SECURITY.md.",
 		})
+		return
+
+	# Which project is open here. Not a tool: those can be switched off.
+	if method == "identify" and id != null:
+		_send_response(source_port, id, {
+			"project_path": ProjectSettings.globalize_path("res://"),
+			"project_name": str(ProjectSettings.get_setting("application/config/name", "")),
+		}, null)
 		return
 
 	# Assigning a non-Dictionary straight into a typed local raises, which

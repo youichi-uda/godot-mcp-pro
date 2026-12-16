@@ -48,19 +48,32 @@ func _get_filesystem_tree(params: Dictionary) -> Dictionary:
 	var path: String = optional_string(params, "path", "res://")
 	var filter: String = optional_string(params, "filter", "")  # e.g. "*.gd", "*.tscn"
 	var max_depth: int = optional_int(params, "max_depth", 10)
+	var blocked := guard_folder(path)
+	if not blocked.is_empty():
+		return blocked
 
-	var tree := _scan_directory(path, filter, max_depth, 0)
-	return success({"tree": tree})
+	var cut: PackedStringArray = []
+	var payload := {"tree": _scan_directory(path, filter, max_depth, 0, cut)}
+	if not cut.is_empty():
+		payload["truncated"] = true
+		payload["note"] = "%d folder(s) marked 'truncated' have more in them. Pass a larger max_depth, or one of them as path." % cut.size()
+	return success(payload)
 
 
-func _scan_directory(path: String, filter: String, max_depth: int, depth: int) -> Dictionary:
+## cut: gets the folders that are not opened because of max_depth.
+func _scan_directory(path: String, filter: String, max_depth: int, depth: int, cut: PackedStringArray) -> Dictionary:
 	var result := {"name": path.get_file(), "path": path, "type": "directory"}
-
-	if depth >= max_depth:
-		return result
 
 	var dir := DirAccess.open(path)
 	if dir == null:
+		result["error"] = error_string(DirAccess.get_open_error())
+		return result
+
+	if depth >= max_depth:
+		var inside := Array(dir.get_files()) + Array(dir.get_directories())
+		if inside.any(func(name: String) -> bool: return not name.begins_with(".")):
+			result["truncated"] = true
+			cut.append(path)
 		return result
 
 	var children: Array = []
@@ -75,7 +88,7 @@ func _scan_directory(path: String, filter: String, max_depth: int, depth: int) -
 		var full_path := path.path_join(file_name)
 
 		if dir.current_is_dir():
-			children.append(_scan_directory(full_path, filter, max_depth, depth + 1))
+			children.append(_scan_directory(full_path, filter, max_depth, depth + 1, cut))
 		else:
 			if filter.is_empty() or file_name.match(filter):
 				children.append({
@@ -332,6 +345,10 @@ func _set_project_setting(params: Dictionary) -> Dictionary:
 		var similar := _similar_settings(key)
 		out["note"] = "There was no setting with this name, so it was added. If one of Godot's own was meant, it is misspelled or belongs to another Godot version.%s" % (
 			" Similar: %s" % ", ".join(similar) if not similar.is_empty() else "")
+	if stored is String and (stored.begins_with("res://") or stored.begins_with("uid://")):
+		var file := file_of_setting(key)
+		if file.is_empty() or not (FileAccess.file_exists(file) or ResourceLoader.exists(file) or DirAccess.dir_exists_absolute(file)):
+			out["warning"] = "There is no file '%s' (yet).%s" % [stored, " The game will not start before it exists." if key == "application/run/main_scene" else ""]
 	return success(out)
 
 
@@ -766,6 +783,9 @@ func _uid_to_project_path(params: Dictionary) -> Dictionary:
 		return error_not_found("UID '%s'" % uid_str)
 
 	var path := ResourceUID.get_id_path(uid)
+	if not FileAccess.file_exists(path):
+		# Godot remembers an id until it looks through the files again.
+		return error_not_found("UID '%s' belonged to '%s', but that file" % [uid_str, path])
 	return success({"uid": uid_str, "path": path})
 
 

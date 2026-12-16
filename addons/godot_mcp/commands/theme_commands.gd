@@ -44,7 +44,10 @@ func _create_theme(params: Dictionary) -> Dictionary:
 
 	var theme := Theme.new()
 
-	# Optionally set default font size
+	# Optionally set default font size; 0 counts as not given
+	var blocked := guard_whole(params, "default_font_size", 0)
+	if not blocked.is_empty():
+		return blocked
 	var font_size: int = optional_int(params, "default_font_size", 0)
 	if font_size > 0:
 		theme.default_font_size = font_size
@@ -146,6 +149,9 @@ func _set_theme_constant(params: Dictionary) -> Dictionary:
 	var blocked := guard_saved_with_scene(control)
 	if not blocked.is_empty():
 		return blocked
+	blocked = guard_values(params, {"value": TYPE_INT})
+	if not blocked.is_empty():
+		return blocked
 	var value: int = optional_int(params, "value", 0)
 
 	var had_old := control.has_theme_constant_override(const_name)
@@ -176,6 +182,9 @@ func _set_theme_font_size(params: Dictionary) -> Dictionary:
 
 	var control: Control = node
 	var blocked := guard_saved_with_scene(control)
+	if not blocked.is_empty():
+		return blocked
+	blocked = guard_whole(params, "size", 1)
 	if not blocked.is_empty():
 		return blocked
 	var size: int = optional_int(params, "size", 16)
@@ -212,6 +221,10 @@ func _set_theme_stylebox(params: Dictionary) -> Dictionary:
 	if not blocked.is_empty():
 		return blocked
 
+	for key: String in ["border_width", "corner_radius", "padding"]:
+		blocked = guard_whole(params, key, 0)
+		if not blocked.is_empty():
+			return blocked
 	var stylebox := StyleBoxFlat.new()
 
 	for key: String in ["bg_color", "border_color"]:
@@ -235,8 +248,9 @@ func _set_theme_stylebox(params: Dictionary) -> Dictionary:
 		stylebox.corner_radius_bottom_left = corner_radius
 		stylebox.corner_radius_bottom_right = corner_radius
 
+	# Without it the content keeps clear of the border; 0 puts it on top of that.
 	var padding: int = optional_int(params, "padding", 0)
-	if padding > 0:
+	if params.has("padding"):
 		stylebox.content_margin_left = padding
 		stylebox.content_margin_top = padding
 		stylebox.content_margin_right = padding
@@ -298,6 +312,14 @@ func _setup_control(params: Dictionary) -> Dictionary:
 		if not min_size["ok"]:
 			return error_invalid_params("Nothing was changed. min_size: %s" % min_size["error"])
 	var margins: Dictionary = params["margins"] if params.get("margins") is Dictionary else {}
+	for side: Variant in margins:
+		if not str(side) in ["left", "top", "right", "bottom"]:
+			return error_invalid_params("Nothing was changed. Unknown margin '%s'. Valid: left, top, right, bottom" % side)
+	blocked = guard_values(margins, {"left": TYPE_INT, "top": TYPE_INT, "right": TYPE_INT, "bottom": TYPE_INT})
+	if blocked.is_empty():
+		blocked = guard_values(params, {"separation": TYPE_INT})
+	if not blocked.is_empty():
+		return blocked
 	if not margins.is_empty() and not control is MarginContainer:
 		return error_invalid_params("Nothing was changed. margins are for a MarginContainer; '%s' is a %s." % [node_path, control.get_class()])
 	var separations: Array = []
@@ -336,7 +358,7 @@ func _setup_control(params: Dictionary) -> Dictionary:
 	# Margins (for MarginContainer)
 	for side: String in ["left", "top", "right", "bottom"]:
 		if margins.has(side):
-			target.add_theme_constant_override("margin_" + side, int(margins[side]))
+			target.add_theme_constant_override("margin_" + side, optional_int(margins, side))
 	if not margins.is_empty():
 		applied.append("margins=%s" % str(margins))
 
@@ -684,12 +706,17 @@ func _add_virtual_joystick(params: Dictionary) -> Dictionary:
 		return error_invalid_params("Invalid anchor_preset '%s'. Valid: %s" % [anchor_preset, ", ".join(_ANCHOR_PRESETS.keys())])
 	if not anchor_preset.is_empty() and vectors.has("position"):
 		return error_invalid_params("Pass either anchor_preset or position, not both")
+	blocked = guard_values(params, {"margin": TYPE_INT})
+	if not blocked.is_empty():
+		return blocked
 	var margin: int = optional_int(params, "margin", 0)
 
 	# Actions default to the built-in ui_* ones, like the node itself. A missing
 	# action is a warning rather than an error: the caller may add it with
 	# set_input_action next.
 	var warnings: Array = []
+	if margin != 0 and anchor_preset.is_empty():
+		warnings.append("margin is the distance to the edges of an anchor_preset. None was given, so it had no effect.")
 	var actions := {}
 	for dir: String in ["left", "right", "up", "down"]:
 		var key := "action_" + dir
@@ -924,7 +951,7 @@ func _get_theme_info(params: Dictionary) -> Dictionary:
 
 	# List the overrides that are actually set. Every theme item of the control
 	# appears in the property list, holding null while it is not overridden.
-	var overrides := {"colors": {}, "constants": {}, "font_sizes": {}, "styleboxes": {}}
+	var overrides := {"colors": {}, "constants": {}, "fonts": {}, "font_sizes": {}, "icons": {}, "styleboxes": {}}
 	for prop in control.get_property_list():
 		var pname: String = prop["name"]
 		if not pname.begins_with("theme_override_"):
@@ -939,6 +966,10 @@ func _get_theme_info(params: Dictionary) -> Dictionary:
 			overrides["constants"][pname.substr(25)] = value
 		elif pname.begins_with("theme_override_font_sizes/"):
 			overrides["font_sizes"][pname.substr(26)] = value
+		elif pname.begins_with("theme_override_fonts/") or pname.begins_with("theme_override_icons/"):
+			var resource := value as Resource
+			var own := resource == null or resource.resource_path.is_empty() or resource.resource_path.contains("::")
+			overrides[pname.get_slice("/", 0).trim_prefix("theme_override_")][pname.get_slice("/", 1)] = (value as Object).get_class() if own else resource.resource_path
 		elif pname.begins_with("theme_override_styles/"):
 			overrides["styleboxes"][pname.substr(22)] = (value as Object).get_class()
 		elif pname.begins_with("theme_override_sounds/"):

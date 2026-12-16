@@ -25,9 +25,10 @@ func _get_input_actions(params: Dictionary) -> Dictionary:
 		var action_str := key.trim_prefix("input/")
 		if action_str.is_empty() or action_str.contains("/"):
 			continue
-		# Built-in ui_* actions are always present as project settings; they are
-		# listed only with include_builtin.
-		var builtin := action_str.begins_with("ui_")
+		# Godot's own ui_* actions are always present as project settings; they are
+		# listed only with include_builtin. Only they have a default: the project
+		# may have actions of its own whose name starts with ui_.
+		var builtin := action_str.begins_with("ui_") and ProjectSettings.property_can_revert(key) and ProjectSettings.property_get_revert(key) != null
 		if builtin and not include_builtin:
 			continue
 		if not filter.is_empty() and not action_str.contains(filter):
@@ -56,6 +57,9 @@ func _set_input_action(params: Dictionary) -> Dictionary:
 	if result[1] != null:
 		return result[1]
 	var action_name: String = result[0]
+	for character: String in ["/", ":", "=", "\\", "\""]:
+		if action_name.contains(character):
+			return error_invalid_params("Nothing was changed. The name of an action cannot contain '%s': %s" % [character, action_name])
 
 	if not params.has("events") or not params["events"] is Array:
 		return error_invalid_params("'events' array is required")
@@ -71,7 +75,9 @@ func _set_input_action(params: Dictionary) -> Dictionary:
 	var setting := "input/" + action_name
 	var old: Variant = ProjectSettings.get_setting(setting, null)
 	var old_deadzone: float = old.get("deadzone", 0.5) if old is Dictionary else 0.5
-	var deadzone: float = optional_float(params, "deadzone", old_deadzone)
+	var deadzone: float = optional_value(params, "deadzone", TYPE_FLOAT, old_deadzone)
+	if deadzone < 0.0 or deadzone > 1.0:
+		return error_invalid_params("Nothing was changed. deadzone goes from 0 to 1, not %s" % deadzone)
 
 	# Build the events array
 	var events: Array[InputEvent] = []

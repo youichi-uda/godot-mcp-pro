@@ -200,6 +200,42 @@ func normalize_project_path(path: String) -> String:
 	return ProjectSettings.localize_path(path).simplify_path()
 
 
+## Refuses a folder that cannot be searched: a misspelt one would look as if it
+## were empty. {} or an error.
+func guard_folder(path: String) -> Dictionary:
+	if DirAccess.open(path) != null:
+		return {}
+	if FileAccess.file_exists(path):
+		return error_invalid_params("'%s' is a file, not a folder" % path)
+	return error_not_found("Folder '%s'" % path, "Use get_filesystem_tree to see the folders of the project")
+
+
+## Where a path from the project's settings leads: Godot reads one without res://
+## from the project folder on.
+func absolute_project_path(path: String) -> String:
+	if path.is_absolute_path() and not path.begins_with("res://") and not path.begins_with("user://"):
+		return path
+	if path.begins_with("res://") or path.begins_with("user://"):
+		return ProjectSettings.globalize_path(path)
+	return ProjectSettings.globalize_path("res://").path_join(path).simplify_path()
+
+
+## The text of a file: {text} or an error. A binary file is refused: read as text
+## it would look like an almost empty one.
+func read_text_checked(path: String, kind: String) -> Dictionary:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return error_internal("Cannot read '%s': %s" % [path, error_string(FileAccess.get_open_error())])
+	var bytes := file.get_buffer(file.get_length())
+	file.close()
+	if bytes.has(0):
+		return error_invalid_params("'%s' is a binary file, not %s" % [path, kind])
+	var text := bytes.get_string_from_utf8()
+	if text.to_utf8_buffer() != (bytes.slice(3) if bytes.slice(0, 3) == PackedByteArray([0xEF, 0xBB, 0xBF]) else bytes):
+		return error_invalid_params("'%s' is not UTF-8 text, so it cannot be shown as %s" % [path, kind])
+	return {"text": text}
+
+
 ## The file that a project setting names. Godot 4.6 and 4.7 store some of them as
 ## uid://... "" when no file has that id.
 func file_of_setting(setting: String, default: String = "") -> String:
@@ -345,6 +381,7 @@ func save_resource_checked(resource: Resource, path: String) -> Dictionary:
 	var err := ResourceSaver.save(resource, path)
 	if err != OK or not FileAccess.file_exists(path):
 		return error_internal("'%s' could not be saved: %s" % [path, error_string(err) if err != OK else "Godot wrote no file"])
+	_last_written[normalize_project_path(path)] = FileAccess.get_sha256(path)
 	return {}
 
 
@@ -395,6 +432,10 @@ static func _same_names(a: PackedStringArray, b: PackedStringArray) -> bool:
 	return x == y
 
 
+## path -> SHA-256 of what a command last wrote there. The checkpoints tell by it
+## whether somebody else wrote the file while the command was still at work.
+static var _last_written: Dictionary = {}
+
 const PROJECT_FILE := "res://project.godot"
 
 ## What project.godot held when we last read or wrote it: {md5, values: {setting:
@@ -405,15 +446,18 @@ const _NOT_BUILT_IN := 1 << 16
 
 
 ## The settings in project.godot: {setting: value}, or null when it cannot be read.
-static func _read_project_file() -> Variant:
+## text: what the file contained at some moment; null for what it contains now.
+static func _read_project_file(text: Variant = null) -> Variant:
 	var disk := ConfigFile.new()
-	if disk.load(PROJECT_FILE) != OK:
+	if (disk.parse(text) if text is String else disk.load(PROJECT_FILE)) != OK:
 		return null
 	var values := {}
 	for section in disk.get_sections():
-		if not section.is_empty():
-			for key in disk.get_section_keys(section):
+		for key in disk.get_section_keys(section):
+			if not section.is_empty():
 				values[section + "/" + key] = disk.get_value(section, key)
+			elif key != "config_version" and not key.begins_with("_"):
+				values[key] = disk.get_value("", key)  # a setting without "/" in its name
 	return values
 
 
@@ -436,6 +480,23 @@ static func remember_project_file() -> void:
 	var values: Variant = _read_project_file()
 	if values != null and (values as Dictionary).keys().all(func(setting: String) -> bool: return _is_setting(setting, values[setting])):
 		_remember_project_file(values)
+
+
+## Godot's own dialogs save project.godot, too. Once the file holds what the
+## editor has, that is what the next change by somebody else is compared with.
+static func notice_saved_project_file() -> void:
+	var last: Dictionary = Engine.get_meta(_PROJECT_FILE_META, {"md5": "", "values": {}})
+	if FileAccess.get_md5(PROJECT_FILE) == last["md5"]:
+		return
+	var values: Variant = _read_project_file()
+	if values == null or not (values as Dictionary).keys().all(func(setting: String) -> bool: return _is_setting(setting, values[setting])):
+		return
+	# A line that somebody took out is a change, too, unless the editor has none either.
+	for setting: String in last["values"]:
+		if not values.has(setting) and ProjectSettings.has_setting(setting) and not (ProjectSettings.property_can_revert(setting) \
+				and _is_setting(setting, ProjectSettings.property_get_revert(setting))):
+			return
+	_remember_project_file(values)
 
 
 ## Call before changing a project setting. Refuses a file that cannot be written,
@@ -948,7 +1009,10 @@ func get_buffers_differing_from_disk() -> Array:
 ## open (or its tab cannot be identified).
 func get_script_buffer_text(path: String) -> Variant:
 	var target := normalize_project_path(path)
-	for pair: Dictionary in get_open_script_editor_pairs():
+	var pairs := get_open_script_editor_pairs()
+	# On Linux Player.gd and player.gd are two files: the same spelling first.
+	var exact := pairs.filter(func(pair: Dictionary) -> bool: return not (pair["path"] as String).is_empty() and normalize_project_path(pair["path"]) == target)
+	for pair: Dictionary in pairs if exact.is_empty() else exact:
 		if (pair["path"] as String).is_empty() or not paths_match(normalize_project_path(pair["path"]), target):
 			continue
 		var base_editor: Control = (pair["editor"] as ScriptEditorBase).get_base_editor()
@@ -1010,6 +1074,119 @@ func guard_values(params: Dictionary, types: Dictionary) -> Dictionary:
 			if not one["ok"]:
 				return error_invalid_params("Nothing was changed. %s: %s" % [key, one["error"]])
 	return {}
+
+
+## String literals of C# and shaders, for a regular expression.
+const STRINGS_IN_CODE := "\"\"\"[\\s\\S]*?\"\"\"|'''[\\s\\S]*?'''|\"(?:\\\\[\\s\\S]|[^\"\\\\\\n])*\"|'(?:\\\\[\\s\\S]|[^'\\\\\\n])*'"
+## The same for GDScript, where a string may go over several lines.
+const STRINGS_IN_GDSCRIPT := "\"\"\"(?:[^\"\\\\]++|\\\\[\\s\\S]|\"(?!\"\"))*+\"\"\"|'''(?:[^'\\\\]++|\\\\[\\s\\S]|'(?!''))*+'''|\"(?:[^\"\\\\]++|\\\\[\\s\\S])*+\"|'(?:[^'\\\\]++|\\\\[\\s\\S])*+'"
+## Put before a pattern for GDScript: what stands inside a string is no code.
+const NOT_IN_STRINGS := "(?:" + STRINGS_IN_GDSCRIPT + ")(*SKIP)(*FAIL)|"
+## @tool, @icon("res://a.svg") and others, before class_name or extends.
+const ANNOTATIONS := "(?:@\\w+\\s*(?:\\((?:[^\"')]|\"[^\"]*\"|'[^']*')*\\))?\\s*)*"
+## A complete path in load(): it starts at res://. In preload() and extends it
+## starts at the folder of the script. The load() of any object is found:
+## see resource_loads_in().
+const LOAD_IN_CODE := NOT_IN_STRINGS + "\\bload\\s*\\(\\s*r?(?|\"((?:\\\\.|[^\"\\\\:\\n])+)\"|'((?:\\\\.|[^'\\\\:\\n])+)')\\s*[,)]"
+## Godot's two ways to load in C#; they start at res:// as well. Inside a string
+## the quotes are written as \" or "", so this does not match there.
+const LOAD_IN_CSHARP := "\\b(?:GD|ResourceLoader)\\s*\\.\\s*Load\\s*(?:<[^()\";]*>)?\\s*\\(\\s*@?\"((?:\\\\.|[^\"\\\\:\\n])+)\"\\s*[,)]"
+const PRELOAD_IN_CODE := NOT_IN_STRINGS + "(?m)(?:\\bpreload\\s*\\(\\s*r?(?|\"((?:\\\\.|[^\"\\\\:\\n])+)\"|'((?:\\\\.|[^'\\\\:\\n])+)')\\s*\\)|^\\s*" + ANNOTATIONS + "(?:class(?:_name)?\\s+\\w+\\s+)?extends\\s+r?(?|\"((?:\\\\.|[^\"\\\\:\\n])+)\"|'((?:\\\\.|[^'\\\\:\\n])+)'))"
+
+
+## The matches of LOAD_IN_CODE that load a resource: load() and ResourceLoader.load();
+## with_aliases: also that of a variable that was given ResourceLoader before.
+## The load() of another object, such as a ConfigFile or an Image, reads from
+## somewhere else. `code` is without its comments.
+static func resource_loads_in(code: String, with_aliases: bool) -> Array:
+	var object := RegEx.create_from_string("(?:\\b(self)\\s*\\.\\s*)?(\\w*)\\s*\\.\\s*$")
+	var known := {}  # what is read once for all calls
+	var out: Array = []
+	for hit: RegExMatch in RegEx.create_from_string(LOAD_IN_CODE).search_all(code):
+		var start := maxi(hit.get_start() - 100, 0)
+		var of := object.search(code.substr(start, hit.get_start() - start))
+		if of == null or of.get_string(2) == "ResourceLoader" or (with_aliases and _is_resource_loader(of.get_string(2), not of.get_string(1).is_empty(), code, hit.get_start(), known)):
+			out.append(hit)
+	return out
+
+
+## Goes by what the variable was given last in the same function above `at`, else
+## by what the member of this name is given anywhere.
+static func _is_resource_loader(variable: String, of_self: bool, code: String, at: int, known: Dictionary) -> bool:
+	if variable.is_empty():
+		return false
+	var value := "\\s*(?::\\s*[\\w.]*\\s*)?=(?!=)\\s*([^;\\n]*)"
+	if not known.has("functions"):
+		known["functions"] = RegEx.create_from_string(NOT_IN_STRINGS + "(?m)^[ \\t]*(?:static\\s+)?func\\b").search_all(code).map(func(m: RegExMatch) -> int: return m.get_start())
+	var functions: Array = known["functions"]
+	var index := functions.bsearch(at) - 1
+	if index >= 0 and not of_self:
+		var here := "%d %s" % [index, variable]
+		if not known.has(here):
+			var end: int = functions[index + 1] if index + 1 < functions.size() else code.length()
+			known[here] = RegEx.create_from_string(NOT_IN_STRINGS + ("(?<![.\\w])%s" + value + "|\\bfunc\\b[^\\n]*[(,]\\s*%s\\s*[:,)]") % [variable, variable]).search_all(code.substr(functions[index], end - functions[index]))
+		var last: RegExMatch = null
+		for given: RegExMatch in known[here]:
+			if given.get_start() + int(functions[index]) > at:
+				break
+			last = given
+		if last != null:
+			return last.get_string(1).strip_edges() == "ResourceLoader"
+	if not known.has("." + variable):
+		known["." + variable] = false
+		for given: RegExMatch in RegEx.create_from_string(NOT_IN_STRINGS + ("(?m)(?:^([ \\t]*)(?:@\\w+\\s+)*(?:static\\s+)?(?:var|const)\\s+|(?<!\\bvar )(?<!\\bconst )(?<![.\\w])|\\bself\\s*\\.\\s*)%s" + value) % variable).search_all(code):
+			if given.get_string(2).strip_edges() != "ResourceLoader":
+				continue
+			# An indented var is a member of an inner class, or only known in its function.
+			var before := functions.bsearch(given.get_start()) - 1
+			if given.get_string(1).is_empty() or before < 0 or not _is_line_of_function(code, functions[before], given.get_start(), given.get_string(1)):
+				known["." + variable] = true
+	return known["." + variable]
+
+
+## Does a line with this indentation belong to the function that starts at `from`?
+static func _is_line_of_function(code: String, from: int, at: int, indent: String) -> bool:
+	var between := code.substr(from, at - from)
+	var own := between.length() - between.lstrip(" \t").length()
+	return indent.length() > own and RegEx.create_from_string(NOT_IN_STRINGS + "(?m)^[ \\t]{0,%d}class\\b" % own).search(between) == null
+
+
+## The path that one of the patterns above has found. r"..." and @"..." mean what
+## stands in them.
+static func path_in_code(code: String, hit: RegExMatch) -> String:
+	var group := 1 if hit.get_start(1) >= 0 else 2  # extends has its own in PRELOAD_IN_CODE
+	var raw := hit.get_start(group) >= 2 and code[hit.get_start(group) - 2] in ["r", "@"]
+	return hit.get_string(group) if raw else hit.get_string(group).c_unescape()
+
+
+## Code without its comments; everything else stays where it is. sign: "#" for GDScript,
+## "//" for C# and shaders, which have /* */ as well. The // of res:// is no
+## comment, also where the strings cannot be told: $"{GD.Load("res://a.tres")}".
+static func code_without_comments(code: String, sign: String) -> String:
+	# Strings are matched first: what looks like a comment in them is none.
+	var strings := STRINGS_IN_GDSCRIPT if sign == "#" else STRINGS_IN_CODE
+	if sign == "//":
+		strings = "@\"(?:\"\"|[^\"])*\"|" + strings
+	var comments := "#[^\\n]*" if sign == "#" else "(?<!\"res:)(?<!\"uid:)(?<!\"user:)(?<!\"http:)(?<!\"https:)//[^\\n]*|/\\*[\\s\\S]*?(?:\\*/|\\z)"
+	var out: PackedStringArray = []
+	var done := 0
+	var letters := RegEx.create_from_string("[^\\n]")
+	for hit: RegExMatch in RegEx.create_from_string(strings + "|(" + comments + ")").search_all(code):
+		if hit.get_start(1) < 0:
+			continue
+		out.append(code.substr(done, hit.get_start() - done))
+		out.append(letters.sub(hit.get_string(), " ", true))
+		done = hit.get_end()
+	out.append(code.substr(done))
+	return "".join(out)
+
+
+## Refuses a parameter that is not a whole number of at least `least`.
+func guard_whole(params: Dictionary, key: String, least: int) -> Dictionary:
+	var blocked := guard_values(params, {key: TYPE_INT})
+	if blocked.is_empty() and params.has(key) and int(optional_value(params, key, TYPE_INT, least)) < least:
+		return error_invalid_params("Nothing was changed. %s must be %d or more, not %s" % [key, least, str(params[key])])
+	return blocked
 
 
 ## The value of a parameter as a Godot type; guard_values() refuses bad ones first.
@@ -1202,8 +1379,9 @@ func run_path_serialized(path: String, op: Callable) -> Dictionary:
 
 ## Reads the file back and compares it against the content that was just
 ## written. Returns {} when the bytes on disk match, or an error dictionary
-## carrying the md5 evidence when they do not.
-func verify_text_write(path: String, expected: String, what: String) -> Dictionary:
+## carrying the md5 evidence when they do not. by_us: false when the content was
+## only read and written again, so it may be somebody else's.
+func verify_text_write(path: String, expected: String, what: String, by_us: bool = true) -> Dictionary:
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
 		return error_internal(
@@ -1212,6 +1390,8 @@ func verify_text_write(path: String, expected: String, what: String) -> Dictiona
 	var on_disk := file.get_as_text()
 	file.close()
 	if on_disk == expected:
+		if by_us:
+			_last_written[normalize_project_path(path)] = expected.sha256_text()
 		return {}
 	return error(
 		-32003,
@@ -1273,6 +1453,8 @@ static func write_file_atomic(path: String, text: String, clobber: bool = true) 
 	var err := DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp), ProjectSettings.globalize_path(path))
 	if err != OK:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp))
+	elif path.begins_with("res://"):
+		_last_written[path.simplify_path()] = text.sha256_text()
 	return err
 
 
@@ -1379,6 +1561,16 @@ static func _ipc_file_owner_pid(path: String) -> int:
 
 const INPUT_COMMANDS_PATH := "user://mcp_input_commands"
 
+## The requests whose input is looked at or handed to the game, the first one
+## first: {"host": the command object}. See find_problem() in input_commands.gd.
+static var _input_line: Array[Dictionary] = []
+
+
+static func _leave_input_line(me: Dictionary) -> void:
+	for i: int in range(_input_line.size() - 1, -1, -1):
+		if is_same(_input_line[i], me):
+			_input_line.remove_at(i)
+
 
 ## Removes an IPC file this editor wrote (or one that names no writer).
 ## Another editor sharing the user:// directory may have a pending payload
@@ -1422,6 +1614,7 @@ func handle_implicit_stop(was_playing: bool) -> void:
 	for d: String in dirs:
 		remove_ipc_file_if_owned(d.path_join("mcp_input_commands"))
 		remove_ipc_file_if_owned(d.path_join("mcp_game_request"))
+		DirAccess.remove_absolute(d.path_join("mcp_game_view_%d" % OS.get_process_id()))  # see mcp_input_service.gd
 
 ## Commands are dispatched with call_deferred (see websocket_server.gd), so a
 ## handler starts while Godot is flushing the message queue. Editor calls that
@@ -1465,7 +1658,10 @@ func write_input_payload(payload: Variant) -> Dictionary:
 	doc["editor_pid"] = OS.get_process_id()
 	# Wait (1 s) for the channel to be free, then publish without ever
 	# replacing unread input, ours or another editor's.
+	var me := {"host": self}
+	_input_line.push_front(me)
 	var err := await publish_ipc_exclusive(INPUT_COMMANDS_PATH, JSON.stringify(doc), Time.get_ticks_msec() + 1000, false, session)
+	_leave_input_line(me)
 	if err == ERR_UNAVAILABLE:
 		return error(-32000, "The game stopped before this input could be sent", {"suggestion": "Nothing was sent. Start the game again and retry."})
 	if err == ERR_BUSY:

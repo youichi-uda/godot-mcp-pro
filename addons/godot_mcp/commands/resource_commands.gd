@@ -48,6 +48,11 @@ func _note_written_with_scene(since: int) -> void:
 
 
 func _note_written(path: String) -> void:
+	note_written(path)
+
+
+## Also for the checkpoints: what they put back is no other program's work.
+static func note_written(path: String) -> void:
 	_written[path] = FileAccess.get_md5(path)
 
 
@@ -121,9 +126,8 @@ func _read_resource(params: Dictionary) -> Dictionary:
 	if not FileAccess.file_exists(path):
 		return error_not_found("Resource '%s'" % path)
 
-	var guard := guard_offline_scene_save(path)
-	if not guard.is_empty():
-		return guard
+	if is_scene_resource_path(path):
+		return error_invalid_params("'%s' is a scene: it has nodes, not properties. Use open_scene with get_scene_tree and get_node_properties, get_scene_exports, or get_scene_file_content." % path)
 
 	var resource := _load_from_disk(path)
 	if resource == null:
@@ -323,6 +327,8 @@ func _get_resource_preview(params: Dictionary) -> Dictionary:
 		return error_not_found("Resource '%s'" % path)
 
 	var max_size: int = optional_int(params, "max_size", 256)
+	if max_size < 1:
+		return error_invalid_params("max_size has to be at least 1, got %s" % params["max_size"])
 	var image: Image = null
 
 	# Try loading as image file directly
@@ -345,6 +351,11 @@ func _get_resource_preview(params: Dictionary) -> Dictionary:
 		else:
 			return error_invalid_params("Resource type '%s' does not have an image preview" % resource.get_class())
 
+		# A copy: what is made smaller below would otherwise be the picture that the
+		# editor has in memory, and saves.
+		if image != null:
+			image = image.duplicate()
+
 	if image == null:
 		return error_internal("Could not extract image from resource")
 
@@ -353,8 +364,8 @@ func _get_resource_preview(params: Dictionary) -> Dictionary:
 		var scale_x := float(max_size) / float(image.get_width())
 		var scale_y := float(max_size) / float(image.get_height())
 		var scale := minf(scale_x, scale_y)
-		var new_w := int(image.get_width() * scale)
-		var new_h := int(image.get_height() * scale)
+		var new_w := maxi(1, int(image.get_width() * scale))
+		var new_h := maxi(1, int(image.get_height() * scale))
 		image.resize(new_w, new_h, Image.INTERPOLATE_LANCZOS)
 
 	var png_buffer := image.save_png_to_buffer()

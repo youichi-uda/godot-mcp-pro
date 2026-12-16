@@ -18,11 +18,29 @@ const INCOMPLETE_NOTE := "The project has more files than are looked at (%d). Ca
 const GIT_HISTORY := 500  # commits searched for renames
 
 var _not_read: Array = []  # files the last scan could not look into
+var _planned := {}  # what the running repair has decided: lower case path -> [edits of a file]
+var _planned_files := 0  # how many of them are in it
+var _built_on_read := {}  # see _built_on()
 var _incomplete := false  # the last scan stopped at MAX_FILES
-var _header := RegEx.create_from_string("^\\[ext_resource\\b.*\\]\\s*$")
+## A complete [tag ...]: a ] inside a string or of a list does not end it.
+var _tag := RegEx.create_from_string("^\\s*\\[((?:[^\"\\[\\]]|\"(?:\\\\[\\s\\S]|[^\"\\\\])*+\"|\\[(?1)\\])*+)\\]")
 var _attribute := RegEx.create_from_string("\\b(type|path|uid)=\"((?:[^\"\\\\]|\\\\.)*)\"")
-var _loads := RegEx.create_from_string("(\\b(load|preload|Load|load_threaded_request|change_scene_to_file|ChangeSceneToFile)(<[\\w.]+>)?\\(|^\\s*(class_name\\s+\\w+\\s+)?extends|^\\s*#include)\\s*$")
+var _loads := RegEx.create_from_string("(\\b(load|preload|Load|load_threaded_request|change_scene_to_file|ChangeSceneToFile)(<[\\w.]+>)?\\(|^\\s*(class_name\\s+\\w+\\s+)?extends|^\\s*#include)\\s*[r@]?$")
 var _code_path := RegEx.create_from_string("\"((?:res|uid)://(?:[^\"\\\\\\n]|\\\\.)*)\"|'((?:res|uid)://(?:[^'\\\\\\n]|\\\\.)*)'")
+
+var _texts := RegEx.create_from_string("\"(?:\\\\[\\s\\S]|[^\"\\\\])*+\"|;[^\\n]*")
+## Not inside of strings and remarks; also the quote of a string without an end.
+var _any_tag := RegEx.create_from_string("(?:\"(?:\\\\[\\s\\S]|[^\"\\\\])*+\"|;[^\\n]*)(*SKIP)(*FAIL)|\"|(?m)^[ \\t]*\\[(?:node|connection|editable|sub_resource|ext_resource|resource)\\b")
+var _extends := RegEx.create_from_string(NOT_IN_STRINGS + "(?m)^\\s*" + ANNOTATIONS + "(?:class(?:_name)?\\s+\\w+\\s+)?extends\\s+r?(?=[\"'])")  # its string is for the next match
+var _parent_class := RegEx.create_from_string(NOT_IN_STRINGS + "(?m)^\\s*" + ANNOTATIONS + "(?:class_name\\s+\\w+\\s+)?extends\\s+(\\w+)")
+var _ends_there := RegEx.create_from_string("^\\s*[,)]")
+var _may_load := RegEx.create_from_string("\\b(?:load|preload|Load)\\b|\\bextends\\s+r?[\"']|#\\s*include\\b")
+var _may_extend := RegEx.create_from_string("\\bextends\\s+r?[\"']")
+## load() of something else than ResourceLoader, which may mean anything.
+var _other_load := RegEx.create_from_string("(?<!\\bResourceLoader)\\s*\\.\\s*load\\(\\s*r?$")
+var _preloads := RegEx.create_from_string(PRELOAD_IN_CODE)
+var _csharp_loads := RegEx.create_from_string(LOAD_IN_CSHARP)
+var _includes := RegEx.create_from_string("(?m)^\\s*#\\s*include\\s+\"([^\":\\n]+)\"")
 
 
 func get_commands() -> Dictionary:
@@ -52,7 +70,7 @@ func _find_broken_references(params: Dictionary) -> Dictionary:
 		out["incomplete"] = INCOMPLETE_NOTE
 	if not _not_read.is_empty():
 		out["not_read"] = _not_read.slice(0, 20)
-		out["not_read_means"] = "These files could not be opened, or are too large to look into. Nothing is known about their references."
+		out["not_read_means"] = "These files could not be opened, are damaged (no Godot scene or resource is in them), or are too large to look into. Nothing is known about their references."
 	if not (found["outdated"] as Array).is_empty():
 		out["outdated_count"] = found["outdated"].size()
 		out["outdated"] = found["outdated"].slice(0, 20)
@@ -140,6 +158,9 @@ func _references_of(path: String) -> Array:
 	var ext := path.get_extension().to_lower()
 	var out: Array = []
 	if ext in BINARY_RESOURCES:
+		if not _is_binary_resource(path):
+			_not_read.append(path)
+			return out
 		for dep in ResourceLoader.get_dependencies(path):
 			var parts := dep.split("::")
 			var uid := parts[0] if parts[0].begins_with("uid://") else ""
@@ -149,34 +170,126 @@ func _references_of(path: String) -> Array:
 	if not (ext in TEXT_RESOURCES or ext in CODE):
 		return out
 	var lines := _lines_to_search(path, ext in TEXT_RESOURCES)
-	var comment := "#" if ext == "gd" else "//"
+	var quotes := {}
+	var code := ""
+	var parents := {}  # where the path behind an extends begins
+	if ext in CODE:
+		code = "\n".join(lines)
+		# Most scripts name no file at all. This is much quicker than what follows.
+		if not code.contains("://") and _may_load.search(code) == null:
+			return out
+		# What stands in a comment is not loaded. Everything else keeps its place.
+		code = code_without_comments(code, "#" if ext == "gd" else "//")
+		lines = code.split("\n")
+		quotes = _quotes_of(code, ext)
+		out.append_array(_short_references(path, code, quotes))
+		for m: RegExMatch in _extends.search_all(code) if ext == "gd" and _may_extend.search(code) != null else []:
+			parents[m.get_end()] = true
+	var line_start := 0
+	var next_start := 0
 	for i in lines.size():
 		var line := lines[i]
+		line_start = next_start
+		next_start += line.length() + 1
 		if ext in TEXT_RESOURCES:
-			if _header.search(line) == null:
+			var tag := _tag.search(line) if line.strip_edges().begins_with("[ext_resource") else null
+			if tag == null:
 				continue
 			var ref := {"kind": "ext_resource", "path": "", "uid": "", "type": "", "line": i + 1}
-			for m in _attribute.search_all(line):
+			for m in _attribute.search_all(tag.get_string()):
 				ref[m.get_string(1)] = m.get_string(2).c_unescape()
 			out.append(ref)
 			continue
-		if not line.contains("://") or line.strip_edges().begins_with(comment):
+		if not line.contains("://"):
 			continue
 		for m in _code_path.search_all(line):
 			var written := m.get_string(1) if not m.get_string(1).is_empty() else m.get_string(2)
-			var target := written.c_unescape()
-			# A folder, or a path put together at run time, is not a file.
-			if target.begins_with("res://") and (target.get_extension().is_empty() or target.contains("%") or target.contains("{") or target.contains("*")):
-				continue
+			var raw := m.get_start() > 0 and line[m.get_start() - 1] in ["r", "@"]
+			var target := written if raw else written.c_unescape()
 			# Only what is handed to one of these is surely a file to load; a plain
 			# string may be a key, or name a file the game writes later.
-			var strict := _loads.search(line.left(m.get_start())) != null
+			var loads := _loads.search(line.left(m.get_start()))
+			var parent := parents.has(line_start + m.get_start())
+			var strict := parent or (quotes.has(line_start + m.get_start()) and loads != null and _other_load.search(line.left(m.get_start())) == null)
+			# load("res://level%d.tscn" % i) is put together at run time; a name that
+			# is all there is to it may have a % in it.
+			strict = strict and (parent or not loads.get_string().contains("(") or _ends_there.search(code.substr(line_start + m.get_end(), 200)) != null)
+			if target.begins_with("res://") and not (_names_a_file(target) or (strict and not target.get_extension().is_empty())):
+				continue
 			var ref := {"kind": "code" if strict else "string", "path": "", "uid": "", "type": "", "line": i + 1}
 			ref["uid" if target.begins_with("uid://") else "path"] = target
+			if parent:
+				ref["as"] = "extends"
 			ref["column"] = m.get_start() + 2  # of the path, after the quote
 			ref["length"] = written.length()
 			out.append(ref)
 	return out
+
+
+## Not a folder, and not a path put together at run time.
+func _names_a_file(path: String) -> bool:
+	return not (path.get_extension().is_empty() or path.contains("%") or path.contains("{") or path.contains("*"))
+
+
+## Where the string literals of a script begin. A path whose quote is not one of
+## them stands in a longer text, such as a help text with an example, or in the {}
+## of a C# string: nothing is decided about those without the caller.
+func _quotes_of(code: String, ext: String) -> Dictionary:
+	var out := {}
+	var strings := STRINGS_IN_GDSCRIPT if ext == "gd" else "@\"(?:\"\"|[^\"])*\"|(\"{3,})[\\s\\S]*?\\1|" + STRINGS_IN_CODE
+	for m: RegExMatch in RegEx.create_from_string(strings).search_all(code):
+		out[m.get_start() + (1 if code[m.get_start()] == "@" else 0)] = true
+	return out
+
+
+## preload("beside.png") and the like, which start at the folder of the file itself,
+## and load("folder/file.png"), which starts at res://. `path` is the complete one, `written` what
+## stands in the file.
+func _short_references(file: String, code: String, quotes: Dictionary) -> Array:
+	var out: Array = []
+	var ext := file.get_extension().to_lower()
+	var ways: Array = []  # [matches, where the paths start]
+	match ext:
+		"gd": ways = [[resource_loads_in(code, true), "res://"], [_preloads.search_all(code) if code.contains("preload") or _may_extend.search(code) != null else [], file.get_base_dir()]]
+		"cs": ways = [[_csharp_loads.search_all(code), "res://"]]
+		_: ways = [[_includes.search_all(code), file.get_base_dir()]]
+	# What a variable holds is never quite sure.
+	var sure := {}
+	for m: RegExMatch in resource_loads_in(code, false) if ext == "gd" else []:
+		sure[m.get_start()] = true
+	for way: Array in ways:
+		var line := 1
+		var counted := 0
+		for m: RegExMatch in way[0]:
+			var group := 1 if m.get_start(1) >= 0 else 2
+			var written := m.get_string(group)
+			if written.is_empty() or written.begins_with("/") or written.get_extension().is_empty():
+				continue
+			var at := m.get_start(group)
+			if at > counted:
+				line += code.count("\n", counted, at)
+				counted = at
+			out.append({
+				"kind": "code" if quotes.has(at - 1) and (ext != "gd" or way != ways[0] or sure.has(m.get_start())) else "string", "uid": "", "type": "", "written": written,
+				"path": str(way[1]).path_join(path_in_code(code, m)).simplify_path(),
+				"line": line,
+				"column": at - code.rfind("\n", at - 1),
+				"length": written.length(),
+			})
+			if group == 2:
+				out[-1]["as"] = "extends"
+	return out
+
+
+## Godot writes its mark at the beginning and at the end, so a file that was cut
+## off is found as well.
+func _is_binary_resource(path: String) -> bool:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null or file.get_length() < 16:
+		return false
+	var mark := file.get_buffer(4).get_string_from_ascii()
+	file.seek_end(-4)
+	return mark in ["RSRC", "RSCC"] and file.get_buffer(4).get_string_from_ascii() == mark
 
 
 func _project_settings_references() -> Array:
@@ -320,6 +433,8 @@ func _repair_references(params: Dictionary) -> Dictionary:
 	var apply := optional_bool(params, "apply", false)
 	var only_chosen := params.has("fixes")
 	var scope := normalize_project_path(optional_string(params, "path", "res://"))
+	if not (DirAccess.dir_exists_absolute(scope) or FileAccess.file_exists(scope)):
+		return error_not_found("Path '%s'" % scope)
 	var chosen: Array = []
 	if params.has("fixes"):
 		var guard := require_dictionary_array(params, "fixes")
@@ -330,9 +445,23 @@ func _repair_references(params: Dictionary) -> Dictionary:
 			var to := normalize_project_path(str(fix.get("to", "")))
 			if from.is_empty() or not FileAccess.file_exists(to):
 				return error_invalid_params("fixes: each needs from (the path or uid as written) and to (an existing file); got '%s' -> '%s'" % [from, fix.get("to", "")])
-			chosen.append({"from": from, "to": to, "file": str(fix.get("file", ""))})
+			var file := str(fix.get("file", ""))
+			chosen.append({"from": from, "to": to, "file": "" if file.is_empty() else normalize_project_path(file), "fits": false})
 
 	var found := _scan(scope, optional_bool(params, "include_addons", false))
+	for fix: Dictionary in chosen:
+		var paths: Array = []  # preload("a.png") and load("a.png") may be two files
+		for ref: Dictionary in found["broken"]:
+			if fix["from"] != ref.get("written", "") or not _is_meant(fix, ref) or ref["path"] in paths:
+				continue
+			# Where another fix names the file itself, that one counts.
+			if not fix["file"].is_empty() or not chosen.any(func(other: Dictionary) -> bool: return not other["file"].is_empty() and _is_meant(other, ref)):
+				paths.append(ref["path"])
+		if paths.size() > 1:
+			return error_invalid_params("Nothing was changed: '%s' means different files: %s. Pass one of these as from." % [fix["from"], ", ".join(PackedStringArray(paths))])
+	_planned = {}
+	_planned_files = 0
+	_built_on_read = {}
 	var edits := {}  # file -> [{ref, to}]
 	var undecided: Array = []
 	var reimport: Array = []
@@ -342,19 +471,30 @@ func _repair_references(params: Dictionary) -> Dictionary:
 				reimport.append(ref["path"])
 			continue
 		var to := ""
-		for fix: Dictionary in chosen:
-			if fix["from"] in [ref["path"], ref["uid"]] and (fix["file"].is_empty() or fix["file"] == ref["file"]):
-				to = fix["to"]
+		var meant: Array = chosen.filter(func(fix: Dictionary) -> bool: return _is_meant(fix, ref))
+		if meant.any(func(fix: Dictionary) -> bool: return not fix["file"].is_empty()):  # it says more than one for all files
+			for fix: Dictionary in meant:
+				fix["beaten"] = true  # looked at only if it fits nowhere else
+			meant = meant.filter(func(fix: Dictionary) -> bool: return not fix["file"].is_empty())
+		for fix: Dictionary in meant:
+			if not to.is_empty() and to != fix["to"]:
+				return error_invalid_params("Nothing was changed: two fixes say something different for %s in %s, line %s: %s and %s" % [ref["path"] if not str(ref["path"]).is_empty() else ref["uid"], ref["file"], ref.get("line", "?"), to, fix["to"]])
+			to = fix["to"]
+			fix["fits"] = true
 		if to.is_empty() and not only_chosen and ref["kind"] != "string":
 			var sure: Array = ref["candidates"].filter(func(c: Dictionary) -> bool: return c["evidence"] in ["git_rename", "letter_case", "same_name"])
 			# Several candidates, only a vague one, or a string that may not be
-			# a reference at all: that is for a person.
-			if sure.size() == 1 and ref["candidates"].size() == 1 and not _incomplete:
+			# a reference at all: that is for a person. So is one that would lead
+			# a file back to itself.
+			if sure.size() == 1 and ref["candidates"].size() == 1 and not _incomplete and not _makes_a_ring(ref, sure[0], edits):
 				to = sure[0]["path"]
 		if not to.is_empty() and _too_large(ref["file"]):
 			ref["note"] = "This file is too large to rewrite here. Change the line in a text editor: %s -> %s" % [ref["path"], to]
 			to = ""
-		if to.is_empty() or str(ref["file"]).get_extension().to_lower() in BINARY_RESOURCES:
+		if str(ref["file"]).get_extension().to_lower() in BINARY_RESOURCES:
+			ref["note"] = "This file is binary and is not rewritten here. Open it in Godot, choose %s there and save it." % ("the right file" if to.is_empty() else to)
+			to = ""
+		if to.is_empty():
 			undecided.append(ref)
 		else:
 			if not edits.has(ref["file"]):
@@ -370,7 +510,29 @@ func _repair_references(params: Dictionary) -> Dictionary:
 					edits[ref["file"]] = []
 				edits[ref["file"]].append({"ref": ref, "to": ref["now_at"]})
 
+	var without: Array = chosen.filter(func(fix: Dictionary) -> bool: return not fix["fits"]).map(func(fix: Dictionary) -> Dictionary:
+		var one := {"from": fix["from"], "to": fix["to"], "why": "No broken reference to this in %s" % (fix["file"] if not fix["file"].is_empty() else scope)}
+		if not fix["file"].is_empty():
+			one["file"] = fix["file"]
+		if fix["file"] in _not_read:
+			one["why"] = "This file could not be looked into: it is damaged, or too large."
+		elif fix.has("beaten"):
+			one["why"] = "Another fix names the file itself, and that one goes first."
+		elif found["outdated"].any(func(ref: Dictionary) -> bool: return _is_meant(fix, ref)):
+			one["why"] = "The reference still works by its UID. repair_references without fixes updates the path. In a binary file, opening and saving it in Godot does."
+		elif found["broken"].any(func(ref: Dictionary) -> bool: return ref["problem"] == "not_imported" and _is_meant(fix, ref)):
+			one["why"] = "The file is there, but its import failed. repair_references without fixes imports it again; get_editor_errors says what is wrong with it."
+		return one)
+	if not chosen.is_empty() and without.size() == chosen.size():
+		return error(-32602, "Nothing was changed. None of the fixes fits: %s" % "; ".join(without.map(func(one: Dictionary) -> String: return "'%s' -> '%s': %s" % [one["from"], one["to"], one["why"]])), {
+			"suggestion": "find_broken_references lists what is broken. from is the path or the uid as it is there." \
+					+ ("" if _not_read.is_empty() else " Not looked into, because they are damaged or too large: %s." % ", ".join(PackedStringArray(_not_read.slice(0, 20)))) \
+					+ (" " + INCOMPLETE_NOTE if _incomplete else ""),
+		})
+
 	var out := {"applied": false, "changes": [], "undecided": undecided}
+	if not without.is_empty():
+		out["fixes_without_effect"] = without
 	if _incomplete:
 		out["incomplete"] = INCOMPLETE_NOTE
 	if not _not_read.is_empty():
@@ -393,6 +555,9 @@ func _repair_references(params: Dictionary) -> Dictionary:
 		out["will_reimport" if not apply else "reimported"] = reimport
 	if edits.is_empty() and reimport.is_empty():
 		out["next"] = "Nothing to change." if undecided.is_empty() else "Nothing can be decided without you: pass fixes with the candidate you want."
+		var with_note := undecided.filter(func(ref: Dictionary) -> bool: return ref.has("note")).size()
+		if with_note > 0 and (with_note == undecided.size() or not chosen.is_empty()):
+			out["next"] = "Nothing was changed: see the note of each undecided one."
 		return success(out)
 	if not apply:
 		out["next"] = "Nothing has been written. Check the diff, then call again with apply: true."
@@ -456,6 +621,82 @@ func _blocked(files: Array) -> Dictionary:
 	return {}
 
 
+## Would a script become its own parent, a scene part of itself, a shader include
+## itself, directly or through others? `edits` are the changes decided so far.
+func _makes_a_ring(ref: Dictionary, candidate: Dictionary, edits: Dictionary) -> bool:
+	if not _is_built_on(ref):
+		# Loading itself is fine when it has been renamed; a name alone says little.
+		return candidate["path"] == ref["file"] and candidate["evidence"] == "same_name"
+	# Upper and lower case are one on Windows and macOS; on Linux this asks a
+	# person once too often.
+	for file: String in edits.keys().slice(_planned_files):
+		_planned[file.to_lower()] = _planned.get(file.to_lower(), []) + [edits[file]]
+	_planned_files = edits.size()
+	var seen := {}
+	var next: Array = [candidate["path"]]
+	while not next.is_empty():
+		var file: String = next.pop_back()
+		if file.to_lower() == str(ref["file"]).to_lower():
+			return true
+		if seen.has(file) or not FileAccess.file_exists(file):
+			continue
+		seen[file] = true
+		var built_on: Variant = _built_on(file)
+		if built_on == null:
+			return true  # nobody knows
+		for other: Dictionary in built_on:
+			var to: String = other["to"]
+			for of_file: Array in [edits[file]] if edits.has(file) else _planned.get(file.to_lower(), []):
+				for edit: Dictionary in of_file:
+					if str(edit["ref"]["path"]).to_lower() == str(other["path"]).to_lower() and edit["ref"].get("line") == other["line"] and edit["ref"].get("column") == other["column"]:
+						if not edits.has(file):  # perhaps another file: follow both
+							next.append(to.simplify_path())
+						to = edit["to"]
+			next.append(to.simplify_path())
+	return false
+
+
+## [{path, to, line, column}] of the files that one is made of, or null when it cannot
+## be read. Kept for the whole repair: many files may use the same one.
+func _built_on(file: String) -> Variant:
+	if _built_on_read.has(file):
+		return _built_on_read[file]
+	var unread := _not_read.duplicate()
+	var references := _references_of(file)
+	var readable := _not_read.size() == unread.size()
+	_not_read = unread
+	var out: Array = []
+	for ref: Dictionary in references:
+		ref["file"] = file
+		if _is_built_on(ref):
+			var by_uid := _uid_path(str(ref["uid"]))
+			out.append({"path": ref["path"], "to": str(ref["path"]) if by_uid.is_empty() else by_uid, "line": ref.get("line"), "column": ref.get("column")})
+	if readable and file.get_extension().to_lower() == "gd":
+		var base := _parent_class.search(code_without_comments(_text_of(file), "#"))
+		for entry: Dictionary in ProjectSettings.get_global_class_list() if base != null else []:
+			if entry["class"] == base.get_string(1):
+				out.append({"path": "", "to": entry["path"], "line": null, "column": null})
+	_built_on_read[file] = out if readable else null
+	return _built_on_read[file]
+
+
+## Is the file made of what it refers to here: parent script, scene, include?
+func _is_built_on(ref: Dictionary) -> bool:
+	match str(ref["file"]).get_extension().to_lower():
+		"tscn", "scn":
+			# A binary file may not say the type.
+			var path := _uid_path(str(ref["uid"]))
+			return ref["type"] == "PackedScene" or (path if not path.is_empty() else str(ref["path"])).get_extension().to_lower() in ["tscn", "scn"]
+		"gdshader", "gdshaderinc": return ref["kind"] == "code"
+		"gd": return ref.get("as") == "extends"
+	return false
+
+
+## Does a fix of the caller mean this reference?
+func _is_meant(fix: Dictionary, ref: Dictionary) -> bool:
+	return fix["from"] in [ref["path"], ref["uid"], ref.get("written", "")] and (fix["file"].is_empty() or fix["file"] == ref["file"])
+
+
 func _reason(e: Dictionary) -> String:
 	var ref: Dictionary = e["ref"]
 	var from := str(ref["path"]) if not str(ref["path"]).is_empty() else str(ref["uid"])
@@ -488,7 +729,8 @@ func _still_there(text: String, edits: Array) -> bool:
 		var end := at + int(ref["length"])
 		if end >= line.length() or not line[at - 1] in ['"', "'"] or line[end] != line[at - 1]:
 			return false
-		if not line.substr(at, int(ref["length"])).c_unescape() in [ref["path"], ref["uid"]]:
+		var now := line.substr(at, int(ref["length"]))
+		if not now in [ref["path"], ref.get("written", "")] and not now.c_unescape() in [ref["path"], ref["uid"], str(ref.get("written", "")).c_unescape()]:
 			return false
 	return true
 
@@ -505,17 +747,30 @@ func _edited(text: String, edits: Array) -> String:
 		var to: String = e["to"]
 		var uid := _uid_of(to)
 		if ref["kind"] == "ext_resource":
+			# What stands behind the tag is a remark.
+			var tag := _tag.search(line)
+			var rest := line.substr(tag.get_end())
+			line = tag.get_string()
 			if not str(ref["path"]).is_empty():
 				line = line.replace('path="%s"' % str(ref["path"]).c_escape(), 'path="%s"' % to.c_escape())
 			if not str(ref["uid"]).is_empty():
 				# A UID of the lost file would be wrong for the new one.
 				line = line.replace(' uid="%s"' % ref["uid"], "" if uid.is_empty() else ' uid="%s"' % uid)
+			line += rest
 		else:
 			var into := to if not str(ref["path"]).is_empty() or uid.is_empty() else uid
 			# Only this one: the same text elsewhere on the line may be a key.
 			var at := int(ref["column"]) - 1
 			var quote := line[at - 1]
-			line = line.left(at) + into.replace("\\", "\\\\").replace(quote, "\\" + quote) + line.substr(at + int(ref["length"]))
+			var before := line.left(at)
+			var prefix := line[at - 2] if at >= 2 else ""
+			if prefix == "@":  # C#: @"..."
+				into = into.replace("\"", "\"\"")
+			elif prefix != "r" or into.contains(quote) or into.contains("\\"):
+				if prefix == "r":  # r"..." cannot hold these
+					before = line.left(at - 2) + quote
+				into = into.replace("\\", "\\\\").replace(quote, "\\" + quote)
+			line = before + into + line.substr(at + int(ref["length"]))
 		lines[i] = line
 	return "\n".join(lines)
 
@@ -630,9 +885,11 @@ func _save_settings(settings: Dictionary, to: String) -> Error:
 		for key: String in settings:
 			if str(written.get_value(key.get_slice("/", 0), key.substr(key.find("/") + 1), "")) != str(settings[key][to]):
 				err = ERR_FILE_CANT_WRITE
-	if err != OK:
-		for key: String in settings:
+	for key: String in settings:
+		if err != OK:
 			ProjectSettings.set_setting(key, now[key])
+		else:
+			_last_written["res://project.godot#" + key] = var_to_str(ProjectSettings.get_setting(key))
 	return err
 
 
@@ -699,10 +956,18 @@ func _undo(id: String) -> Dictionary:
 	var failed := _restore(backup, id)
 	if not failed.is_empty():
 		return error_internal("Could not put back: %s. The others are as before. Their old text is in %s; this undo can be repeated." % [", ".join(PackedStringArray(failed)), BACKUP_ROOT.path_join(id)])
+	for path: String in files:
+		_last_written[path] = FileAccess.get_sha256(path)
 	var restored := files.duplicate()
 	for key: String in settings:
 		restored.append("project.godot: " + key)
 	return success({"restored": restored, "verified": await _refresh_and_verify(files, [])})
+
+
+## Does every bracket and every "name = " have its other side?
+func _is_complete(properties: String) -> bool:
+	var bare := _texts.sub(properties, "0", true).strip_edges()
+	return bare.count("(") == bare.count(")") and bare.count("[") == bare.count("]") and bare.count("{") == bare.count("}") and not bare.ends_with("=") and not bare.ends_with(",")
 
 
 func _text_of(path: String) -> String:
@@ -727,9 +992,44 @@ func _lines_to_search(path: String, only_head: bool) -> PackedStringArray:
 	if not only_head:
 		return file.get_as_text().split("\n")
 	var out := PackedStringArray()
+	var head := ""  # the first tag, which says what the file is
+	var whole := true
 	while not file.eof_reached():
 		var line := file.get_line()
-		if line.begins_with("[node") or line.begins_with("[sub_resource") or line.begins_with("[resource"):
-			break
 		out.append(line)
+		if not line.strip_edges().begins_with("["):
+			if head.is_empty() and not (line.strip_edges().is_empty() or line.strip_edges().begins_with(";")):
+				break
+			continue
+		var tag := line.strip_edges(true, false)
+		var more := 0
+		while _tag.search(tag) == null and not file.eof_reached() and more < 100:
+			line = file.get_line()
+			out.append(line)
+			tag += "\n" + line
+			more += 1
+		# A reference over several lines is not read here.
+		if _tag.search(tag) == null or (more > 0 and tag.begins_with("[ext_resource")):
+			whole = false
+			break
+		if head.is_empty():
+			head = tag
+			if not (tag.begins_with("[gd_scene") or tag.begins_with("[gd_resource")):
+				whole = false
+				break
+		elif not tag.begins_with("[ext_resource"):
+			break
+	# The rest is not read. A file that was cut off may end within a tag or a string.
+	# A resource has its own section behind those of the others it uses.
+	if whole and file.get_length() <= MAX_FILE_BYTES:
+		var text := FileAccess.get_file_as_string(path)
+		var tags := _any_tag.search_all(text)
+		if not tags.is_empty():
+			var end := text.substr((tags[-1] as RegExMatch).get_start())
+			whole = not end.begins_with("\"") and _tag.search(end) != null and _is_complete(end)
+		if head.begins_with("[gd_resource"):
+			whole = whole and tags.any(func(m: RegExMatch) -> bool: return m.get_string().strip_edges() == "[resource")
+	if not whole or head.is_empty():
+		_not_read.append(path)
+		return PackedStringArray()
 	return out

@@ -435,6 +435,9 @@ func _find_and_dismiss_dialogs(node: Node) -> void:
 			return
 		if not dialog.exclusive:
 			return
+		# A question that only the user may answer (the History tab of the panel).
+		if dialog.has_meta("mcp_ask_user"):
+			return
 		# Get dialog title/text for logging
 		var title := dialog.title
 		var text := dialog.dialog_text
@@ -479,6 +482,8 @@ func _clear_session_ipc_files() -> void:
 				base_script.remove_ipc_file_if_owned(d.path_join(f))
 			elif (f.begins_with("mcp_input_commands.tmp_") or f.begins_with("mcp_game_request.tmp_")) and f.contains(own_tmp):
 				dir.remove(f)
+			elif f == "mcp_game_view_%d" % OS.get_process_id():
+				dir.remove(f)  # the size of the game that is gone
 
 
 func _cleanup_temp_files() -> void:

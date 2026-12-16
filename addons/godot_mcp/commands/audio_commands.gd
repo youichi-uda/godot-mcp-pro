@@ -125,8 +125,10 @@ func _guard_layout() -> Dictionary:
 	if path.is_empty():
 		return error_not_found("The bus layout file '%s' (project setting audio/buses/default_bus_layout)" % ProjectSettings.get_setting("audio/buses/default_bus_layout", ""), "Set it to a file, for example res://default_bus_layout.tres, with set_project_setting.")
 	var blocked := guard_writable(path)
-	if not blocked.is_empty() or not FileAccess.file_exists(path):
+	if not blocked.is_empty():
 		return blocked
+	if not FileAccess.file_exists(path):
+		return _save_pending(path, AudioBusLayout.new())
 	var layout := _load_layout(path)
 	if layout == null:
 		return error_conflict("Nothing was changed. '%s' cannot be read as an audio bus layout, and saving would replace it." % path, {
@@ -135,11 +137,31 @@ func _guard_layout() -> Dictionary:
 	var known := _bus_names()
 	var unknown := _names_in_layout(layout).filter(func(bus: String) -> bool: return not bus in known)
 	if unknown.is_empty() and _holds_our_buses(path, layout):
-		return {}
+		return _save_pending(path, layout)
 	var what := "has other values than the buses in the editor (another program changed the file, or a script the buses)" if unknown.is_empty() else "has buses that the editor does not: %s" % ", ".join(unknown)
 	return error_conflict("Nothing was changed. '%s' %s. Saving would drop them." % [path, what], {
 		"suggestion": "To take them over, run in execute_editor_script: AudioServer.set_bus_layout(ResourceLoader.load(\"%s\", \"\", ResourceLoader.CACHE_MODE_IGNORE)). If they are not wanted, delete the file." % path,
 	})
+
+
+## The buses may have been changed in the Audio panel and not be saved (Godot does
+## it 0.8 seconds later, 4.8 not at all by itself). The tool saves them with its own
+## change, so they are saved alone first: then a checkpoint has the user's values.
+func _save_pending(path: String, saved: AudioBusLayout) -> Dictionary:
+	var pending := not same_content(AudioServer.generate_bus_layout(), saved)
+	var is_new := not pending and not FileAccess.file_exists(path)
+	if pending:
+		var failed := _save_layout()
+		if not failed.is_empty():
+			return failed
+	var checkpoints: Variant = get_parent().get("checkpoints")
+	var why: String = checkpoints.keep_for_person(path) if checkpoints != null else ""
+	if not why.is_empty():
+		return error_conflict("The buses had changes that were not saved. Those are in '%s' now, but your change was not made, because it could not be undone later: %s" % [path, why], {"suggestion": "Tell the user, then try again."})
+	# Copying takes a moment, also when nothing was pending.
+	if FileAccess.file_exists(path) if is_new else FileAccess.get_md5(path) != _layout_md5:
+		return error_conflict("Another program wrote '%s' just now. Your change was not made." % path, {"suggestion": "Look at the buses with get_audio_bus_layout and at the file, then try again."})
+	return {}
 
 
 func _names_in_layout(layout: AudioBusLayout) -> Array:

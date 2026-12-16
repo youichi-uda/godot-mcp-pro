@@ -46,6 +46,7 @@ var _monitor_timeline: Array = []  # Array of sample dicts
 var _watch_nodes: Array = []  # Array of node paths being watched
 var _watch_signal_filter: Array = []  # Optional signal name filter
 var _watch_log: Array = []  # Array of {time_ms, node, signal, args}
+var _watch_warnings: Array = []
 var _watch_start_msec: int = 0
 var _watch_duration_ms: int = 5000
 var _watch_connections: Array = []  # Array of {node, signal, callable} for cleanup
@@ -243,6 +244,11 @@ func _cmd_get_scene_tree(params: Dictionary) -> void:
 	var type_filter: String = params.get("type_filter", "")
 	var named_only: bool = params.get("named_only", false)
 
+	var type_problem := _type_problem(type_filter)
+	if not type_problem.is_empty():
+		_write_response({"error": type_problem})
+		return
+
 	var has_filter: bool = not script_filter.is_empty() or not type_filter.is_empty() or named_only
 
 	if has_filter:
@@ -312,7 +318,7 @@ func _build_filtered_node_tree(node: Node, max_depth: int, script_filter: String
 func _node_matches_filter(node: Node, script_filter: String, type_filter: String, named_only: bool) -> bool:
 	if named_only and (node.name as String).begins_with("@"):
 		return false
-	if not type_filter.is_empty() and not node.is_class(type_filter):
+	if not type_filter.is_empty() and not _is_type(node, type_filter):
 		return false
 	if not script_filter.is_empty():
 		var script: Script = node.get_script()
@@ -615,17 +621,20 @@ func _cmd_watch_signals(params: Dictionary) -> void:
 	_watch_signal_filter = params.get("signal_filter", []) if params.has("signal_filter") and params["signal_filter"] is Array else []
 	_watch_duration_ms = clampi(params.get("duration_ms", 5000), 500, 30000)
 	_watch_log.clear()
+	_watch_warnings.clear()
 	_watch_connections.clear()
 	_watch_nodes = node_paths
 
 	# Connect to signals on each node
 	var connected_count: int = 0
-	for node_path_str: String in node_paths:
+	for path_value: Variant in node_paths:
+		var node_path_str := str(path_value)
 		var node := get_node_or_null(NodePath(node_path_str))
 		if node == null:
-			_watch_log.append({"warning": "Node not found: %s" % node_path_str})
+			_watch_warnings.append("Node not found: %s" % node_path_str)
 			continue
 
+		var before := connected_count
 		for sig_info: Dictionary in node.get_signal_list():
 			var sig_name: String = sig_info["name"]
 			# Apply filter if specified
@@ -645,9 +654,11 @@ func _cmd_watch_signals(params: Dictionary) -> void:
 				node.connect(sig_name, cb)
 				_watch_connections.append({"node": node, "signal": sig_name, "callable": cb})
 				connected_count += 1
+		if connected_count == before:
+			_watch_warnings.append("%s has no signal that matches signal_filter" % node_path_str)
 
-	if connected_count == 0 and _watch_log.is_empty():
-		_write_response({"error": "No signals connected. Check node_paths and signal_filter."})
+	if connected_count == 0:
+		_write_response({"error": "Nothing can be watched. %s" % "; ".join(PackedStringArray(_watch_warnings))})
 		return
 
 	_watch_start_msec = Time.get_ticks_msec()
@@ -714,13 +725,16 @@ func _finish_watch_signals() -> void:
 	_watch_connections.clear()
 
 	_state = State.IDLE
-	_write_response({
+	var response := {
 		"node_paths": _watch_nodes,
 		"signal_filter": _watch_signal_filter,
 		"duration_ms": _watch_duration_ms,
 		"events": _watch_log,
 		"event_count": _watch_log.size(),
-	})
+	}
+	if not _watch_warnings.is_empty():
+		response["warnings"] = _watch_warnings.duplicate()
+	_write_response(response)
 	_watch_log.clear()
 
 
@@ -1026,9 +1040,13 @@ func _cmd_get_autoload(params: Dictionary) -> void:
 		_write_response({"error": "'name' is required"})
 		return
 
+	var autoloads := PackedStringArray()
+	for setting: Dictionary in ProjectSettings.get_property_list():
+		if str(setting["name"]).begins_with("autoload/"):
+			autoloads.append(str(setting["name"]).trim_prefix("autoload/"))
 	var node := get_node_or_null(NodePath("/root/" + autoload_name))
-	if node == null:
-		_write_response({"error": "Autoload not found: %s" % autoload_name})
+	if not autoload_name in autoloads or node == null:
+		_write_response({"error": "Autoload not found: %s.%s The project's autoloads: %s" % [autoload_name, " /root/%s is an ordinary node, see get_game_node_properties." % autoload_name if node != null else "", ", ".join(autoloads) if not autoloads.is_empty() else "none"]})
 		return
 
 	var result := {
@@ -1075,9 +1093,46 @@ func _cmd_batch_get_properties(params: Dictionary) -> void:
 
 # ── find_ui_elements ─────────────────────────────────────────────────────────
 
+const UI_TYPES: Array[String] = ["Button", "CheckBox", "OptionButton", "Label", "RichTextLabel", "LineEdit", "TextEdit", "HSlider", "VSlider"]
+
+
+## The engine class behind a type name, which may be a class_name of the project;
+## "" when there is no such type.
+func _native_class(type: String) -> String:
+	if ClassDB.class_exists(type):
+		return type
+	for one: Dictionary in ProjectSettings.get_global_class_list():
+		if str(one["class"]) == type:
+			return str(one["base"]) if ClassDB.class_exists(one["base"]) else _native_class(one["base"])
+	return ""
+
+
+func _type_problem(type: String) -> String:
+	return "There is no type '%s'" % type if not type.is_empty() and _native_class(type).is_empty() else ""
+
+
+func _is_type(node: Node, type: String) -> bool:
+	if node.is_class(type):
+		return true
+	var script: Script = node.get_script()
+	while script != null:
+		if str(script.get_global_name()) == type:
+			return true
+		script = script.get_base_script()
+	return false
+
+
 func _cmd_find_ui_elements(params: Dictionary) -> void:
 	# From the root: an autoload can have an interface as well.
 	var type_filter: String = params.get("type_filter", "")
+	var problem := _type_problem(type_filter)
+	if problem.is_empty() and not type_filter.is_empty() and not UI_TYPES.any(func(known: String) -> bool:
+		var native := _native_class(type_filter)
+		return ClassDB.is_parent_class(known, native) or ClassDB.is_parent_class(native, known)):
+		problem = "This tool does not list nodes of type %s" % type_filter
+	if not problem.is_empty():
+		_write_response({"error": "%s. Types it lists: %s" % [problem, ", ".join(UI_TYPES)]})
+		return
 	var elements: Array = []
 	_find_ui_recursive(get_tree().root, type_filter, elements)
 	_write_response({"elements": elements, "count": elements.size()})
@@ -1138,7 +1193,7 @@ func _find_ui_recursive(node: Node, type_filter: String, results: Array) -> void
 			include = true
 
 		if include:
-			if not type_filter.is_empty() and not ctrl.is_class(type_filter):
+			if not type_filter.is_empty() and not _is_type(ctrl, type_filter):
 				pass  # Skip non-matching types
 			else:
 				# Where it is on the screen, also with a camera or a moved layer.
@@ -1414,8 +1469,12 @@ func _cmd_find_nearby_nodes(params: Dictionary) -> void:
 	elif position_param is Dictionary:
 		var dict: Dictionary = position_param
 		origin = Vector3(float(dict.get("x", 0)), float(dict.get("y", 0)), float(dict.get("z", 0)))
-	elif position_param == null:
+	else:
 		_write_response({"error": "'position' is required (node_path string or {x,y,z} object)"})
+		return
+	var type_problem := _type_problem(type_filter)
+	if not type_problem.is_empty():
+		_write_response({"error": type_problem})
 		return
 
 	var root := get_tree().current_scene
@@ -1433,15 +1492,20 @@ func _cmd_find_nearby_nodes(params: Dictionary) -> void:
 	)
 
 	# Limit results
-	if candidates.size() > max_results:
-		candidates.resize(max_results)
+	var total := candidates.size()
+	if total > max_results:
+		candidates.resize(maxi(max_results, 0))
 
-	_write_response({
+	var response := {
 		"origin": {"x": origin.x, "y": origin.y, "z": origin.z},
 		"radius": radius,
 		"nodes": candidates,
 		"count": candidates.size(),
-	})
+		"total": total,
+	}
+	if total > candidates.size():
+		response["truncated"] = true
+	_write_response(response)
 
 
 func _find_nearby_recursive(node: Node, origin: Vector3, radius: float, type_filter: String, group_filter: String, results: Array) -> void:
@@ -1462,7 +1526,7 @@ func _find_nearby_recursive(node: Node, origin: Vector3, radius: float, type_fil
 		if dist <= radius:
 			# Apply filters
 			var passes := true
-			if not type_filter.is_empty() and not node.is_class(type_filter):
+			if not type_filter.is_empty() and not _is_type(node, type_filter):
 				passes = false
 			if not group_filter.is_empty() and not node.is_in_group(group_filter):
 				passes = false
@@ -1531,9 +1595,10 @@ func _cmd_navigate_to(params: Dictionary) -> void:
 	var camera_path: String = params.get("camera_path", "")
 	var camera: Camera3D = null
 	if not camera_path.is_empty():
-		var cam_node := get_node_or_null(NodePath(camera_path))
-		if cam_node is Camera3D:
-			camera = cam_node
+		camera = get_node_or_null(NodePath(camera_path)) as Camera3D
+		if camera == null:
+			_write_response({"error": "Camera not found, or not a Camera3D: %s" % camera_path})
+			return
 	else:
 		# Auto-detect: find Camera3D in scene
 		camera = get_viewport().get_camera_3d()
@@ -1575,14 +1640,14 @@ func _cmd_navigate_to(params: Dictionary) -> void:
 
 	# Estimate walk duration (rough: assume ~5 units/sec movement speed)
 	var move_speed: float = float(params.get("move_speed", 5.0))
-	var estimated_duration := distance / move_speed if move_speed > 0 else 0.0
+	var estimated_duration := distance / move_speed
 
 	# Convert yaw delta to approximate mouse relative_x pixels
 	# Typical: 400px mouse movement ≈ PI radians
 	var mouse_sensitivity_scale: float = 400.0 / PI
 	var suggested_mouse_x := -camera_yaw_delta * mouse_sensitivity_scale
 
-	_write_response({
+	var response := {
 		"distance": snappedf(distance, 0.01),
 		"world_direction": {
 			"x": snappedf(world_dir.x, 0.01),
@@ -1601,7 +1666,10 @@ func _cmd_navigate_to(params: Dictionary) -> void:
 		"estimated_duration": snappedf(estimated_duration, 0.1),
 		"player_position": {"x": snappedf(player_pos.x, 0.01), "y": snappedf(player_pos.y, 0.01), "z": snappedf(player_pos.z, 0.01)},
 		"target_position": {"x": snappedf(target_pos.x, 0.01), "y": snappedf(target_pos.y, 0.01), "z": snappedf(target_pos.z, 0.01)},
-	})
+	}
+	if camera == null:
+		response["warning"] = "The game has no active Camera3D, so the keys and the rotation could not be worked out."
+	_write_response(response)
 
 
 # ── move_to ───────────────────────────────────────────────────────────────────
@@ -1639,9 +1707,10 @@ func _cmd_move_to(params: Dictionary) -> void:
 	_moveto_camera_pivot = null
 	var camera_path: String = params.get("camera_path", "")
 	if not camera_path.is_empty():
-		var cam_node := get_node_or_null(NodePath(camera_path))
-		if cam_node is Node3D:
-			_moveto_camera_pivot = cam_node as Node3D
+		_moveto_camera_pivot = get_node_or_null(NodePath(camera_path)) as Node3D
+		if _moveto_camera_pivot == null:
+			_write_response({"error": "Camera not found, or not a Node3D: %s" % camera_path})
+			return
 	else:
 		# Auto-detect: look for SpringArm3D child of player
 		for child in _moveto_player.get_children():
@@ -1693,6 +1762,11 @@ func _cmd_move_to(params: Dictionary) -> void:
 		_inject_key(KEY_SHIFT, true)
 
 
+## How far the target may be above or below the player's origin: one of them is
+## often on the ground and the other in the middle of a figure.
+const MOVETO_HEIGHT := 2.0
+
+
 func _process_move_to(delta: float) -> void:
 	# Check for abort (new command arrived)
 	if FileAccess.file_exists(REQUEST_PATH):
@@ -1717,9 +1791,13 @@ func _process_move_to(delta: float) -> void:
 	var flat_target := Vector3(_moveto_target.x, player_pos.y, _moveto_target.z)
 	var dist := player_pos.distance_to(flat_target)
 
-	# Arrival check (XZ distance only, ignore Y)
+	# Walking ends when the player is over or under the target.
 	if dist <= _moveto_arrival_radius:
-		_finish_move_to(true, "Arrived")
+		var higher := _moveto_target.y - player_pos.y
+		if absf(higher) <= maxf(_moveto_arrival_radius, MOVETO_HEIGHT):
+			_finish_move_to(true, "Arrived")
+		else:
+			_finish_move_to(false, "The player stands %s the target, which is %.1f m %s. Walking cannot get it closer." % ["below" if higher > 0.0 else "above", absf(higher), "higher" if higher > 0.0 else "lower"])
 		return
 
 	# Rotate camera pivot toward target
@@ -1804,6 +1882,9 @@ func _release_all_keys() -> void:
 # ── Recording ────────────────────────────────────────────────────────────────
 
 func _cmd_start_recording(_params: Dictionary) -> void:
+	if _recording:
+		_write_response({"error": "A recording is already running, for %.1f s and with %d events so far. It goes on. Call stop_recording to get it before you start another one." % [(Time.get_ticks_msec() - _recording_start_msec) / 1000.0, _recording_events.size()]})
+		return
 	_recording_events.clear()
 	_recording_start_msec = Time.get_ticks_msec()
 	_recording = true
@@ -1812,6 +1893,9 @@ func _cmd_start_recording(_params: Dictionary) -> void:
 
 
 func _cmd_stop_recording(_params: Dictionary) -> void:
+	if not _recording:
+		_write_response({"error": "Nothing is being recorded. Call start_recording first; a recording also ends when the game does."})
+		return
 	set_process_input(false)
 	_recording = false
 	var events := _recording_events.duplicate()
@@ -1824,6 +1908,12 @@ func _cmd_stop_recording(_params: Dictionary) -> void:
 	})
 
 
+func _flush_input() -> void:
+	if repro != null:
+		repro.note_flush()
+	Input.flush_buffered_events()
+
+
 func _cmd_replay_recording(params: Dictionary) -> void:
 	_pending_command = false  # Async command — don't trigger crash recovery
 	var events: Array = params.get("events", [])
@@ -1833,7 +1923,12 @@ func _cmd_replay_recording(params: Dictionary) -> void:
 
 	var speed: float = params.get("speed", 1.0)
 
+	# Other input of this frame must reach the game in its own time, not with the
+	# flushes below: at the beginning of a frame nothing waits in the buffer.
+	await get_tree().process_frame
 	var start_msec := Time.get_ticks_msec()
+	var not_there := {}  # actions that the Input Map did not have at their moment
+	var skipped := 0
 	for event_data: Dictionary in events:
 		var delay_ms: int = event_data.get("time_ms", 0)
 		var adjusted_delay := int(delay_ms / speed)
@@ -1841,15 +1936,29 @@ func _cmd_replay_recording(params: Dictionary) -> void:
 		while Time.get_ticks_msec() - start_msec < adjusted_delay:
 			await get_tree().process_frame
 
+		if event_data.get("type") == "action" and not InputMap.has_action(str(event_data.get("action", ""))):
+			not_there[str(event_data.get("action", ""))] = true
+			skipped += 1
+			continue
 		var event := _reconstruct_event(event_data)
 		if event != null:
 			_inject_event(event)
+			# Each one arrives at once: it may be what makes the next action.
+			_flush_input()
 
-	_write_response({
+	var names := "', '".join(PackedStringArray(not_there.keys()))
+	if skipped == events.size():
+		_write_response({"error": "Nothing was replayed: the game's Input Map has no action '%s'" % names})
+		return
+	var answer := {
 		"replayed": true,
-		"event_count": events.size(),
+		"event_count": events.size() - skipped,
 		"speed": speed,
-	})
+	}
+	if skipped > 0:
+		answer["events_skipped"] = skipped
+		answer["warning"] = "%d events were skipped: the game's Input Map had no action '%s' at their moment." % [skipped, names]
+	_write_response(answer)
 
 
 func _input(event: InputEvent) -> void:

@@ -79,6 +79,9 @@ func _repro_record(params: Dictionary) -> Dictionary:
 			scene = root.scene_file_path
 	if not FileAccess.file_exists(scene):
 		return error_not_found("Scene '%s'" % scene)
+	var problem := MainLoopCheck.play_problem(self)
+	if not problem.is_empty():
+		return error(-32000, problem)
 
 	var dir := ROOT.path_join(repro_name)
 	# Left when an earlier overwrite could not put the old recording back.
@@ -216,7 +219,7 @@ func _repro_finish(params: Dictionary) -> Dictionary:
 	var dir := ROOT.path_join(repro_name)
 	var meta := _load_meta(dir)
 	if meta.is_empty():
-		return error_not_found("Recording '%s'" % repro_name, "repro_list shows what exists.")
+		return _no_recording(repro_name)
 	var checks := _checks_param(params)
 	if checks.has("error"):
 		return checks["error"]
@@ -304,6 +307,9 @@ func _recording_warnings(meta: Dictionary, rec: Dictionary) -> Array:
 		out.append("The game did not run with a fixed time step, so a replay can drift from the recording.")
 	if not (rec["tools"] as Array).is_empty():
 		out.append("These tools were used while recording; a replay repeats input only, not what they changed: %s" % ", ".join(rec["tools"]))
+	for w: Dictionary in meta["watch"]:
+		if not rec["sampled"].has("%s:%s" % [w["node_path"], w["property"]]):
+			out.append("watch: %s of '%s' was not found at any of the moments when it was looked for (every 15 frames), so nothing is known about it. Check node_path and property." % [w["property"], w["node_path"]])
 	if str(meta.get("ended_by", "")) == "limit":
 		out.append("The recording stopped at its limit of 10 minutes.")
 	return out
@@ -321,7 +327,7 @@ func _repro_replay(params: Dictionary) -> Dictionary:
 	var dir := ROOT.path_join(name_result[0])
 	var meta := _load_meta(dir)
 	if meta.is_empty():
-		return error_not_found("Recording '%s'" % name_result[0], "repro_list shows what exists.")
+		return _no_recording(name_result[0])
 	if str(meta.get("state", "")) != "recorded":
 		return error(-32000, "The recording is not finished", {"suggestion": "Call repro_finish first."})
 	var events_path := dir.path_join("events.jsonl")
@@ -677,6 +683,8 @@ func _repro_list(_params: Dictionary) -> Dictionary:
 		for d in dir.get_directories():
 			var meta := _load_meta(ROOT.path_join(d))
 			if meta.is_empty():
+				if _is_damaged(d):
+					list.append({"name": d, "state": "damaged", "problem": "repro.json cannot be read. Get the file back (e.g. from Git) or record the bug again with overwrite: true."})
 				continue
 			list.append({
 				"name": meta["name"],
@@ -690,6 +698,19 @@ func _repro_list(_params: Dictionary) -> Dictionary:
 				"last_replay": meta.get("last_replay", {}),
 			})
 	return success({"folder": ROOT, "recordings": list})
+
+
+## A recording's folder whose repro.json is gone or cannot be read.
+func _is_damaged(repro_name: String) -> bool:
+	var dir := ROOT.path_join(repro_name)
+	return not repro_name.begins_with(".") and repro_name.is_valid_filename() and _load_meta(dir).is_empty() \
+		and (FileAccess.file_exists(dir.path_join("repro.json")) or FileAccess.file_exists(dir.path_join("events.jsonl")))
+
+
+func _no_recording(repro_name: String) -> Dictionary:
+	if _is_damaged(repro_name):
+		return error(-32000, "The recording '%s' is damaged: its repro.json cannot be read" % repro_name, {"suggestion": "Get the file back (e.g. from Git) or record the bug again with overwrite: true."})
+	return error_not_found("Recording '%s'" % repro_name, "repro_list shows what exists.")
 
 
 # ── Parameters ───────────────────────────────────────────────────────────────
@@ -778,7 +799,7 @@ func _definition(checks: Array, label: String) -> Variant:
 # ── Reading a session file ───────────────────────────────────────────────────
 
 func _read_events(path: String) -> Dictionary:
-	var out := {"start": {}, "end": {}, "inputs": [], "errors": [], "shots": [], "shot_files": [], "fails": [], "tools": [], "last_frame": 0}
+	var out := {"start": {}, "end": {}, "inputs": [], "errors": [], "shots": [], "shot_files": [], "fails": [], "tools": [], "sampled": {}, "last_frame": 0}
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
 		return out
@@ -797,6 +818,10 @@ func _read_events(path: String) -> Dictionary:
 			"end": out["end"] = e
 			"in": out["inputs"].append(e)
 			"err": out["errors"].append(e)
+			"s":
+				if e.get("v") is Dictionary:
+					for key: String in e["v"]:
+						out["sampled"][key] = true
 			"fail": out["fails"].append(e)
 			"shot":
 				out["shots"].append(int(e["f"]))

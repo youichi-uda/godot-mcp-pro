@@ -36,6 +36,9 @@ func _guard_script_file_path(path: String, operation: String) -> Dictionary:
 func _list_scripts(params: Dictionary) -> Dictionary:
 	var path: String = optional_string(params, "path", "res://")
 	var recursive: bool = optional_bool(params, "recursive", true)
+	var blocked := guard_folder(path)
+	if not blocked.is_empty():
+		return blocked
 
 	var scripts: Array = []
 	_find_scripts(path, recursive, scripts)
@@ -78,18 +81,39 @@ func _find_scripts(path: String, recursive: bool, scripts: Array) -> void:
 					scripts.append(info)
 					file_name = dir.get_next()
 					continue
-				# Read first line for class/extends info
-				var first_line := file.get_line().strip_edges()
-				if first_line.begins_with("class_name "):
-					info["class_name"] = first_line.substr(11).strip_edges()
-				elif first_line.begins_with("extends "):
-					info["extends"] = first_line.substr(8).strip_edges()
+				if file_name.get_extension() == "gd":
+					info.merge(_class_and_base(file.get_as_text()))
 				file.close()
 			scripts.append(info)
 
 		file_name = dir.get_next()
 
 	dir.list_dir_end()
+
+
+## {class_name, extends} as far as a GDScript declares them: at its beginning,
+## together or in any order, between comments and annotations such as @tool.
+static func _class_and_base(code: String) -> Dictionary:
+	var out := {}
+	var annotation := RegEx.create_from_string("^@\\w+\\s*(?:\\((?:#[^\\n]*+|[^\"'#)]|\"[^\"]*\"|'[^']*')*\\))?\\s*")
+	var declaration := RegEx.create_from_string("^(class_name|extends)\\s+((?:\"[^\"]*\"|'[^']*'|[\\w.])+)\\s*;?\\s*")
+	var rest := code.replace("\\\r\n", " ").replace("\\\n", " ").strip_edges()
+	while not rest.is_empty():
+		if rest.begins_with("#"):
+			var end := rest.find("\n")
+			if end == -1:
+				break
+			rest = rest.substr(end).strip_edges()
+			continue
+		var m := annotation.search(rest)
+		if m == null:
+			m = declaration.search(rest)
+			if m == null:
+				break  # the first other statement
+			if not out.has(m.get_string(1)):
+				out[m.get_string(1)] = m.get_string(2)
+		rest = rest.substr(m.get_end())
+	return out
 
 
 func _read_script(params: Dictionary) -> Dictionary:
@@ -101,13 +125,11 @@ func _read_script(params: Dictionary) -> Dictionary:
 	if not FileAccess.file_exists(path):
 		return error_not_found("Script '%s'" % path)
 
-	var file := FileAccess.open(path, FileAccess.READ)
-	if file == null:
-		return error_internal("Cannot read script: %s" % error_string(FileAccess.get_open_error()))
-
-	var content := file.get_as_text()
+	var read := read_text_checked(path, "a script")
+	if read.has("error"):
+		return read
+	var content: String = read["text"]
 	var line_count := content.count("\n") + 1
-	file.close()
 
 	return success({
 		"path": path,
@@ -212,6 +234,10 @@ func _create_script(params: Dictionary) -> Dictionary:
 	# then uses one of them.
 	var taken_by := "" if is_csharp else _class_name_taken_by(path, content)
 	# So that the next script can use this one's class_name right away.
+	if not class_name_str.is_empty() and not is_csharp:
+		var declared := str(_class_and_base(content).get("class_name", ""))
+		if declared != class_name_str:
+			payload["warning"] = "class_name '%s' was NOT used: the content was written as it is, and it %s. Add the line 'class_name %s' to it if the class is needed." % [class_name_str, "has no class_name" if declared.is_empty() else "says class_name %s" % declared, class_name_str]
 	if taken_by.is_empty():
 		# Godot would lose it during its look through the project.
 		await _wait_for_scan()
@@ -239,7 +265,9 @@ func _edit_script(params: Dictionary) -> Dictionary:
 		return error_not_found("Script '%s'" % path)
 
 	var force: bool = optional_bool(params, "force", false)
-	var guard := guard_text_resource_write(path, force)
+	var guard := guard_values(params, {"start_line": TYPE_INT, "end_line": TYPE_INT, "insert_at_line": TYPE_INT})
+	if guard.is_empty():
+		guard = guard_text_resource_write(path, force)
 	if not guard.is_empty():
 		return guard
 	# Only reachable while the file is open when force=true bypassed the guard.
@@ -264,6 +292,9 @@ func _edit_script(params: Dictionary) -> Dictionary:
 	var payload := {"path": path, "changes_made": changes_made, "disk_verified": true}
 	if write_result.has("places_changed"):
 		payload["places_changed"] = write_result["places_changed"]
+	if write_result.has("inserted_at_line"):
+		payload["inserted_at_line"] = write_result["inserted_at_line"]
+		payload["note"] = "The file has only %d lines: the text was put at its end." % write_result["inserted_at_line"]
 	var indent_warning: String = write_result.get("indent_warning", "")
 	if not indent_warning.is_empty():
 		payload["indentation_warning"] = indent_warning
@@ -315,6 +346,7 @@ func _edit_script_write(path: String, params: Dictionary) -> Dictionary:
 
 	var changes_made := 1
 	var places := 1
+	var inserted_at := -1
 	match way["way"]:
 		"replacements":
 			var replaced := _apply_replacements(content, params["replacements"], one_kind)
@@ -350,7 +382,12 @@ func _edit_script_write(path: String, params: Dictionary) -> Dictionary:
 
 		"insert":
 			var lines := content.split("\n")
-			var line_num := clampi(optional_int(params, "insert_at_line"), 0, lines.size())
+			var line_num := optional_int(params, "insert_at_line")
+			if line_num < 0:
+				return error_invalid_params("Nothing was changed. insert_at_line counts from 0 (before the first line), it cannot be %d" % line_num)
+			if line_num > lines.size():
+				inserted_at = lines.size()
+				line_num = lines.size()
 			lines.insert(line_num, _with_line_ends(str(params["text"]), original, one_kind))
 			content = "\n".join(lines)
 
@@ -385,6 +422,8 @@ func _edit_script_write(path: String, params: Dictionary) -> Dictionary:
 	var out := {"changes_made": changes_made, "indent_warning": indent_warning}
 	if places != changes_made:
 		out["places_changed"] = places
+	if inserted_at >= 0:
+		out["inserted_at_line"] = inserted_at
 	return success(out)
 
 
@@ -627,7 +666,7 @@ func _rewrite_same_content(path: String) -> Dictionary:
 		return error_internal("Cannot write '%s'" % path)
 	file.store_string(content)
 	file.close()
-	var verify := verify_text_write(path, content, "editor buffer sync")
+	var verify := verify_text_write(path, content, "editor buffer sync", false)
 	if not verify.is_empty():
 		return verify
 	return success({})

@@ -85,7 +85,7 @@ func _export_project(params: Dictionary) -> Dictionary:
 	# We can't directly call export from the plugin, so we return the command to run
 	var godot_path := OS.get_executable_path()
 	var project_path := ProjectSettings.globalize_path("res://")
-	var export_path := ProjectSettings.globalize_path(target_path) if target_path.begins_with("res://") else target_path
+	var export_path := absolute_project_path(target_path)
 
 	var flag := "--export-debug" if debug else "--export-release"
 	var command := '"%s" --headless --path "%s" %s "%s"' % [godot_path, project_path, flag, target_name]
@@ -558,9 +558,25 @@ func _get_export_info(params: Dictionary) -> Dictionary:
 	info["godot_executable"] = OS.get_executable_path()
 	info["project_path"] = ProjectSettings.globalize_path("res://")
 
-	# Check for common export templates
-	var templates_path := OS.get_data_dir().path_join("export_templates")
+	# Each Godot version needs its own templates, in a folder named after it.
+	var templates_path := EditorInterface.get_editor_paths().get_data_dir().path_join("export_templates")
+	var version := _templates_version()
 	info["templates_dir"] = templates_path
-	info["templates_installed"] = DirAccess.dir_exists_absolute(templates_path)
+	info["templates_version"] = version
+	info["templates_installed"] = not DirAccess.get_files_at(templates_path.path_join(version)).is_empty()
+	var others: Array = Array(DirAccess.get_directories_at(templates_path)).filter(func(folder: String) -> bool: return folder != version)
+	if not info["templates_installed"]:
+		info["note"] = "Export templates for this Godot belong in '%s'. Install them in Editor > Manage Export Templates." % templates_path.path_join(version)
+		if not others.is_empty():
+			info["templates_of_other_versions"] = others
 
 	return success(info)
+
+
+## The name of this version's template folder, such as 4.8.stable or 4.7.2.stable.mono.
+func _templates_version() -> String:
+	var version := Engine.get_version_info()
+	var name := "%d.%d" % [version["major"], version["minor"]]
+	if version["patch"] > 0:
+		name += ".%d" % version["patch"]
+	return "%s.%s%s" % [name, version["status"], ".mono" if ClassDB.class_exists("CSharpScript") else ""]

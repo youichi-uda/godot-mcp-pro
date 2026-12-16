@@ -505,6 +505,24 @@ func _search(query: String, docs: Dictionary, max_results: int, meta: Dictionary
 	for n: String in names:
 		if n.to_lower().contains(q):
 			classes.append(n)
+	# The project's own classes first: their members are in no documentation.
+	for g: Dictionary in ProjectSettings.get_global_class_list():
+		if members.size() >= max_results:
+			break
+		# Only a script whose text has the name can declare it; the others need
+		# not be loaded.
+		var text := FileAccess.get_file_as_string(str(g.get("path", "")))
+		if not text.to_lower().contains(q):
+			continue
+		for pair: Array in [["methods", "method"], ["properties", "property"], ["signals", "signal"], ["constants", "constant"]]:
+			for e: Dictionary in _script_members(g, pair[0], "gdscript"):
+				var name := str(e["name"])
+				# The lists also have what comes from the parent script.
+				if not name.to_lower().contains(q):
+					continue
+				var declared := text.contains(name) if str(g["path"]).ends_with(".cs") else RegEx.create_from_string("\\b(?:(?:func|var|const|signal|enum)\\s+|enum\\s*\\{[^}]*\\b)%s\\b" % name).search(text) != null
+				if declared:
+					members.append({"class": str(g.get("class", "")), "kind": pair[1], "name": name, "path": str(g.get("path", ""))})
 	for n: String in names:
 		if members.size() >= max_results:
 			break
@@ -533,7 +551,7 @@ func _search(query: String, docs: Dictionary, max_results: int, meta: Dictionary
 						hit["summary"] = brief
 					members.append(hit)
 	var out := {"query": query, "classes": classes.slice(0, max_results), "members": members.slice(0, max_results)}
-	if members.size() >= max_results:
+	if members.size() >= max_results or classes.size() > max_results:
 		out["truncated"] = true
 	out.merge(meta)
 	return out

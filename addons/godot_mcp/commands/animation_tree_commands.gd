@@ -481,6 +481,16 @@ func _add_state_machine_transition(params: Dictionary) -> Dictionary:
 		wanted["advance_mode"] = AnimationNodeStateMachineTransition.ADVANCE_MODE_AUTO
 	if params.has("advance_expression"):
 		wanted["advance_expression"] = expression
+	blocked = guard_values(params, {"xfade_time": TYPE_FLOAT})
+	if not blocked.is_empty():
+		return blocked
+	if optional_float(params, "xfade_time") < 0.0:
+		return error_invalid_params("Nothing was changed. xfade_time must be 0 or more, not %s" % str(params["xfade_time"]))
+	if not expression.is_empty():
+		# As Godot reads it, with nothing known but the base node.
+		var read := Expression.new()
+		if read.parse(expression) != OK:
+			return error_invalid_params("Nothing was changed. advance_expression '%s' cannot be read: %s" % [expression, read.get_error_text()])
 	if params.has("xfade_time"):
 		wanted["xfade_time"] = optional_float(params, "xfade_time")
 
@@ -1078,6 +1088,8 @@ func _apply_ik_setting(modifier: Node, ik_type: String, skel: Skeleton3D, i: int
 			modifier.call("set_end_bone_name", i, end_name)
 		if s.has("use_virtual_end"):
 			modifier.call("set_use_virtual_end", i, use_virtual_end)
+	elif not str(s.get("middle_bone", "")).is_empty():
+		return error_invalid_params("settings[%d]: middle_bone is for TwoBoneIK3D. %s moves all bones from root_bone to end_bone." % [i, ik_type])
 	else:
 		if not _is_bone_descendant(skel, end_idx, root_idx):
 			return error_invalid_params("settings[%d]: end_bone '%s' is not a descendant of root_bone '%s'" % [i, end_name, root_r[1]])
@@ -1088,6 +1100,8 @@ func _apply_ik_setting(modifier: Node, ik_type: String, skel: Skeleton3D, i: int
 	if s.has("extend_end_bone") or s.has("end_bone_length") or s.has("end_bone_direction"):
 		modifier.call("set_extend_end_bone", i, optional_bool(s, "extend_end_bone", true))
 	if s.has("end_bone_length"):
+		if not s["end_bone_length"] is float and not s["end_bone_length"] is int or float(s["end_bone_length"]) < 0.0:
+			return error_invalid_params("settings[%d]: end_bone_length must be a number of 0 or more, not %s" % [i, str(s["end_bone_length"])])
 		modifier.call("set_end_bone_length", i, maxf(optional_float(s, "end_bone_length", 0.0), 0.0))
 	if s.has("end_bone_direction"):
 		var dir_name := _normalize_axis_name(str(s["end_bone_direction"]))
@@ -1196,6 +1210,10 @@ func _setup_ik_modifier(params: Dictionary) -> Dictionary:
 	for key: String in iterate_keys:
 		if params.has(key) and not ik_type in _ITERATE_IK_TYPES:
 			return error_invalid_params("'%s' only applies to %s" % [key, ", ".join(_ITERATE_IK_TYPES)])
+
+	blocked = guard_whole(params, "max_iterations", 0)
+	if not blocked.is_empty():
+		return blocked
 
 	# Either an explicit settings array, or a single setting given top-level.
 	var settings: Array = []

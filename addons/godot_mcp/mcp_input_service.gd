@@ -3,6 +3,11 @@
 extends Node
 
 const COMMANDS_PATH := "user://mcp_input_commands"
+## How large the picture of this game is, for the editor that started it:
+## {"width", "height"}, both 0 when it has no edges. Until it is there, the game
+## is not ready for input. The name ends with the process id of that editor.
+const VIEW_FILE := "mcp_game_view_"
+const EDITOR_PID := "GODOT_MCP_EDITOR_PID"
 
 var _sequence_queue: Array = []  # Array of event dicts
 ## Payloads that arrived while a sequence was still running, in order. Each is
@@ -30,6 +35,10 @@ var _sequence_started_frame := -1
 var _group_held := {}
 var _sequence_frame_delay: int = 0
 var _sequence_frames_waited: int = 0
+## Where the last simulated mouse event was, in the coordinates of the view.
+var _pointer: Variant = null
+## The frame in which an event was put into Input's buffer that still waits there.
+static var _buffered_frame := -2
 
 
 func _ready() -> void:
@@ -38,9 +47,26 @@ func _ready() -> void:
 	if not OS.has_feature("editor") or OS.has_environment("GODOT_MCP_HEADLESS_CHILD"):
 		process_mode = Node.PROCESS_MODE_DISABLED
 		set_process(false)
+		set_process_input(false)
 		return
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_sweep_input_acks()
+	get_tree().root.size_changed.connect(_note_view)
+	_note_view()
+
+
+## A game without a display has no edges worth naming, unless it sets a size.
+func _has_edges() -> bool:
+	return DisplayServer.get_name() != "headless" or get_tree().root.size.x > 64 or get_tree().root.size.y > 64
+
+
+## Lets the editor refuse a click outside the picture without having to ask.
+func _note_view() -> void:
+	var path := "user://" + VIEW_FILE + OS.get_environment(EDITOR_PID)
+	var size := get_tree().root.get_visible_rect().size if _has_edges() else Vector2.ZERO
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file != null:
+		file.store_string(JSON.stringify({"width": size.x, "height": size.y}))
 
 
 static func _is_valid_ack_id(ack_id: String) -> bool:
@@ -57,6 +83,8 @@ static func _is_valid_ack_id(ack_id: String) -> bool:
 ## longest possible wait are removed, so an ack another editor sharing
 ## user:// is still waiting for is left alone.
 const _ACK_MAX_AGE_SEC := 900
+## The size of a game is written when it starts and may be good for days.
+const _VIEW_MAX_AGE_SEC := 7 * 24 * 3600
 
 
 static func _sweep_input_acks() -> void:
@@ -65,9 +93,9 @@ static func _sweep_input_acks() -> void:
 		return
 	var now := int(Time.get_unix_time_from_system())
 	for f in dir.get_files():
-		if f.begins_with("mcp_input_ack_"):
+		if f.begins_with("mcp_input_ack_") or f.begins_with(VIEW_FILE):
 			var modified := FileAccess.get_modified_time("user://" + f)
-			if modified > 0 and now - modified > _ACK_MAX_AGE_SEC:
+			if modified > 0 and now - modified > (_VIEW_MAX_AGE_SEC if f.begins_with(VIEW_FILE) else _ACK_MAX_AGE_SEC):
 				dir.remove(f)
 
 
@@ -182,12 +210,24 @@ func _run_payload(payload: Dictionary) -> void:
 		_sequence_group = str(payload.get("cancel_group", ""))
 		_start_sequence({"sequence_events": events, "frame_delay": payload["frame_delay"]})
 		return
+	# A pushed event arrives at once, the others wait in Input's buffer until the
+	# next frame. Where both are in one payload, all of it is delivered now, so
+	# that it keeps its order and stays in one frame.
+	var now := events.any(func(entry: Variant) -> bool: return entry is Dictionary and _is_pushed(entry))
+	if now and Engine.get_process_frames() <= _buffered_frame + 1:
+		# The game has not yet had a frame with the input before this.
+		_payload_queue.push_front(payload)
+		return
+	if now:
+		_flush()  # what the game itself has put into the buffer
 	for event_data: Variant in events:
 		if not event_data is Dictionary:
 			continue
 		var event := _create_event(event_data)
 		if event != null:
 			_dispatch_event(event, event_data)
+			if now:
+				_flush()
 	_ack_next_frame(ack_id)
 
 
@@ -353,6 +393,7 @@ func _process_pending_releases() -> void:
 
 ## Input.flush_buffered_events(), noted in a running repro recording.
 static func _flush() -> void:
+	_buffered_frame = -2
 	var session := _repro_session()
 	if session != null:
 		session.call("note_flush")
@@ -366,22 +407,27 @@ static func _repro_session() -> Node:
 	return inspector.get("repro") as Node if inspector != null else null
 
 
+static func _is_pushed(event_data: Dictionary) -> bool:
+	if event_data.has("unhandled"):
+		return bool(event_data.get("unhandled"))
+	return str(event_data.get("type", "")) == "mouse_motion" and int(event_data.get("button_mask", 0)) != 0
+
+
 func _dispatch_now(event: InputEvent, event_data: Dictionary = {}) -> void:
 	var session := _repro_session()
-	var force_unhandled: bool
-	if event_data.has("unhandled"):
-		force_unhandled = bool(event_data.get("unhandled"))
-	else:
-		force_unhandled = event is InputEventMouseMotion and event.button_mask != 0
-	if force_unhandled:
+	if _is_pushed(event_data):
 		var vp := get_viewport()
 		if vp:
+			if event is InputEventMouse:
+				# push_input() takes places in the view, not in the window.
+				event = event.xformed_by(vp.get_final_transform().affine_inverse())
 			if session != null:
 				session.call("note_injected", event, "push")
 			vp.push_input(event, true)
 			return
 	if session != null:
 		session.call("note_injected", event)
+	_buffered_frame = Engine.get_process_frames()
 	Input.parse_input_event(event)
 
 
@@ -459,12 +505,32 @@ func _create_key_event(data: Dictionary) -> InputEventKey:
 	return event
 
 
+## The pointer is also moved by a person and by the other services.
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouse:
+		_pointer = _in_view((event as InputEventMouse).position)
+
+
+## Without x or y the pointer stays where it was.
 func _extract_position(data: Dictionary) -> Vector2:
 	# Support nested {"position": {"x": ..., "y": ...}} or flat {"x": ..., "y": ...}
-	var pos = data.get("position", null)
-	if pos is Dictionary:
-		return Vector2(pos.get("x", 0.0), pos.get("y", 0.0))
-	return Vector2(data.get("x", 0.0), data.get("y", 0.0))
+	var pos: Dictionary = data["position"] if data.get("position") is Dictionary else data
+	var last := Vector2.ZERO
+	if _pointer is Vector2:
+		last = _pointer
+	elif get_viewport() != null:
+		last = get_viewport().get_mouse_position()
+	last = _in_view(last)  # the view may be smaller by now
+	var at := Vector2(pos.get("x", last.x), pos.get("y", last.y))
+	_pointer = _in_view(at)
+	return at
+
+
+## A pointer that is moved too far stays at the edge.
+func _in_view(at: Vector2) -> Vector2:
+	if not is_inside_tree() or not _has_edges():
+		return at
+	return at.clamp(Vector2.ZERO, get_viewport().get_visible_rect().size - Vector2.ONE)
 
 
 func _create_mouse_button_event(data: Dictionary) -> InputEventMouseButton:

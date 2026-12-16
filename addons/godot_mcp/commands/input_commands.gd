@@ -8,6 +8,13 @@ const COMMAND_CONSUME_TIMEOUT_SEC := 1.0
 ## Extra time, beyond the hold itself, for a held key to reach the front of
 ## the game's input queue and be released.
 const HOLD_ACK_GRACE_SEC := 30.0
+## How long input waits for its turn behind earlier input.
+const LINE_LIMIT_MSEC := 15000
+
+
+func _init() -> void:
+	# The games that this editor starts inherit it.
+	OS.set_environment(InputService.EDITOR_PID, str(OS.get_process_id()))
 
 
 func get_commands() -> Dictionary:
@@ -20,12 +27,44 @@ func get_commands() -> Dictionary:
 	}
 
 
-## What is wrong with these events, or "". An event that nothing in the game can
+const RESTARTED := "the game was stopped meanwhile, so the input was not sent to the next one"
+
+
+## What is wrong with these events, or "". Input is looked at in the order it was
+## asked for, and not before the input of the one before has been handed over: a
+## release must not overtake the press that still waits for the game. The caller
+## sends right after the answer, without waiting for anything else.
+static func find_problem(host: Node, events: Array) -> String:
+	var session := _play_session_gen
+	var me := {"host": host}
+	_input_line.append(me)
+	# Whoever asked gives up after 30 s; input that comes later surprises them.
+	var limit_ms := Time.get_ticks_msec() + LINE_LIMIT_MSEC
+	while not is_same(_input_line[0], me) and Time.get_ticks_msec() <= limit_ms:
+		if is_instance_valid(_input_line[0]["host"]):
+			await host.get_tree().process_frame
+		else:
+			_input_line.pop_front()
+	if Time.get_ticks_msec() > limit_ms:
+		_leave_input_line(me)
+		return "earlier input is still waiting for the game, which may be starting or stalled. Try again in a moment."
+	var problem := RESTARTED
+	if session == _play_session_gen:
+		problem = await _look_for_problem(host, events)
+	_leave_input_line(me)
+	return problem
+
+
+## An event that nothing in the game can
 ## react to must not be answered with "sent". host: a command object; the game
 ## is only asked about actions that the project does not have.
-static func find_problem(host: Node, events: Array) -> String:
+static func _look_for_problem(host: Node, events: Array) -> String:
 	var actions: Array = []
-	for i in events.size():
+	var pointer := {}  # where the pointer is by then, as far as these events tell
+	var session := _play_session_gen
+	var view := {}  # the size of the game's picture, looked up once
+	var looked := false
+	for i: int in events.size():
 		var event: Dictionary = events[i]
 		var place := "event %d: " % (i + 1) if events.size() > 1 else ""
 		match str(event.get("type", "")):
@@ -35,21 +74,88 @@ static func find_problem(host: Node, events: Array) -> String:
 					return "%sthere is no key '%s'. Use Godot's names, such as KEY_A, KEY_ENTER, KEY_LEFT or KEY_SPACE." % [place, key]
 			"action":
 				var action := str(event.get("action", ""))
+				var strength: Variant = event.get("strength", 1.0)
+				if not (strength is float or strength is int) or not (strength >= 0.0 and strength <= 1.0):
+					return "%sstrength goes from 0 to 1, not %s" % [place, strength]
 				if not ProjectSettings.has_setting("input/" + action) and not action in actions:
 					actions.append(action)
-			"mouse_button", "mouse_motion", "wait":
+			"mouse_button":
+				var button: Variant = event.get("button", 1)
+				if not (button is float or button is int) or button != floorf(button) or button < 1 or button > 9:
+					return "%sthere is no mouse button %s. 1 is left, 2 right, 3 middle, 4 to 7 the wheel, 8 and 9 the side buttons." % [place, button]
+				pointer.merge(_place_of(event), true)
+				if event.get("pressed", true):
+					if not looked and not pointer.is_empty():
+						looked = true
+						view = await _read_view(host)
+						if session != _play_session_gen:
+							return RESTARTED
+						if view.is_empty() and EditorInterface.is_playing_scene():
+							return "%sthe game has not told how large its picture is, so nobody knows whether the click is inside. It may still be starting: try again in a moment." % place
+					var outside := _outside_view(view, pointer)
+					if not outside.is_empty():
+						return place + outside
+			"mouse_motion":
+				var to := _place_of(event)
+				pointer.merge(to, true)
+				var moves := func(key: String) -> bool: return event.get("relative_" + key, 0) or (event.get("relative") is Dictionary and event["relative"].get(key, 0))
+				if to.is_empty() and not moves.call("x") and not moves.call("y"):
+					return "%sa mouse movement needs a place (x, y) or a distance (relative_x, relative_y)" % place
+			"wait":
 				pass
 			_:
 				return "%sunknown type '%s'. Known: key, mouse_button, mouse_motion, action, wait." % [place, event.get("type", "")]
 	if actions.is_empty():
 		return ""
 	var answer: Dictionary = await host.send_game_command("missing_actions", {"actions": actions}, 3.0)
+	if session != _play_session_gen:
+		return RESTARTED
 	if answer.has("error"):
 		return "the project's Input Map has no action '%s', and the game could not be asked whether it made one: %s" % [actions[0], answer["error"]["message"]]
 	var missing: Array = host.unwrap_game_result(answer).get("missing", [])
 	if missing.is_empty():
 		return ""
 	return "the Input Map has no action '%s'. See get_input_actions; set_input_action makes one, for a game that is started after that." % "', '".join(PackedStringArray(missing))
+
+
+## {"x": ..., "y": ...} as far as the event has them.
+static func _place_of(event: Dictionary) -> Dictionary:
+	var from: Dictionary = event["position"] if event.get("position") is Dictionary else event
+	var out := {}
+	for axis: String in ["x", "y"]:
+		if from.get(axis) is float or from.get(axis) is int:
+			out[axis] = from[axis]
+	return out
+
+
+## How large the picture of the game is: {"width", "height"} as the game writes it
+## down (see mcp_input_service.gd), or {}.
+static func _read_view(host: Node) -> Dictionary:
+	# The project's name, and with it the folder of the next game, may have been
+	# changed since this one was started.
+	var folders := [host.get_game_user_dir(), OS.get_user_data_dir()]
+	var limit_ms := Time.get_ticks_msec() + 3000
+	while true:
+		for folder: String in folders:
+			var view_file := folder.path_join(InputService.VIEW_FILE + str(OS.get_process_id()))
+			if FileAccess.file_exists(view_file):
+				var view: Variant = JSON.parse_string(FileAccess.get_file_as_string(view_file))
+				if view is Dictionary:
+					return view
+		# A game that was started just now has not written it yet.
+		if Time.get_ticks_msec() >= limit_ms or not EditorInterface.is_playing_scene():
+			break
+		await host.get_tree().create_timer(0.1).timeout
+	return {}
+
+
+## What is wrong with a click there, or "".
+static func _outside_view(view: Dictionary, at: Dictionary) -> String:
+	for axis: String in at:
+		var size: float = view.get("width" if axis == "x" else "height", 0.0)
+		if size >= 1.0 and (at[axis] < 0.0 or at[axis] >= size):
+			return "%s %s is outside the game's view, which is %d x %d" % [axis, at[axis], view.get("width", 0), view.get("height", 0)]
+	return ""
 
 
 ## One event, or an error when it cannot have an effect.
@@ -84,7 +190,9 @@ func _simulate_key(params: Dictionary) -> Dictionary:
 	# press waits in the game's queue behind a running sequence: press and
 	# release would then land one frame apart.
 	var hold_sec: float = optional_float(params, "hold_sec", 0.0)
-	if hold_sec > 0.0:
+	if params.has("hold_sec"):
+		if not hold_sec > 0.0:
+			return error_invalid_params("Nothing was sent: a key can be held for more than 0 seconds, not for %s" % str(params["hold_sec"]))
 		if not pressed:
 			return error_invalid_params("hold_sec needs pressed=true")
 		if is_nan(hold_sec) or is_inf(hold_sec) or hold_sec > 600.0:
@@ -113,6 +221,9 @@ func _simulate_key(params: Dictionary) -> Dictionary:
 
 
 func _simulate_mouse_click(params: Dictionary) -> Dictionary:
+	var blocked := guard_values(params, {"x": TYPE_FLOAT, "y": TYPE_FLOAT, "button": TYPE_INT})
+	if not blocked.is_empty():
+		return blocked
 	var button: int = optional_int(params, "button", 1)  # MOUSE_BUTTON_LEFT
 	var pressed: bool = optional_bool(params, "pressed", true)
 	var double_click: bool = optional_bool(params, "double_click", false)
@@ -127,6 +238,10 @@ func _simulate_mouse_click(params: Dictionary) -> Dictionary:
 		"double_click": double_click,
 		"position": {"x": x, "y": y},
 	}
+
+	var problem: String = await find_problem(self, [press_event])
+	if not problem.is_empty():
+		return error_invalid_params("Nothing was sent: " + problem)
 
 	# Auto-release: send press + release in sequence so UI buttons actually fire
 	if pressed and auto_release:
@@ -148,8 +263,9 @@ func _simulate_mouse_click(params: Dictionary) -> Dictionary:
 
 
 func _simulate_mouse_move(params: Dictionary) -> Dictionary:
-	var x: float = optional_float(params, "x", 0.0)
-	var y: float = optional_float(params, "y", 0.0)
+	var blocked := guard_values(params, {"x": TYPE_FLOAT, "y": TYPE_FLOAT, "relative_x": TYPE_FLOAT, "relative_y": TYPE_FLOAT, "button_mask": TYPE_INT})
+	if not blocked.is_empty():
+		return blocked
 	var rel_x: float = optional_float(params, "relative_x", 0.0)
 	var rel_y: float = optional_float(params, "relative_y", 0.0)
 	var button_mask: int = optional_int(params, "button_mask", 0)
@@ -158,10 +274,16 @@ func _simulate_mouse_move(params: Dictionary) -> Dictionary:
 
 	var event := {
 		"type": "mouse_motion",
-		"position": {"x": x, "y": y},
 		"relative": {"x": rel_x, "y": rel_y},
 		"button_mask": button_mask,
 	}
+	# Without a place the pointer stays where it is (see mcp_input_service.gd).
+	var place := {}
+	for axis: String in ["x", "y"]:
+		if params.has(axis):
+			place[axis] = optional_float(params, axis)
+	if not place.is_empty():
+		event["position"] = place
 	# Auto-enable unhandled for drag motions (camera-pan use case) ONLY when
 	# the caller did NOT explicitly pass an "unhandled" key. If they passed
 	# one — true or false — honor it. This lets UI drag-and-drop tests opt
@@ -170,7 +292,7 @@ func _simulate_mouse_move(params: Dictionary) -> Dictionary:
 		event["unhandled"] = unhandled
 	elif button_mask > 0:
 		event["unhandled"] = true
-	var write_result: Dictionary = await _write_payload([event])
+	var write_result: Dictionary = await _send_event(event)
 	if not write_result.is_empty():
 		return write_result
 	return success({"sent": true, "event": event})
@@ -182,6 +304,9 @@ func _simulate_action(params: Dictionary) -> Dictionary:
 		return result[1]
 	var action_name: String = result[0]
 
+	var blocked := guard_values(params, {"strength": TYPE_FLOAT})
+	if not blocked.is_empty():
+		return blocked
 	var pressed: bool = optional_bool(params, "pressed", true)
 	var strength: float = optional_float(params, "strength", 1.0)
 

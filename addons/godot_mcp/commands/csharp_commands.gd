@@ -127,7 +127,10 @@ static func ensure_csharp_project(command: Node) -> Dictionary:
 			lines.append("\t\t%s.%s|Any CPU.Build.0 = %s|Any CPU" % [guid, cfg, cfg])
 		lines.append("\tEndGlobalSection")
 		lines.append("EndGlobal")
-		if write_file_atomic(sln, "\n".join(lines) + "\n", false) != OK:
+		# With a byte order mark, as Visual Studio writes it: without one, MSBuild
+		# reads the file in the code page of the system and does not find a
+		# project whose name is not ASCII (MSB5013).
+		if write_file_atomic(sln, char(0xFEFF) + "\n".join(lines) + "\n", false) != OK:
 			return {"error": "Could not write %s" % sln}
 		created.append(sln)
 	if str(ProjectSettings.get_setting("dotnet/project/assembly_name", "")).strip_edges().is_empty():

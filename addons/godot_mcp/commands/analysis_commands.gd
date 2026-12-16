@@ -22,8 +22,9 @@ func _find_unused_resources(params: Dictionary) -> Dictionary:
 	var path: String = optional_string(params, "path", "res://")
 	var include_addons: bool = optional_bool(params, "include_addons", false)
 
-	if DirAccess.open(path) == null:
-		return error_not_found("Folder '%s'" % path)
+	var blocked := guard_folder(path)
+	if not blocked.is_empty():
+		return blocked
 
 	# Step 1: Collect all resource files
 	var resource_extensions: Array = ["tres", "tscn", "png", "jpg", "jpeg", "svg",
@@ -42,7 +43,9 @@ func _find_unused_resources(params: Dictionary) -> Dictionary:
 
 	# Step 3: Build a set of all referenced paths
 	var referenced: Dictionary = {}  # path -> true
-	var beside := RegEx.create_from_string("[\"']([^\"':\\n]+\\.(?:%s))[\"']" % "|".join(PackedStringArray(resource_extensions)))
+	var loads := RegEx.create_from_string(LOAD_IN_CODE)
+	var csharp_loads := RegEx.create_from_string(LOAD_IN_CSHARP)
+	var beside := RegEx.create_from_string("(?|\"([^\":\\n]+\\.(?:%s))\"|'([^':\\n]+\\.(?:%s))')".replace("%s", "|".join(PackedStringArray(resource_extensions))))
 	for ref_file: String in ref_files:
 		if _is_binary_resource(ref_file):
 			for dependency in ResourceLoader.get_dependencies(ref_file):
@@ -69,9 +72,20 @@ func _find_unused_resources(params: Dictionary) -> Dictionary:
 					end += 1
 				_add_reference(content.substr(found, end - found), ref_file, referenced)
 				found = content.find(prefix, found + prefix.length())
+		if ref_file.get_extension() == "cs":
+			var csharp := code_without_comments(content, "//")
+			for hit: RegExMatch in csharp_loads.search_all(csharp):
+				_add_reference("res://".path_join(path_in_code(csharp, hit)).simplify_path(), ref_file, referenced)
 		if ref_file.get_extension() in ["gd", "gdshader", "gdshaderinc"]:
 			# preload("near.png") means the file beside the script
-			for hit in beside.search_all(content):
+			var from_root := {}  # load("near.png") means the one in res://
+			var code := code_without_comments(content, "#" if ref_file.get_extension() == "gd" else "//")
+			for hit: RegExMatch in loads.search_all(code):
+				from_root[hit.get_start(1)] = true
+				_add_reference("res://".path_join(path_in_code(code, hit)).simplify_path(), ref_file, referenced)
+			for hit: RegExMatch in beside.search_all(code):
+				if from_root.has(hit.get_start(1)):
+					continue
 				_add_reference(ref_file.get_base_dir().path_join(hit.get_string(1)).simplify_path(), ref_file, referenced)
 
 	# Step 3b: Seed references held by the engine via ProjectSettings
@@ -136,8 +150,10 @@ func _analyze_signal_flow(params: Dictionary) -> Dictionary:
 	if root == null:
 		return error_no_scene()
 
-	var nodes_data: Array = []
-	_collect_signal_data(root, root, nodes_data)
+	var by_node := {}
+	_collect_signal_data(root, root, by_node)
+	var nodes_data: Array = by_node.values().filter(func(entry: Dictionary) -> bool:
+		return not entry["signals_emitted"].is_empty() or not entry["signals_connected_to"].is_empty())
 
 	return success({
 		"scene": root.scene_file_path,
@@ -146,10 +162,10 @@ func _analyze_signal_flow(params: Dictionary) -> Dictionary:
 	})
 
 
-func _collect_signal_data(node: Node, root: Node, out: Array) -> void:
-	var node_path := str(root.get_path_to(node))
-	var signals_emitted: Array = []
-	var signals_connected_to: Array = []
+## by_node: {node: its entry}, in the order of the scene tree.
+func _collect_signal_data(node: Node, root: Node, by_node: Dictionary) -> void:
+	var entry := _signal_entry(node, root, by_node)
+	var node_path: String = entry["path"]
 
 	# Get all signals this node defines
 	for sig in node.get_signal_list():
@@ -170,30 +186,31 @@ func _collect_signal_data(node: Node, root: Node, out: Array) -> void:
 				"target_node": str(root.get_path_to(target_node)),
 				"method": callable.get_method(),
 			})
-			# Also record on the target side
-			signals_connected_to.append({
+			_signal_entry(target_node, root, by_node)["signals_connected_to"].append({
 				"from_node": node_path,
 				"signal": sig_name,
 				"method": callable.get_method(),
 			})
 		if targets.size() > 0:
-			signals_emitted.append({
+			entry["signals_emitted"].append({
 				"signal": sig_name,
 				"targets": targets,
 			})
 
-	# Only include nodes that have signal activity
-	if signals_emitted.size() > 0 or signals_connected_to.size() > 0:
-		out.append({
-			"name": node.name,
-			"path": node_path,
-			"type": node.get_class(),
-			"signals_emitted": signals_emitted,
-			"signals_connected_to": signals_connected_to,
-		})
+	for child: Node in node.get_children():
+		_collect_signal_data(child, root, by_node)
 
-	for child in node.get_children():
-		_collect_signal_data(child, root, out)
+
+func _signal_entry(node: Node, root: Node, by_node: Dictionary) -> Dictionary:
+	if not by_node.has(node):
+		by_node[node] = {
+			"name": node.name,
+			"path": str(root.get_path_to(node)),
+			"type": node.get_class(),
+			"signals_emitted": [],
+			"signals_connected_to": [],
+		}
+	return by_node[node]
 
 
 # =============================================================================
@@ -281,20 +298,20 @@ func _analyze_node(node: Node, root: Node, depth: int,
 			if resource != null:
 				resources[resource] = resources.get(resource, 0) + 1
 
-	for child in node.get_children():
+	for child: Node in node.get_children():
 		_analyze_node(child, root, depth + 1, total_nodes, max_depth, types, scripts, resources)
 
 
 func _count_nodes_recursive(node: Node) -> int:
 	var count := 1
-	for child in node.get_children():
+	for child: Node in node.get_children():
 		count += _count_nodes_recursive(child)
 	return count
 
 
 func _get_max_depth(node: Node, current_depth: int) -> int:
 	var max_d := current_depth
-	for child in node.get_children():
+	for child: Node in node.get_children():
 		var child_depth := _get_max_depth(child, current_depth + 1)
 		if child_depth > max_d:
 			max_d = child_depth
@@ -315,6 +332,27 @@ func _find_script_references(params: Dictionary) -> Dictionary:
 	var path: String = optional_string(params, "path", "res://")
 	var include_addons: bool = optional_bool(params, "include_addons", false)
 
+	var blocked := guard_folder(path)
+	if not blocked.is_empty():
+		return blocked
+
+	# Godot names a file by its UID as well as by its path.
+	var searched: Array = [query]
+	var file_itself := ""
+	if query.begins_with("uid://"):
+		var id := ResourceUID.text_to_id(query)
+		if id != ResourceUID.INVALID_ID and ResourceUID.has_id(id):
+			file_itself = ResourceUID.get_id_path(id)
+			searched.append(file_itself)
+	elif query.begins_with("res://") and FileAccess.file_exists(query):
+		file_itself = query
+		var id := ResourceLoader.get_resource_uid(query)
+		if id != ResourceUID.INVALID_ID:
+			searched.append(ResourceUID.id_to_text(id))
+	var from_root := RegEx.create_from_string(LOAD_IN_CODE)
+	var from_csharp := RegEx.create_from_string(LOAD_IN_CSHARP)
+	var beside := RegEx.create_from_string(PRELOAD_IN_CODE)
+
 	var search_extensions: Array = ["tscn", "gd", "cs", "tres", "cfg", "godot"]
 	var search_files: Array = []
 	_collect_files_by_ext(path, search_extensions, search_files, include_addons)
@@ -326,24 +364,47 @@ func _find_script_references(params: Dictionary) -> Dictionary:
 		if content.is_empty():
 			continue
 
+		# preload("near.gd") means the file beside the script, load() the one in
+		# res://
+		var beside_lines := {}
+		if not file_itself.is_empty() and fp.get_extension() in ["gd", "cs"]:
+			var is_gd := fp.get_extension() == "gd"
+			var code := code_without_comments(content, "#" if is_gd else "//")
+			for m: RegExMatch in (from_root if is_gd else from_csharp).search_all(code):
+				if "res://".path_join(path_in_code(code, m)).simplify_path() == file_itself:
+					beside_lines[code.count("\n", 0, m.get_start(1)) + 1] = true
+			for m: RegExMatch in beside.search_all(code) if is_gd else []:
+				if fp.get_base_dir().path_join(path_in_code(code, m)).simplify_path() == file_itself:
+					beside_lines[code.count("\n", 0, maxi(m.get_start(1), m.get_start(2))) + 1] = true
+
 		var lines := content.split("\n")
 		var line_num := 0
 		for line in lines:
 			line_num += 1
 			var l: String = line
-			if l.contains(query):
+			# A scene and a resource carry their own UID in the first line.
+			var own_header := fp == file_itself and line_num == 1 and l.begins_with("[gd_")
+			var hit := not own_header and searched.any(func(text: String) -> bool: return l.contains(text))
+			hit = hit or beside_lines.has(line_num)
+			if hit:
 				references.append({
 					"file": fp,
 					"line": line_num,
 					"content": l.strip_edges(),
 				})
 
-	return success({
+	var payload := {
 		"query": query,
 		"references": references,
 		"reference_count": references.size(),
 		"files_searched": search_files.size(),
-	})
+	}
+	if searched.size() > 1:
+		payload["also_searched"] = searched[1]
+	for entry: Dictionary in ProjectSettings.get_global_class_list():
+		if not file_itself.is_empty() and entry["path"] == file_itself:
+			payload["note"] = "Other files can use this script by its class name without naming the file. Search for '%s' to see them." % entry["class"]
+	return success(payload)
 
 
 # =============================================================================
@@ -355,77 +416,118 @@ func _detect_circular_dependencies(params: Dictionary) -> Dictionary:
 	var path: String = optional_string(params, "path", "res://")
 	var include_addons: bool = optional_bool(params, "include_addons", false)
 
-	# Step 1: Collect all .tscn files
+	var blocked := guard_folder(path)
+	if not blocked.is_empty():
+		return blocked
+
+	# Step 1: Collect all .tscn files. A ring can lead out of the folder and back,
+	# so the graph is made of the whole project.
 	var tscn_files: Array = []
 	_collect_files_by_ext(path, ["tscn"], tscn_files, include_addons)
+	var all_files: Array = []
+	_collect_files_by_ext("res://", ["tscn"], all_files, include_addons)
 
 	# Step 2: Build dependency graph: scene_path -> [referenced_scene_paths]
 	var dep_graph: Dictionary = {}  # String -> Array[String]
-	for tscn_path in tscn_files:
-		var tp: String = tscn_path
-		var content := _read_file_text(tp)
-		if content.is_empty():
-			continue
+	for scene: String in all_files + tscn_files:
+		if not dep_graph.has(scene):
+			dep_graph[scene] = _scenes_used_by(scene)
 
-		var deps: Array = []
-		for line in content.split("\n"):
-			var l: String = line
-			# Match [ext_resource ... path="res://..." ...] lines that reference .tscn
-			if l.begins_with("[ext_resource") and ".tscn" in l:
-				var path_start := l.find('path="')
-				if path_start == -1:
-					continue
-				path_start += 6  # len('path="')
-				var path_end := l.find('"', path_start)
-				if path_end == -1:
-					continue
-				var ref_path := l.substr(path_start, path_end - path_start)
-				if ref_path.ends_with(".tscn"):
-					deps.append(ref_path)
-		dep_graph[tp] = deps
-
-	# Step 3: Detect cycles using DFS
+	# Step 3: A scene is on a ring when it leads back to itself. Scenes that use
+	# each other crosswise can have very many rings; for every use that is part of
+	# one, the shortest ring with it is listed.
+	var on_ring := _without_dead_ends(dep_graph)
 	var cycles: Array = []
-	var visited: Dictionary = {}  # path -> "unvisited" | "visiting" | "visited"
-	for scene in dep_graph:
-		visited[scene] = "unvisited"
+	var seen: Dictionary = {}
+	var asked := {}
+	for scene: String in tscn_files:
+		asked[scene] = true
+	for scene: String in tscn_files + on_ring.keys().filter(func(other: String) -> bool: return not asked.has(other)):
+		for used: String in on_ring.get(scene, []):
+			if not (asked.has(scene) or asked.has(used)):
+				continue
+			var way := _way_to(used, scene, on_ring)
+			if way.is_empty():
+				continue
+			# The same ring may begin anywhere.
+			var first := way.find(way.min())
+			var same := way.slice(first) + way.slice(0, first)
+			if not seen.has(same):
+				seen[same] = true
+				cycles.append([scene] + way)
 
-	for scene in dep_graph:
-		if visited[scene] == "unvisited":
-			var path_stack: Array = []
-			_dfs_detect_cycle(scene as String, dep_graph, visited, path_stack, cycles)
-
+	var shown := {}
+	for scene: String in tscn_files:
+		shown[scene] = dep_graph[scene]
 	return success({
 		"scenes_checked": tscn_files.size(),
 		"circular_dependencies": cycles,
 		"has_circular": cycles.size() > 0,
-		"dependency_graph": dep_graph,
+		"dependency_graph": shown,
 	})
 
 
-func _dfs_detect_cycle(node: String, graph: Dictionary, visited: Dictionary,
-		path_stack: Array, cycles: Array) -> void:
-	visited[node] = "visiting"
-	path_stack.append(node)
+## The scenes that a scene file names. The UID counts, as in Godot; the path beside
+## it may be an old one.
+func _scenes_used_by(scene: String) -> Array:
+	var out: Array = []
+	for line: String in _read_file_text(scene).split("\n"):
+		if not line.begins_with("[ext_resource"):
+			continue
+		var used := _attribute_of(line, "path")
+		var uid := _attribute_of(line, "uid")
+		if not uid.is_empty():
+			var id := ResourceUID.text_to_id(uid)
+			if id != ResourceUID.INVALID_ID and ResourceUID.has_id(id) and FileAccess.file_exists(ResourceUID.get_id_path(id)):
+				used = ResourceUID.get_id_path(id)
+		if used.ends_with(".tscn") and not used in out:
+			out.append(used)
+	return out
 
-	if graph.has(node):
-		var deps: Array = graph[node]
-		for dep in deps:
-			var d: String = dep
-			if not visited.has(d):
-				# Scene referenced but not in our graph (might not exist or outside scope)
-				continue
-			if visited[d] == "visiting":
-				# Found a cycle — extract it from the stack
-				var cycle_start := path_stack.find(d)
-				var cycle: Array = path_stack.slice(cycle_start)
-				cycle.append(d)  # Close the cycle
-				cycles.append(cycle)
-			elif visited[d] == "unvisited":
-				_dfs_detect_cycle(d, graph, visited, path_stack, cycles)
 
-	path_stack.pop_back()
-	visited[node] = "visited"
+func _attribute_of(line: String, attribute: String) -> String:
+	var found := RegEx.create_from_string("\\s%s\\s*=\\s*\"([^\"]*)\"" % attribute).search(line)
+	return found.get_string(1).c_unescape() if found != null else ""
+
+
+## The graph without the scenes that cannot be on a ring: those that use no other
+## one that is left, again and again.
+func _without_dead_ends(graph: Dictionary) -> Dictionary:
+	var left := graph.duplicate(true)
+	var users := {}
+	for scene: String in left:
+		left[scene] = left[scene].filter(func(used: String) -> bool: return graph.has(used))
+		for used: String in left[scene]:
+			users.get_or_add(used, []).append(scene)
+	var open_ends: Array = left.keys().filter(func(scene: String) -> bool: return left[scene].is_empty())
+	while not open_ends.is_empty():
+		var scene: String = open_ends.pop_back()
+		left.erase(scene)
+		for user: String in users.get(scene, []):
+			if left.has(user):
+				left[user].erase(scene)
+				if left[user].is_empty():
+					open_ends.append(user)
+	return left
+
+
+## The shortest way from one scene to another, [from, ..., to], or [].
+func _way_to(from: String, to: String, graph: Dictionary) -> Array:
+	var came_from := {from: ""}
+	var queue: Array = [from]
+	while not queue.is_empty():
+		var current: String = queue.pop_front()
+		if current == to:
+			var way: Array = []
+			while not current.is_empty():
+				way.push_front(current)
+				current = came_from[current]
+			return way
+		for used: String in graph.get(current, []):
+			if not came_from.has(used):
+				came_from[used] = current
+				queue.append(used)
+	return []
 
 
 # =============================================================================
@@ -436,6 +538,10 @@ func _dfs_detect_cycle(node: String, graph: Dictionary, visited: Dictionary,
 func _get_project_statistics(params: Dictionary) -> Dictionary:
 	var path: String = optional_string(params, "path", "res://")
 	var include_addons: bool = optional_bool(params, "include_addons", false)
+
+	var blocked := guard_folder(path)
+	if not blocked.is_empty():
+		return blocked
 
 	var file_counts: Dictionary = {}  # extension -> count
 	var total_script_lines := 0
@@ -522,7 +628,8 @@ func _collect_statistics(path: String, include_addons: bool,
 
 			if ext == "gd" or ext == "cs":
 				var content := _read_file_text(full_path)
-				var line_count := content.count("\n") + 1 if not content.is_empty() else 0
+				# The line break at the end of the file does not begin another line.
+				var line_count := content.count("\n") + (0 if content.is_empty() or content.ends_with("\n") else 1)
 				# We can't modify int params, so we store in the dict
 				file_counts["_total_script_lines"] = file_counts.get("_total_script_lines", 0) + line_count
 

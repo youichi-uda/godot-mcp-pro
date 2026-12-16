@@ -2,6 +2,8 @@
 extends Node
 
 var editor_plugin: EditorPlugin
+## Looks at the project before and after every tool (checkpoint_commands.gd).
+var checkpoints: Node
 
 var _command_handlers: Dictionary = {}  # method_name -> Callable
 var _disabled_tools: Dictionary = {}  # method_name -> true
@@ -47,11 +49,14 @@ func _register_commands() -> void:
 		preload("res://addons/godot_mcp/commands/csharp_commands.gd"),
 		preload("res://addons/godot_mcp/commands/repro_commands.gd"),
 		preload("res://addons/godot_mcp/commands/reference_commands.gd"),
+		preload("res://addons/godot_mcp/commands/checkpoint_commands.gd"),
 	]
 
 	for cmd_class in command_classes:
 		var cmd: Node = cmd_class.new()
 		cmd.editor_plugin = editor_plugin
+		if cmd.has_method("before") and cmd.has_method("after"):
+			checkpoints = cmd
 		add_child(cmd)
 		var methods: Dictionary = cmd.get_commands()
 		for method_name: String in methods:
@@ -83,7 +88,11 @@ func execute(method: String, params: Dictionary) -> Dictionary:
 	# else would raise here, aborting the coroutine so no response is ever
 	# sent and the caller waits out its whole timeout instead of being told
 	# what went wrong.
+	var ticket: Dictionary = await checkpoints.before(method, params)
+	if ticket.has("error"):
+		return ticket
 	var result: Variant = await handler.call(params)
+	await checkpoints.after(ticket, result)
 	if not result is Dictionary:
 		return {
 			"error": {

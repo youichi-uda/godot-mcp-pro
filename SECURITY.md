@@ -15,11 +15,17 @@ unless you open the server to a network yourself with `--http-host` (see below).
 - `--http` (off by default, port 8001) also listens on `127.0.0.1` only.
   **Up to 1.23 it was open on every network interface**, although it printed
   `127.0.0.1`: update if you use it.
+  A web page in your browser can send requests to `127.0.0.1`, too. **Up to
+  1.24 a page that led its own name there (DNS rebinding) could use the tools.**
+  Now the server refuses every request whose `Host` or `Origin` is not this
+  computer.
 - **The exception is `--http-host <address>`.** It opens that HTTP port on the
   address you name, and there is no authentication: whoever can reach it can
   control the open editor, which includes running any GDScript on your
   computer. The server says so when it starts. Use it only on a network where
   you trust every device, and name one address instead of `0.0.0.0` (all of them).
+  `Host` and `Origin` are not checked then, because the server cannot know under
+  which names it is reached.
 - The MCP server is a local Node process your client launches. Its only runtime
   dependencies are `@modelcontextprotocol/sdk` and `ws`.
 - `runtime/win-x64/node.exe` in the zip is the unmodified file from nodejs.org,

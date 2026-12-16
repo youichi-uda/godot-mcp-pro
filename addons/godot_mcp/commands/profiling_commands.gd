@@ -60,6 +60,12 @@ func _get_performance_monitors(params: Dictionary) -> Dictionary:
 
 		var category: String = optional_string(params, "category", "")
 		if not category.is_empty():
+			var categories: Array = []
+			for key: String in game_monitors:
+				if not key.get_slice("_", 0) in categories:
+					categories.append(key.get_slice("_", 0))
+			if not game_monitors.keys().any(func(key: String) -> bool: return key.begins_with(category)):
+				return error_invalid_params("No monitor belongs to '%s'. Categories: %s" % [category, ", ".join(PackedStringArray(categories))])
 			var filtered := {}
 			for key: String in game_monitors:
 				if key.begins_with(category):

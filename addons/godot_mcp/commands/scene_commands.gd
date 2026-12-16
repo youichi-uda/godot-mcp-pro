@@ -1,6 +1,7 @@
 @tool
 extends "res://addons/godot_mcp/commands/base_command.gd"
 
+const MainLoopCheck := preload("res://addons/godot_mcp/utils/main_loop_check.gd")
 const NodeUtils := preload("res://addons/godot_mcp/utils/node_utils.gd")
 const PropertyParser := preload("res://addons/godot_mcp/utils/property_parser.gd")
 
@@ -46,12 +47,11 @@ func _get_scene_file_content(params: Dictionary) -> Dictionary:
 	if not FileAccess.file_exists(path):
 		return error_not_found("Scene file '%s'" % path)
 
-	var file := FileAccess.open(path, FileAccess.READ)
-	if file == null:
-		return error_internal("Cannot read file: %s" % error_string(FileAccess.get_open_error()))
-
-	var content := file.get_as_text()
-	file.close()
+	var read := read_text_checked(path, "a text scene (.tscn)")
+	if read.has("error"):
+		read["error"]["data"] = {"suggestion": "Open it with open_scene and use get_scene_tree and get_node_properties, or save it as .tscn."}
+		return read
+	var content: String = read["text"]
 	return success({"path": path, "content": content, "size": content.length()})
 
 
@@ -355,6 +355,10 @@ func _play_scene(params: Dictionary) -> Dictionary:
 		if not ResourceLoader.load(mode) is PackedScene:
 			return error(-32000, "The scene '%s' cannot be loaded, so it was not started" % mode, {"suggestion": "See get_editor_errors and find_broken_references with this path."})
 
+	var problem := MainLoopCheck.play_problem(self)
+	if not problem.is_empty():
+		return error(-32000, problem)
+
 	# Playing while a game runs restarts it synchronously, so the plugin never
 	# sees a stop. End the old session here: invalidate waiting writers and
 	# remove the input/requests it left unread.
@@ -469,8 +473,11 @@ func _save_scene(params: Dictionary) -> Dictionary:
 		var message := "The editor did not save '%s'; the changes are only in the editor." % normalized_path
 		for dialog: Dictionary in dialogs:
 			message += " It showed a dialog: \"%s\"." % ("%s: %s" % [dialog["title"], dialog["text"]]).trim_prefix(": ").trim_suffix(": ")
+		if existed:
+			_failed_scene_saves[normalized_path] = md5
 		return error(-32000, message, {"path": normalized_path, "dialogs": dialogs, "suggestion": "See get_editor_errors. A scene that contains itself cannot be saved, and neither can a file that another program holds open."})
 
+	_failed_scene_saves.erase(normalized_path)
 	var payload := {"path": normalized_path, "saved": true, "method": save_method}
 	if replaced:
 		payload["replaced"] = true
@@ -576,6 +583,8 @@ func _cleanup_input_files() -> void:
 	# check both it and the game's directory, removing only our own payload.
 	remove_ipc_file_if_owned(INPUT_COMMANDS_PATH)
 	remove_ipc_file_if_owned(user_dir + "/mcp_input_commands")
+	for folder: String in [user_dir, OS.get_user_data_dir()]:
+		DirAccess.remove_absolute(folder.path_join("mcp_game_view_%d" % OS.get_process_id()))  # of the last game
 
 
 func _cleanup_inspector_files() -> void:

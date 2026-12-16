@@ -62,14 +62,18 @@ func _list_android_devices(_params: Dictionary) -> Dictionary:
 	return success({"devices": devices, "count": devices.size(), "adb_path": adb})
 
 
-## Find an Android preset in export_presets.cfg. Returns the preset dict or null.
+## Find an Android preset in export_presets.cfg. Returns the preset, or an error.
 func _find_android_preset(preset_name: String, preset_index: int) -> Dictionary:
 	var presets_path := "res://export_presets.cfg"
+	var advice := "Configure an Android preset in Project > Export first."
 	if not FileAccess.file_exists(presets_path):
-		return {}
+		return error_not_found("Android export preset", "There is no export_presets.cfg. " + advice)
 	var cfg := ConfigFile.new()
-	if cfg.load(presets_path) != OK:
-		return {}
+	var err := cfg.load(presets_path)
+	if err != OK:
+		return error(-32000, "export_presets.cfg cannot be read: %s" % error_string(err), {
+			"suggestion": "Look for an unfinished edit or merge marks in it.",
+		})
 
 	var idx := 0
 	while cfg.has_section("preset.%d" % idx):
@@ -98,7 +102,7 @@ func _find_android_preset(preset_name: String, preset_index: int) -> Dictionary:
 				"package_name": package_name,
 			}
 		idx += 1
-	return {}
+	return error_not_found("Android export preset", advice)
 
 
 ## Read Android preset metadata (package name, export path, etc.)
@@ -106,8 +110,8 @@ func _get_android_preset_info(params: Dictionary) -> Dictionary:
 	var preset_name: String = optional_string(params, "preset_name", "")
 	var preset_index: int = optional_int(params, "preset_index", -1)
 	var preset := _find_android_preset(preset_name, preset_index)
-	if preset.is_empty():
-		return error_not_found("Android export preset", "Configure an Android preset in Project > Export first.")
+	if preset.has("error"):
+		return preset
 	if preset["platform"] != "Android":
 		return error(-32000, "Preset '%s' is not an Android preset (platform=%s)" % [preset["name"], preset["platform"]])
 	return success(preset)
@@ -123,15 +127,15 @@ func _deploy_to_android(params: Dictionary) -> Dictionary:
 	var skip_export: bool = optional_bool(params, "skip_export", false)
 
 	var preset := _find_android_preset(preset_name, preset_index)
-	if preset.is_empty():
-		return error_not_found("Android export preset", "Configure an Android preset in Project > Export first.")
+	if preset.has("error"):
+		return preset
 	if preset["platform"] != "Android":
 		return error(-32000, "Preset '%s' is not an Android preset" % preset["name"])
 
 	var export_path_res: String = preset["export_path"]
 	if export_path_res.is_empty():
 		return error(-32000, "Export path not configured for preset '%s'" % preset["name"])
-	var export_path_abs: String = ProjectSettings.globalize_path(export_path_res) if export_path_res.begins_with("res://") else export_path_res
+	var export_path_abs := absolute_project_path(export_path_res)
 
 	var steps: Array = []
 
@@ -164,10 +168,13 @@ func _deploy_to_android(params: Dictionary) -> Dictionary:
 		return error(-32000, "adb install failed (exit %d)" % install_result["exit_code"], {"steps": steps})
 
 	# Step 3: adb shell am start (optional)
+	var launched := false
+	var message := "Installed. It was not started, as asked (launch=false)."
 	if launch:
 		var package_name: String = preset["package_name"]
 		if package_name.is_empty():
 			steps.append({"step": "launch", "skipped": true, "reason": "package_name not found in preset"})
+			message = "Installed, but NOT started: the preset has no package name (package/unique_name)."
 		else:
 			var launch_args := PackedStringArray()
 			if not device_serial.is_empty():
@@ -182,11 +189,17 @@ func _deploy_to_android(params: Dictionary) -> Dictionary:
 			launch_args.append("1")
 			var launch_result := _run(adb, launch_args)
 			steps.append({"step": "launch", "command": adb, "args": launch_args, "exit_code": launch_result["exit_code"], "stdout": launch_result["stdout"]})
+			# Some devices answer 0 although nothing was started.
+			launched = launch_result["exit_code"] == 0 and not str(launch_result["stdout"]).contains("No activities found")
+			message = "Installed and started." if launched else "Installed, but NOT started: %s" % str(launch_result["stdout"]).strip_edges().right(300)
 
 	return success({
 		"preset": preset["name"],
 		"apk_path": export_path_abs,
 		"device": device_serial if not device_serial.is_empty() else "(default)",
 		"package_name": preset["package_name"],
+		"installed": true,
+		"launched": launched,
+		"message": message,
 		"steps": steps,
 	})

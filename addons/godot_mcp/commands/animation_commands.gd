@@ -72,6 +72,13 @@ func _create_animation(params: Dictionary) -> Dictionary:
 	if player == null:
 		return error_not_found("AnimationPlayer at '%s'" % node_path)
 
+	var wrong := guard_values(params, {"length": TYPE_FLOAT, "loop_mode": TYPE_INT})
+	if not wrong.is_empty():
+		return wrong
+	if optional_float(params, "length", 1.0) <= 0.0 or not is_finite(optional_float(params, "length", 1.0)):
+		return error_invalid_params("Nothing was created. length is in seconds and must be more than 0, not %s" % str(params["length"]))
+	if not optional_int(params, "loop_mode", 0) in [0, 1, 2]:
+		return error_invalid_params("Nothing was created. loop_mode is 0 (none), 1 (linear) or 2 (ping-pong), not %s" % str(params["loop_mode"]))
 	var length: float = optional_float(params, "length", 1.0)
 	var loop_mode: int = optional_int(params, "loop_mode", 0)  # 0=none, 1=linear, 2=pingpong
 
@@ -107,7 +114,8 @@ func _create_animation(params: Dictionary) -> Dictionary:
 	undo_redo.add_undo_method(lib, "remove_animation", anim_name)
 	undo_redo.commit_action()
 
-	return success({"name": anim_name, "length": length, "created": true})
+	# Godot has a smallest length.
+	return success({"name": anim_name, "length": anim.length, "created": true})
 
 
 ## add_animation_track 'interpolation' value -> Animation.InterpolationType
@@ -238,6 +246,9 @@ func _set_animation_keyframe(params: Dictionary) -> Dictionary:
 	if anim == null:
 		return error_not_found("Animation '%s'" % anim_name)
 
+	var wrong := guard_values(params, {"track_index": TYPE_INT, "time": TYPE_FLOAT, "easing": TYPE_FLOAT})
+	if not wrong.is_empty():
+		return wrong
 	var track_index: int = optional_int(params, "track_index", 0)
 	if track_index < 0 or track_index >= anim.get_track_count():
 		return error_invalid_params("Invalid track_index: %d" % track_index)
@@ -247,6 +258,8 @@ func _set_animation_keyframe(params: Dictionary) -> Dictionary:
 		return blocked
 
 	var time: float = optional_float(params, "time", 0.0)
+	if time < 0.0 or not is_finite(time):
+		return error_invalid_params("Nothing was changed. time must be 0 or more, not %s" % str(params["time"]))
 	var old_key_idx := _find_animation_key_at_time(anim, track_index, time)
 	var had_old_key := old_key_idx >= 0
 	var old_value: Variant = anim.track_get_key_value(track_index, old_key_idx) if had_old_key else null
@@ -273,13 +286,16 @@ func _set_animation_keyframe(params: Dictionary) -> Dictionary:
 	if key_idx < 0:
 		return error_internal("Godot did not accept this key for track %d. Nothing was changed." % track_index)
 
-	return success({
+	var payload := {
 		"track_index": track_index,
 		"time": time,
 		"key_index": key_idx,
 		"value": str(anim.track_get_key_value(track_index, key_idx)),
 		"easing": anim.track_get_key_transition(track_index, key_idx),
-	})
+	}
+	if time > anim.length and not is_equal_approx(time, anim.length):
+		payload["warning"] = "The animation is only %s s long, so this key is never reached. Make the animation longer (its property 'length') or use an earlier time." % anim.length
+	return success(payload)
 
 
 ## What a track animates: {node, has_property, type, problem}. Paths start at

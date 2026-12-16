@@ -4,6 +4,78 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ---
 
+## v1.25.0 — 2026-12-17
+
+**Minor** — Undo for everything the AI changed: checkpoints of the project, with a History tab in the panel and four tools (207 tools). With several projects open, commands stay with the project you name. Renaming and moving a node keeps its animations, and the 76 wrong answers that 1.24 had left are corrected. **Update the addon and the server together.**
+
+### Added: undo what the AI changed
+- **Checkpoints.** Before a tool changes your project for the first time, the plugin makes a checkpoint by itself. From there on it knows what tools changed, what you changed in the editor, and what was changed outside Godot: scenes, scripts, resources, images and their import settings, project settings, autoloads and input actions, also files that were renamed or deleted, and scene edits that are not saved yet.
+- **The History tab in the MCP Pro panel** lists these changes with their lines. Put back everything, or only the files you choose. What tools changed is selected; what you changed is not. Where you and a tool changed the same script or text file, you can take out the tool's lines only, if they do not touch yours. Before anything is put back the present state is copied, so you can take the undo back.
+- **`checkpoint_create`, `checkpoint_list`, `checkpoint_diff`, `checkpoint_restore`** let the AI do the same for its own changes. `checkpoint_restore` shows the plan first and writes with `apply: true`. It does not touch what you or another program changed as well; that is your decision, in the panel. The CLI has a group `undo`.
+- The tools are in Full and Code mode. With Lite, 3D and Minimal the checkpoints are made as well, and you put back in the panel.
+- **The copies are in your project, in `.godot_mcp/`** (Git ignores them), at most 1 GB together. They hold your files as they are: leave that folder out when you give the project folder to somebody. Binary files above 20 MB each, or above 500 MB together, are not copied; they are named.
+- **When no copy can be made** (the disk is full, the limit is reached), a tool stops before it changes anything. In the History tab you can let tools go on without copies, or switch automatic checkpoints off.
+- **The first copies take a while** in a large project: 30 to 45 seconds for 10,000 files on our computer. Until then, tools that change something answer that they have to wait.
+
+What it cannot do:
+- Go back to before the first checkpoint, or cover what is outside the project folder (`user://`, installed programs, online services). It is no backup and does not replace Git.
+- Tell whether you or your AI client's own file tools changed a file outside Godot. Such changes are listed, and only you can put them back, in the panel.
+- Put back a part of a scene that both you and a tool edited: a scene goes back as a whole. Its Ctrl+Z history is cleared.
+- Copy text that you typed into a script inside a scene file, or changes to a resource in the Inspector, before you save them. Such files are left alone until you do.
+- Close a scene tab on Godot 4.4: if a scene that the AI made is open, close its tab first.
+
+### Compatibility: `GODOT_MCP_PROJECT` is always obeyed
+- **With two projects open in Godot, commands could change the wrong one**, and the tool reported success. The server took the editor that connected last and never asked which project it had. `GODOT_MCP_PROJECT` did not help when the other project had `godot_mcp_pro/allowed_ports`. `godot-cli` had the same fault.
+  - The server now asks every editor for its project before anything else is sent. With `GODOT_MCP_PROJECT`, an editor with another project gets nothing, and the error names both folders.
+  - Without it, the first editor that connects is used, and another project no longer pushes it out. The next answer says in one line that a second project is open. **The first one may still be the one you did not mean: with several projects open, set `GODOT_MCP_PROJECT`.**
+  - When the editor in use goes away, the other project does not take its place for 20 seconds (a plugin reload or editor restart), and the first command after that fails and says which project is connected now.
+- **What to do:** if `GODOT_MCP_PROJECT` in your configuration names a wrong or old folder and it worked only because of `allowed_ports`, the server no longer connects. The error says which folder it expects and which one is open: correct the line or remove it. Letter case (Windows, macOS), slashes, a trailing slash, `project.godot` at the end and links do not matter.
+- **Update the addon and the server together.** With an older addon the server has to use the `get_project_info` tool for the question; when that one is switched off in the MCP Pro panel, it does not connect.
+- `doctor` shows other projects that are open and a `GODOT_MCP_PROJECT` that names another folder. `wait_for_editor` returns the project.
+
+### Compatibility: `--http` answers only under the name of this computer
+- **A web page could use the tools** while the server ran with `--http`, by leading its own name to `127.0.0.1` (DNS rebinding). Requests whose `Host` or `Origin` is not `127.0.0.1`, `localhost` or `[::1]` are now refused, unless the server was started with `--http-host` for other computers.
+- **What to do:** if you reach the server through a proxy or tunnel with another host name, let that send `Host: 127.0.0.1:8001`.
+
+### Compatibility: more wrong calls are refused
+As in 1.24: where a tool answered "success" or an empty list although the call could not mean anything, it now returns an error that names the correction.
+- A folder, node, type or category that does not exist, a value outside its range, and a number with a fraction where a whole one is needed are errors.
+- `connect_signal` and `disconnect_signal` refuse connections that belong to an instanced or inherited scene: the change would not be saved.
+- `read_resource` refuses a scene and names the scene tools. `get_scene_file_content` and `read_script` refuse files that are no text.
+- `simulate_mouse_click` refuses a place outside the game's screen. `simulate_mouse_move` and the events of `simulate_sequence` that name no place stay where the pointer is; before, they went to 0, 0.
+- The answers of some tools have another form: `get_scene_dependencies` (`path` is always the file, the UID is in `uid`), `detect_circular_dependencies` (each ring as `[a, b, a]`), `analyze_signal_flow` (`signals_connected_to` stands at the node that receives), `find_nodes_by_type` with `recursive: false` (the root and its direct children).
+
+### Corrected answers
+All 76 cases that 1.24 had left are corrected. The ones you are most likely to notice:
+- **`rename_node` and `move_node` keep what points to the node**: animation tracks, node paths, viewport textures, AnimationTree filters and replication settings in the open scene are corrected in the same undo step. What cannot be corrected is listed in `lost_paths` with the reason.
+- `get_export_info` looks for the export templates in the right folder. On Windows it always said they were missing.
+- `find_nodes_by_type` finds your own `class_name` types, `list_scripts` reads `class_name` and `extends` as Godot does, and `analyze_signal_flow` no longer shows signals the wrong way round.
+- `find_broken_references` also finds short paths such as `preload("pic.png")`, shader includes and C# loads, and names files that could not be read (`not_read`).
+- `reload_project` waits until the project is read again and says which scripts were reloaded, which have errors, and which tabs it left alone because of unsaved text.
+- `save_all` and `get_unsaved_state` name scenes that could not be saved.
+- `set_editor_camera` and `focus_node`: the 3D view stays where it was put.
+
+### Fixed
+- **A project setting without a `/` in its name that another program had changed** (Git, a text editor) was written over with the old value when a tool saved the project settings. The file's value is now taken over first, as 1.24 did for all other settings.
+- **Audio buses you had changed in the Audio panel and Godot had not saved yet**: an audio tool now saves and copies them before it changes anything, or refuses.
+- **A `class_name` could get lost** when two files had the same one and one of them was deleted: Godot did not go back to the remaining file, and scripts that used the name no longer loaded. After a tool or a restore the plugin now has Godot read the remaining file again.
+- **`--http` took one client, once.** A second client, or the same one after a restart, got "Server already initialized" until the server was restarted. Each client has its own session now.
+- **C# projects with a name that is not ASCII did not build** (`MSB5013`): the `.sln` file that the plugin made had no byte order mark. If you have such a file, delete the `.sln`: the next `create_script` for a `.cs` file writes a new one.
+- **`run_headless_script` no longer puts a message box on your screen.** Godot shows one, also with `--headless`, when the script does not extend `SceneTree` or `MainLoop`, and waits for a click until the timeout. The script is now checked first, through every file it extends: one that cannot run is refused at once, with the reason and what to change. A script that does not compile gets the reason in `message`.
+  - The same for a project whose setting `application/run/main_loop_type` names a class that is missing or no main loop: `run_headless_scene`, `play_scene`, `run_test_scenario` and `repro_record` say so and start nothing.
+- **`godot_mcp_pro/allowed_ports` (and `GODOT_MCP_ALLOWED_PORTS`) says when a value is ignored.** MCP servers only use the ports 6505-6514. Other values were dropped without a word, and with nothing else in the setting the editor connected as if it were empty. It still does, so nothing stops working, but Godot's output and `doctor` warn now. **Planned for the next version:** with only such values, the editor will connect to no server. Correct or empty the setting before that. `doctor` also said "it only connects to port(s) 7000" in this case, which was wrong.
+- `godot-cli` can use a project that requires a connection token (`GODOT_MCP_TOKEN`, `GODOT_MCP_TOKEN_FILE`).
+- **The plugin folder has its own license file now** (`addons/godot_mcp/LICENSE`, MIT), so whoever gets only the plugin gets the license, too. The licenses themselves have not changed.
+
+### Verified
+- **Windows 11, Godot 4.4.1, 4.5.1, 4.6.2, 4.7.2 .NET and 4.8 stable**: the whole regression run (`addon_tests/run_regressions.sh`) on this version, none failed: 185 to 188 add-on tests, 33 live editor checks, 39 for the script tools, 37 for record and replay, 43 to 45 for broken references, 27 for `open_scene`, 26 with two projects open. The C# run on Godot .NET 4.7.2: 40 of 40. The 263 server tests passed, too. The editors ran without a window (`--headless`).
+- The answers of the tools against the real state (`addon_tests/truth`), on the same five versions: 2,232 to 2,282 checks each, none failed and none left as a known case.
+- Checkpoints, on the same five versions: 721 to 751 checks each in a running editor (`addon_tests/live_checkpoints.mjs`) and 101 of the parts. Among them: a person saves the same file before, during and after a tool or while something is put back; both edit the same file or scene; a full disk, a locked file, the size limits; putting back is interrupted; two editors with the same project.
+- The release zip on Windows 11, extracted to a folder with Japanese characters and spaces, with Node.js taken out of the PATH: `setup`, the project opened in Godot 4.8, `doctor` with the connection to the editor, a script changed through the server and put back.
+- **Not verified (未確認):** macOS and Linux with Godot; putting back on a file system that tells letter case apart; the History tab by hand on a screen (the tests press its buttons without a window); recording and `open_scene` with editor windows, setup without Node.js on macOS and Linux, and the `.mcpb` file in Claude Desktop were not repeated for this version; Godot .NET other than 4.7.2; GUT end to end.
+
+---
+
 ## v1.24.0 — 2026-12-16
 
 **Minor** — One path from installing to a proven bug fix: a setup that installs and repairs itself, record-and-replay for bugs, repair of broken references, and a small Code mode (203 tools). **Update the addon and the server.** Existing configurations keep working, with one exception: `--http` used from WSL, Docker or another computer now needs `--http-host`. Tools now refuse what they used to ignore in silence (see *An answer you can believe*), and in `run_test_scenario`, `pressed: true` holds the input.

@@ -40,6 +40,9 @@ static func get_node_tree(node: Node, root: Node = null, max_depth: int = -1, cu
 			children.append(get_node_tree(child, root, max_depth, current_depth + 1))
 		if not children.is_empty():
 			result["children"] = children
+	elif node.get_child_count() > 0:
+		# max_depth ends here: without this the node would look childless.
+		result["child_count"] = node.get_child_count()
 
 	return result
 

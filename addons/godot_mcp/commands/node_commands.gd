@@ -166,41 +166,357 @@ func _guard_own_node(node: Node, root: Node) -> Dictionary:
 	})
 
 
-## Every NodePath in the scene that leads to a node: properties (RemoteTransform2D,
-## exported paths) and animation tracks. [{holder, track, what, path, target}]
+## Every NodePath that the scene saves and that leads to a node: properties
+## (RemoteTransform2D, exported paths, also in lists and dictionaries), animation
+## tracks, the filters of an AnimationTree, and what a MultiplayerSynchronizer
+## replicates.
+## [{holder, what, path, start, target, object, set}]: `path` is read from `start`
+## on; `object` is what holds it and `set` how it is written. A resource that
+## several nodes use is there once for every node it is read from, also where the
+## path leads nowhere now ("target" is null): it may where this scene is used.
 func _node_paths(root: Node) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
-	for holder in _owned_by_scene(root, root):
-		for info in holder.get_property_list():
-			if info["type"] == TYPE_NODE_PATH and info["usage"] & PROPERTY_USAGE_STORAGE:
-				out.append({"holder": holder, "track": false, "what": info["name"], "path": str(holder.get(info["name"]))})
-		if holder is AnimationPlayer:
+	var seen := {}
+	var pictures := {}  # the resources that were looked through
+	# With Editable Children also the nodes of an instance are saved here.
+	var holders: Array = [root] + root.find_children("*", "", true, false).filter(is_saved_with_scene)
+	# An AnimationTree has the animations of its AnimationPlayer: the player first,
+	# wherever it stands.
+	for holder: Node in holders.filter(func(node: Node) -> bool: return not node is AnimationTree) + holders.filter(func(node: Node) -> bool: return node is AnimationTree):
+		for info: Dictionary in holder.get_property_list():
+			if info["type"] in [TYPE_NODE_PATH, TYPE_ARRAY, TYPE_DICTIONARY] and info["usage"] & PROPERTY_USAGE_STORAGE:
+				var inside := _paths_in(holder.get(info["name"]))
+				var start: Node = holder
+				if holder is AnimationMixer and info["name"] == "root_motion_track":
+					start = holder.get_node_or_null((holder as AnimationMixer).root_node)  # it names a track
+				for i: int in inside.size():
+					out.append({"holder": holder, "what": info["name"], "path": inside[i], "start": start, "object": holder, "set": "property", "at": i})
+			if info["type"] in [TYPE_OBJECT, TYPE_ARRAY, TYPE_DICTIONARY] and info["usage"] & PROPERTY_USAGE_STORAGE:
+				var textures := {}
+				_viewport_textures(holder.get(info["name"]), info["name"], root, pictures, textures)
+				for texture: ViewportTexture in textures:
+					# It is read from the root of the scene that the texture comes with.
+					var from: Node = texture.get_local_scene()
+					if from == null:
+						# One that was just made is saved with the edited scene.
+						from = root if holder == root or holder.owner == root or _is_part_of_scene(texture, root) else holder.owner
+					out.append({"holder": holder, "what": textures[texture], "path": str(texture.viewport_path), "start": from, "object": texture, "set": "viewport"})
+		if holder is AnimationMixer:
+			var start := (holder as AnimationMixer).get_node_or_null((holder as AnimationMixer).root_node)
 			for animation_name: String in holder.get_animation_list():
 				var animation: Animation = holder.get_animation(animation_name)
-				for i in animation.get_track_count():
-					out.append({"holder": holder, "track": true, "what": "animation '%s', track %d" % [animation_name, i], "path": str(animation.track_get_path(i))})
-	for entry in out:
-		entry["target"] = _follow(entry)
-	return out.filter(func(entry: Dictionary) -> bool: return entry["target"] != null)
+				if seen.has([animation, start]):
+					continue  # an AnimationTree has those of its AnimationPlayer
+				seen[[animation, start]] = true
+				for i: int in animation.get_track_count():
+					out.append({"holder": holder, "what": "animation '%s', track %d" % [animation_name, i], "path": str(animation.track_get_path(i)), "start": start, "object": animation, "set": "track", "track": i})
+			if holder is AnimationTree:
+				for node: AnimationNode in _animation_nodes((holder as AnimationTree).tree_root):
+					for path: NodePath in node.get("filters"):
+						out.append({"holder": holder, "what": "a filter of %s in tree_root" % node.get_class(), "path": str(path), "start": start, "object": node, "set": "filter", "track": str(path)})
+		elif holder is MultiplayerSynchronizer and (holder as MultiplayerSynchronizer).replication_config != null:
+			var config := (holder as MultiplayerSynchronizer).replication_config
+			for i: int in config.get_properties().size():
+				out.append({"holder": holder, "what": "replication_config, property %d" % i, "path": str(config.get_properties()[i]), "start": holder.get_node_or_null((holder as MultiplayerSynchronizer).root_path), "object": config, "set": "replicated", "track": i})
+	for entry: Dictionary in out:
+		entry["target"] = _follow(entry["start"], entry["path"])
+		if entry["target"] != null and not (_is_inside(entry["start"], root) and _is_inside(entry["target"], root)):
+			entry["outside"] = true  # meant for where this scene is used; here it leads into the editor
+			entry["why"] = "It leads out of this scene."
+	return out.filter(func(entry: Dictionary) -> bool:
+		# An AnimationTree plays the animations of its AnimationPlayer.
+		return entry["target"] != null or not (entry["set"] == "property" or (entry["set"] == "track" and entry["holder"] is AnimationTree and not (entry["holder"] as AnimationTree).anim_player.is_empty())))
 
 
-func _follow(entry: Dictionary) -> Node:
-	var start: Node = entry["holder"]
-	if entry["track"]:
-		start = start.get_node_or_null((start as AnimationPlayer).root_node)
-	var path: String = (entry["path"] as String).get_slice(":", 0)
-	return null if start == null or path.is_empty() else start.get_node_or_null(path)
+## The ViewportTextures in a value: itself, in a list, in a material or in what
+## that holds, as far as it belongs to this scene. {texture: where}
+func _viewport_textures(value: Variant, where: String, root: Node, seen: Dictionary, out: Dictionary) -> void:
+	if value is Array:
+		for i: int in value.size():
+			if value[i] is Resource or value[i] is Array or value[i] is Dictionary:
+				_viewport_textures(value[i], "%s[%d]" % [where, i], root, seen, out)
+	elif value is Dictionary:
+		for key: Variant in value:
+			if value[key] is Resource or value[key] is Array or value[key] is Dictionary:
+				_viewport_textures(value[key], "%s[%s]" % [where, key], root, seen, out)
+	elif value is Resource and not seen.has(value) and not (value is Image or value is ImageTexture):
+		seen[value] = true
+		if value is ViewportTexture:
+			out[value] = where
+		elif _is_part_of_scene(value, root):
+			# The lists of a mesh hold its corners, which are slow to read.
+			var kinds := [TYPE_OBJECT] if value is Mesh else [TYPE_OBJECT, TYPE_ARRAY, TYPE_DICTIONARY]
+			for info: Dictionary in value.get_property_list():
+				if info["type"] in kinds and info["usage"] & PROPERTY_USAGE_STORAGE:
+					_viewport_textures(value.get(info["name"]), "%s/%s" % [where, info["name"]], root, seen, out)
 
 
-## Adds to an answer which of these paths do not lead to their node any more.
-func _name_lost_paths(payload: Dictionary, paths: Array[Dictionary], root: Node) -> void:
+## An animation node with all that are inside it.
+func _animation_nodes(from: AnimationNode) -> Array[AnimationNode]:
+	var out: Array[AnimationNode] = []
+	var queue: Array = [from]
+	while not queue.is_empty():
+		var node: AnimationNode = queue.pop_back()
+		if node == null or node in out:
+			continue
+		out.append(node)
+		for info: Dictionary in node.get_property_list():
+			if info["type"] == TYPE_OBJECT and node.get(info["name"]) is AnimationNode:
+				queue.append(node.get(info["name"]))
+	return out
+
+
+func _is_inside(node: Node, root: Node) -> bool:
+	return node == root or root.is_ancestor_of(node)
+
+
+func _paths_in(value: Variant) -> PackedStringArray:
+	var out: PackedStringArray = []
+	if value is NodePath:
+		out.append(str(value))
+	elif value is Array:
+		for item: Variant in value:
+			out.append_array(_paths_in(item))
+	elif value is Dictionary:
+		for key: Variant in value:
+			out.append_array(_paths_in(key))
+			out.append_array(_paths_in(value[key]))
+	return out
+
+
+func _follow(start: Node, path: String) -> Node:
+	var to := path.get_slice(":", 0)
+	return null if start == null or to.is_empty() else start.get_node_or_null(to)
+
+
+## Does the change to this object reach the disk with this scene? An animation in
+## a file of its own does not: other scenes may use it with the old names.
+func _is_part_of_scene(object: Object, root: Node) -> bool:
+	if object is Node:
+		return true
+	var path := (object as Resource).resource_path
+	return path.is_empty() or ("::" in path and path.get_slice("::", 0) == root.scene_file_path)
+
+
+## Where each node will be: the names from the scene's root on, after the change.
+func _names_to(node: Node, root: Node, moved: Node, new_parent: Node, new_name: String) -> PackedStringArray:
+	var out: PackedStringArray = []
+	while node != null and node != root:
+		out.append(new_name if node == moved else str(node.name))
+		node = new_parent if node == moved else node.get_parent()
+	out.reverse()
+	return out
+
+
+func _way(from: PackedStringArray, to: PackedStringArray) -> String:
+	var shared := 0
+	while shared < mini(from.size(), to.size()) and from[shared] == to[shared]:
+		shared += 1
+	var parts: PackedStringArray = []
+	for _i: int in from.size() - shared:
+		parts.append("..")
+	parts.append_array(to.slice(shared))
+	return "." if parts.is_empty() else "/".join(parts)
+
+
+## The path that leads to the same node once `moved` has this name and parent; the
+## same text when it goes on working.
+func _path_after(entry: Dictionary, root: Node, moved: Node, new_parent: Node, new_name: String) -> String:
+	var path: String = entry["path"]
+	var nodes := path.get_slice(":", 0)
+	var rest := path.substr(nodes.length())
+	var start: Node = entry["start"]
+	var target: Node = entry["target"]
+	if "%" in nodes:
+		# %Name is found wherever the node is; its name can be a new one.
+		var parts := nodes.split("/")
+		var at := start
+		var cut := false  # does a step between a node and its parent break?
+		for i: int in parts.size():
+			var before := at
+			at = at.get_node_or_null(parts[i]) if at != null else null
+			if not parts[i].begins_with("%") and parts[i] != ".":
+				cut = cut or (before if parts[i] == ".." else at) == moved
+			if at == moved and parts[i].trim_prefix("%") == str(moved.name):
+				parts[i] = ("%" if parts[i].begins_with("%") else "") + new_name
+		if new_parent == moved.get_parent() or not cut:
+			return "/".join(parts) + rest
+	elif start.get_path_to(target) != NodePath(nodes) and not (moved == start or moved == target or moved.is_ancestor_of(start) or moved.is_ancestor_of(target)):
+		return path  # a way round that the user wrote; looked at again afterwards
+	var old := _way(_names_to(start, root, null, null, ""), _names_to(target, root, null, null, ""))
+	var new := _way(_names_to(start, root, moved, new_parent, new_name), _names_to(target, root, moved, new_parent, new_name))
+	return path if old == new else new + rest
+
+
+## Refuses a name that another %Name of the scene has: Godot would take the mark off
+## one of them, and the paths with %Name would lead to the other.
+func _guard_unique_name(node: Node, name: String) -> Dictionary:
+	if not node.unique_name_in_owner or node.owner == null:
+		return {}
+	var other := node.owner.get_node_or_null("%" + name)
+	if other == null or other == node or other.owner != node.owner:
+		return {}
+	return error_conflict("'%s' would be called '%s' there, and '%%%s' is the unique name of '%s' already. Nothing was changed." % [node.name, name, name, get_edited_root().get_path_to(other)], {
+		"suggestion": "Use another name, or turn off unique_name_in_owner of one of the two with update_property.",
+	})
+
+
+## The name that Godot will give the node there: another one when it is taken.
+func _name_there(parent: Node, node: Node, wanted: String) -> String:
+	var stand_in := Node.new()
+	for sibling: Node in parent.get_children(true):
+		if sibling != node:
+			var one := Node.new()
+			one.name = sibling.name
+			stand_in.add_child(one)
+	var same := Node.new()
+	same.name = wanted
+	stand_in.add_child(same, true)
+	var name := str(same.name)
+	stand_in.free()
+	return name
+
+
+## Adds to the open undo action what keeps the paths working, as Godot's Scene
+## dock does. Returns the entries that it corrects, with the new path as "to".
+func _correct_paths(undo_redo: EditorUndoRedoManager, paths: Array[Dictionary], root: Node, moved: Node, new_parent: Node, new_name: String) -> Array:
+	var corrected: Array = []
+	var properties := {}  # [object, property] -> its entries
+	var shared := {}  # [object, track] -> the entries of all the nodes that use it
+	for entry: Dictionary in paths:
+		if not _is_part_of_scene(entry["object"], root):
+			continue
+		entry["to"] = entry["path"] if entry.has("outside") or entry["target"] == null else _path_after(entry, root, moved, new_parent, new_name)
+		if entry["set"] == "property":
+			properties.get_or_add([entry["object"], entry["what"]], []).append(entry)
+		else:
+			shared.get_or_add([entry["object"], entry.get("track", 0)], []).append(entry)
+	for key: Array in properties:
+		var changed: Array = properties[key].filter(func(entry: Dictionary) -> bool: return entry["to"] != entry["path"])
+		if changed.is_empty():
+			continue
+		var renamed := {}
+		for entry: Dictionary in changed:
+			renamed[entry["path"]] = entry["to"]
+		# A copy: a setter may change the list that it has in place.
+		var old: Variant = _with_paths(key[0].get(key[1]), {})
+		var new: Variant = _with_paths(old, renamed)
+		if _paths_in(new).size() != _paths_in(old).size():
+			for entry: Dictionary in changed:
+				entry["why"] = "Two keys of a dictionary would become the same one."
+			continue
+		undo_redo.add_do_property(key[0], key[1], new)
+		undo_redo.add_undo_property(key[0], key[1], old)
+		corrected.append_array(changed)
+	var replicated := {}  # [config, new path]
+	for key: Array in shared:
+		var entry: Dictionary = shared[key][0]
+		var path: String = entry["to"]
+		if shared[key].any(func(other: Dictionary) -> bool: return other["to"] != path):
+			for other: Dictionary in shared[key]:
+				other["why"] = "Another node uses the same resource and needs the path as it is. Make the resource unique for this node, then correct it."
+			continue
+		if path == entry["path"]:
+			continue
+		if entry["set"] == "filter" and (entry["object"] as AnimationNode).is_path_filtered(NodePath(path)):
+			entry["why"] = "The same filter has '%s' already." % path
+			continue
+		if entry["set"] == "replicated":
+			# Godot refuses the same property twice.
+			var config: SceneReplicationConfig = entry["object"]
+			if config.has_property(NodePath(path)) or replicated.has([config, path]):
+				entry["why"] = "The same replication_config has '%s' already." % path
+				continue
+			replicated[[config, path]] = true
+		corrected.append(entry)
+		var object: Object = entry["object"]
+		match entry["set"]:
+			"viewport":
+				undo_redo.add_do_property(object, "viewport_path", NodePath(path))
+				undo_redo.add_undo_property(object, "viewport_path", NodePath(entry["path"]))
+			"filter":
+				for step: Array in [["add_do_method", entry["path"], path], ["add_undo_method", path, entry["path"]]]:
+					undo_redo.call(step[0], object, "set_filter_path", NodePath(step[1]), false)
+					undo_redo.call(step[0], object, "set_filter_path", NodePath(step[2]), true)
+			"track":
+				undo_redo.add_do_method(object, "track_set_path", entry["track"], NodePath(path))
+				undo_redo.add_undo_method(object, "track_set_path", entry["track"], NodePath(entry["path"]))
+			"replicated":
+				# The path of a replicated property cannot be set: it is taken out
+				# and put back in the same place, with what was set for it.
+				var config := object as SceneReplicationConfig
+				var spawn := config.property_get_spawn(NodePath(entry["path"]))
+				var mode := config.property_get_replication_mode(NodePath(entry["path"]))
+				for step: Array in [["add_do_method", entry["path"], path], ["add_undo_method", path, entry["path"]]]:
+					undo_redo.call(step[0], object, "remove_property", NodePath(step[1]))
+					undo_redo.call(step[0], object, "add_property", NodePath(step[2]), entry["track"])
+					undo_redo.call(step[0], object, "property_set_spawn", NodePath(step[2]), spawn)
+					undo_redo.call(step[0], object, "property_set_replication_mode", NodePath(step[2]), mode)
+	return corrected
+
+
+## A copy of the value with other paths in it: {old: new}.
+func _with_paths(value: Variant, changed: Dictionary) -> Variant:
+	if value is NodePath:
+		return NodePath(changed.get(str(value), str(value)))
+	if value is Array:
+		var copy: Array = value.duplicate()
+		for i: int in copy.size():
+			copy[i] = _with_paths(copy[i], changed)
+		return copy
+	if value is Dictionary:
+		var copy: Dictionary = value.duplicate()
+		copy.clear()  # keeps its types
+		for key: Variant in value:
+			copy[_with_paths(key, changed)] = _with_paths(value[key], changed)
+		return copy
+	return value
+
+
+## Adds to an answer which paths were corrected, and which do not lead to their
+## node any more.
+func _name_changed_paths(payload: Dictionary, corrected: Array, paths: Array[Dictionary], root: Node) -> void:
 	var lost: Array = []
-	for entry in paths:
-		if _follow(entry) != entry["target"]:
-			lost.append({"node": str(root.get_path_to(entry["holder"])), "where": entry["what"], "path": entry["path"], "target_is_now": str(root.get_path_to(entry["target"]))})
+	var inside := {}  # [object, property] -> the paths in it now
+	for entry: Dictionary in paths:
+		if entry["target"] == null:
+			continue
+		# What is there now, not what was meant to be.
+		var path := ""
+		match entry["set"]:
+			"viewport":
+				path = str((entry["object"] as ViewportTexture).viewport_path)
+			"filter":
+				path = entry["path"]
+				if entry.has("to") and not (entry["object"] as AnimationNode).is_path_filtered(NodePath(path)):
+					path = entry["to"]
+			"track":
+				path = str((entry["object"] as Animation).track_get_path(entry["track"]))
+			"replicated":
+				path = str((entry["object"] as SceneReplicationConfig).get_properties()[entry["track"]])
+			"property":
+				var key := [entry["object"], entry["what"]]
+				if not inside.has(key):
+					inside[key] = _paths_in(entry["object"].get(entry["what"]))
+				path = inside[key][entry["at"]] if entry["at"] < inside[key].size() else ""
+		if _follow(entry["start"], path) == entry["target"]:
+			continue
+		corrected.erase(entry)
+		var one := {"node": str(root.get_path_to(entry["holder"])), "where": entry["what"], "path": path, "target_is_now": "(outside)" if entry.has("outside") else str(root.get_path_to(entry["target"]))}
+		if not _is_part_of_scene(entry["object"], root):
+			one["file"] = (entry["object"] as Resource).resource_path
+		elif entry.has("why"):
+			one["why"] = entry["why"]
+		lost.append(one)
+	if not corrected.is_empty():
+		payload["paths_corrected"] = corrected.slice(0, 50).map(func(entry: Dictionary) -> Dictionary:
+			return {"node": str(root.get_path_to(entry["holder"])), "where": entry["what"], "from": entry["path"], "to": entry["to"]})
+		payload["paths_corrected_count"] = corrected.size()
 	if not lost.is_empty():
-		payload["warning"] = "%d node paths in this scene led to a node that has another path now. They were NOT changed and lead nowhere, see lost_paths. Correct them, or undo. Paths in scripts ($Name) were not looked at." % lost.size()
+		payload["warning"] = "%d node paths led to a node that has another path now. They were NOT changed and lead nowhere, see lost_paths: those with a 'file' are stored in that file, which other scenes may use; 'why' gives another reason. Correct them, or undo." % lost.size()
 		payload["lost_paths"] = lost.slice(0, 50)
+	if not corrected.is_empty() or not lost.is_empty():
+		payload["note"] = "Paths in scripts ($Name, get_node) were not looked at."
 
 
 func _delete_node(params: Dictionary) -> Dictionary:
@@ -351,9 +667,14 @@ func _move_node(params: Dictionary) -> Dictionary:
 	var index := node.get_index()
 	var owned := _owned_by_scene(node, root)
 	var paths := _node_paths(root)
+	var name_there := _name_there(new_parent, node, str(node.name)) if new_parent != old_parent else str(node.name)
+	blocked = _guard_unique_name(node, name_there)
+	if not blocked.is_empty():
+		return blocked
 
 	var undo_redo := get_undo_redo()
-	undo_redo.create_action("MCP: Move %s" % node.name)
+	# root: an animation would otherwise count as belonging to another history.
+	undo_redo.create_action("MCP: Move %s" % node.name, UndoRedo.MERGE_DISABLE, root)
 	undo_redo.add_do_method(old_parent, "remove_child", node)
 	undo_redo.add_do_method(new_parent, "add_child", node, true)
 	undo_redo.add_undo_method(new_parent, "remove_child", node)
@@ -363,6 +684,7 @@ func _move_node(params: Dictionary) -> Dictionary:
 	for one in owned:
 		undo_redo.add_do_method(one, "set_owner", root)
 		undo_redo.add_undo_method(one, "set_owner", one.owner)
+	var corrected := _correct_paths(undo_redo, paths, root, node, new_parent, name_there)
 	undo_redo.commit_action()
 
 	var payload := {
@@ -371,7 +693,7 @@ func _move_node(params: Dictionary) -> Dictionary:
 		"new_parent": str(root.get_path_to(new_parent)),
 		"new_path": str(root.get_path_to(node)),
 	}
-	_name_lost_paths(payload, paths, root)
+	_name_changed_paths(payload, corrected, paths, root)
 	return success(payload)
 
 
@@ -435,10 +757,14 @@ func _get_node_properties(params: Dictionary) -> Dictionary:
 
 	# Filter by category if specified
 	if not category.is_empty():
+		var known: PackedStringArray = []
+		var members := _inspector_category(node, category, known)
 		var filtered: Dictionary = {}
 		for key: String in props:
-			if key.begins_with(category):
+			if key.begins_with(category) or key in members:
 				filtered[key] = props[key]
+		if filtered.is_empty() and not _plain(category) in Array(known).map(_plain):
+			return error_invalid_params("'%s' has no category '%s', and no property begins with that. Categories: %s" % [node_path, category, ", ".join(known)])
 		props = filtered
 
 	return success({
@@ -446,6 +772,44 @@ func _get_node_properties(params: Dictionary) -> Dictionary:
 		"type": node.get_class(),
 		"properties": props,
 	})
+
+
+func _plain(text: String) -> String:
+	return text.to_lower().replace(" ", "").replace("_", "")
+
+
+## The properties under this heading of the Inspector: a class (Node2D), a group
+## (Transform) or a group in it. `known` gets all the headings.
+func _inspector_category(node: Node, category: String, known: PackedStringArray) -> PackedStringArray:
+	var out: PackedStringArray = []
+	var headings := {"category": "", "group": "", "subgroup": ""}
+	var prefix := {"group": "", "subgroup": ""}
+	for info: Dictionary in node.get_property_list():
+		var level := ""
+		if info["usage"] & PROPERTY_USAGE_CATEGORY:
+			level = "category"
+			headings["group"] = ""
+		elif info["usage"] & PROPERTY_USAGE_GROUP:
+			level = "group"
+		elif info["usage"] & PROPERTY_USAGE_SUBGROUP:
+			level = "subgroup"
+		var name: String = info["name"]
+		if not level.is_empty():
+			headings[level] = name
+			if level != "subgroup":
+				headings["subgroup"] = ""
+			if level != "category":
+				prefix[level] = str(info["hint_string"]).get_slice(",", 0)
+			if not name.is_empty() and not name in known:
+				known.append(name)
+			continue
+		# A group with a prefix ends where the names begin with something else.
+		for one: String in prefix:
+			if not prefix[one].is_empty() and not name.begins_with(prefix[one]) and not prefix[one].begins_with(name):
+				headings[one] = ""
+		if headings.values().any(func(heading: String) -> bool: return _plain(heading) == _plain(category)):
+			out.append(name)
+	return out
 
 
 func _get_editor_selection(params: Dictionary) -> Dictionary:
@@ -487,6 +851,8 @@ func _select_nodes(params: Dictionary) -> Dictionary:
 	var focus: bool = optional_bool(params, "focus", inspect)
 	var inspector_only: bool = optional_bool(params, "inspector_only", false)
 	var for_property: String = optional_string(params, "for_property", "")
+	if not for_property.is_empty() and (node_paths.size() != 1 or mode == "remove" or not inspect):
+		return error_invalid_params("for_property needs one node that is shown in the Inspector (inspect is true and mode is not remove). The selection was not changed.")
 
 	var resolved_nodes: Array[Node] = []
 	for node_path_variant: Variant in node_paths:
@@ -496,9 +862,13 @@ func _select_nodes(params: Dictionary) -> Dictionary:
 		var node := find_node_by_path(node_path)
 		if node == null:
 			return error_not_found("Node '%s'" % node_path, "Use get_scene_tree to see available nodes")
+		if not for_property.is_empty() and not node.get_property_list().any(func(info: Dictionary) -> bool: return info["name"] == for_property):
+			return error_invalid_params("'%s' (%s) has no property '%s'. The selection was not changed." % [node_path, node.get_class(), for_property])
 		resolved_nodes.append(node)
 
 	var selection := EditorInterface.get_selection()
+	if not for_property.is_empty() and mode == "add" and selection.get_selected_nodes().any(func(node: Node) -> bool: return node != resolved_nodes[0]):
+		return error_invalid_params("for_property needs one node, and others are selected already. Use mode 'replace'. The selection was not changed.")
 	if mode == "replace":
 		selection.clear()
 
@@ -543,10 +913,16 @@ func _clear_editor_selection(_params: Dictionary) -> Dictionary:
 
 
 func _get_selection_node_paths(params: Dictionary) -> Array:
+	var one := optional_string(params, "node_path")
 	if params.has("node_paths"):
 		if not params["node_paths"] is Array:
 			return [[], error_invalid_params("node_paths must be an array of node paths")]
-		return [params["node_paths"], null]
+		var several: Array = params["node_paths"]
+		# Some clients fill in every parameter, with an empty list too.
+		if one.is_empty() or several == [one]:
+			return [several, null]
+		if not several.is_empty():
+			return [[], error_invalid_params("Pass node_path or node_paths, not both. The selection was not changed.")]
 
 	var result := require_string(params, "node_path")
 	if result[1] != null:
@@ -677,6 +1053,14 @@ func _set_anchor_preset(params: Dictionary) -> Dictionary:
 	if not presets.has(preset_name):
 		return error_invalid_params("Unknown preset: '%s'. Available: %s" % [preset_name, presets.keys()])
 
+	if control.get_parent() is Container and not control.top_level:
+		return success({
+			"node_path": str(root.get_path_to(control)),
+			"preset": preset_name,
+			"applied": false,
+			"warning": "Nothing was changed: '%s' is a %s, a container that places its children itself, so anchors have no effect there. Use the size flags (setup_control) or the container's own properties." % [root.get_path_to(control.get_parent()), control.get_parent().get_class()],
+		})
+
 	var keep_offsets: bool = optional_bool(params, "keep_offsets", false)
 
 	var undo_redo := get_undo_redo()
@@ -739,14 +1123,19 @@ func _rename_node(params: Dictionary) -> Dictionary:
 
 	var old_name: String = node.name
 	var paths := _node_paths(root)
+	new_name = new_name.validate_node_name() if node == root else _name_there(node.get_parent(), node, new_name)
+	blocked = _guard_unique_name(node, new_name)
+	if not blocked.is_empty():
+		return blocked
 	var undo_redo := get_undo_redo()
-	undo_redo.create_action("MCP: Rename %s to %s" % [old_name, new_name])
+	undo_redo.create_action("MCP: Rename %s to %s" % [old_name, new_name], UndoRedo.MERGE_DISABLE, root)
 	undo_redo.add_do_property(node, "name", new_name)
 	undo_redo.add_undo_property(node, "name", old_name)
+	var corrected := _correct_paths(undo_redo, paths, root, node, node.get_parent(), new_name)
 	undo_redo.commit_action()
 
 	var payload := {"old_name": old_name, "new_name": str(node.name), "node_path": str(root.get_path_to(node))}
-	_name_lost_paths(payload, paths, root)
+	_name_changed_paths(payload, corrected, paths, root)
 	return success(payload)
 
 
@@ -791,9 +1180,6 @@ func _connect_signal(params: Dictionary) -> Dictionary:
 	if not source.has_signal(signal_name):
 		return error_invalid_params("Signal '%s' not found on %s" % [signal_name, source.get_class()])
 
-	if source.is_connected(signal_name, Callable(target, method_name)):
-		return success({"already_connected": true, "signal": signal_name})
-
 	# CONNECT_PERSIST is required for PackedScene.pack() to serialize the
 	# connection into the .tscn — without it the connection is editor-memory only.
 	var flags: int = Object.CONNECT_PERSIST
@@ -804,6 +1190,37 @@ func _connect_signal(params: Dictionary) -> Dictionary:
 
 	var callable := Callable(target, method_name)
 	var undo_redo := get_undo_redo()
+	if source.is_connected(signal_name, callable):
+		var old_flags: int = Object.CONNECT_PERSIST
+		for connection: Dictionary in source.get_signal_connection_list(signal_name):
+			var one: Callable = connection["callable"]
+			if one.get_object() == target and one.get_method() == method_name:
+				callable = one
+				old_flags = connection["flags"]
+		# Only what the caller asks for is changed; and a connection that some
+		# script made, which would not be saved, becomes one that is.
+		for option: Array in [["deferred", Object.CONNECT_DEFERRED], ["one_shot", Object.CONNECT_ONE_SHOT]]:
+			if not params.get(option[0]) is bool:
+				flags = flags & ~int(option[1]) | old_flags & int(option[1])
+		flags |= old_flags & ~(Object.CONNECT_DEFERRED | Object.CONNECT_ONE_SHOT)
+		var again := {"already_connected": true, "signal": signal_name, "flags": flags}
+		if flags != old_flags:
+			blocked = _guard_own_connection(source, signal_name, target, method_name)
+			if not blocked.is_empty():
+				return blocked
+		if flags != old_flags and old_flags & Object.CONNECT_REFERENCE_COUNTED:
+			return error_conflict("'%s' is connected to '%s' with CONNECT_REFERENCE_COUNTED, so its flags cannot be changed from here. Nothing was changed." % [signal_name, method_name], {"flags": old_flags})
+		if flags != old_flags:
+			undo_redo.create_action("MCP: Change signal connection")
+			undo_redo.add_do_method(source, "disconnect", signal_name, callable)
+			undo_redo.add_do_method(source, "connect", signal_name, callable, flags)
+			undo_redo.add_undo_method(source, "disconnect", signal_name, callable)
+			undo_redo.add_undo_method(source, "connect", signal_name, callable, old_flags)
+			undo_redo.commit_action()
+			again["flags_changed"] = true
+			again["old_flags"] = old_flags
+		return success(again)
+
 	undo_redo.create_action("MCP: Connect signal")
 	undo_redo.add_do_method(source, "connect", signal_name, callable, flags)
 	undo_redo.add_undo_method(source, "disconnect", signal_name, callable)
@@ -835,6 +1252,37 @@ func _has_method(target: Node, method_name: String) -> bool:
 				return true
 		script = script.get_base_script()
 	return false
+
+
+## Refuses to change or remove a connection that an instanced or inherited scene
+## brings along: the open scene cannot save that, it would be back as it was.
+func _guard_own_connection(source: Node, signal_name: String, target: Node, method_name: String) -> Dictionary:
+	var root := get_edited_root()
+	var around := source
+	while around != null:
+		var packed: PackedScene = null
+		if ResourceLoader.exists(around.scene_file_path):
+			packed = load(around.scene_file_path) as PackedScene
+			if around == root and packed != null:  # what the open scene itself has does not count
+				packed = packed.get_state().get_node_instance(0) if packed.get_state().get_node_count() > 0 else null
+		while packed != null:
+			var state := packed.get_state()
+			for i: int in state.get_connection_count():
+				if state.get_connection_signal(i) == signal_name and state.get_connection_method(i) == method_name \
+						and around.get_node_or_null(state.get_connection_source(i)) == source and around.get_node_or_null(state.get_connection_target(i)) == target:
+					return error_conflict("The connection of '%s' to '%s' comes from the scene '%s'. A change here would be lost when this scene is saved. Nothing was changed." % [signal_name, method_name, packed.resource_path], {
+						"suggestion": "Open '%s' and change it there." % packed.resource_path,
+					})
+			packed = state.get_node_instance(0) if state.get_node_count() > 0 else null
+		around = around.owner if around != root else null
+	# A new inherited scene has no file yet. Godot marks these connections, with a
+	# bit that moved when Godot 4.5 put another one in its place.
+	var inherited := 32 if ClassDB.class_has_integer_constant("Object", "CONNECT_APPEND_SOURCE_OBJECT") else 16
+	for connection: Dictionary in source.get_signal_connection_list(signal_name):
+		var callable: Callable = connection["callable"]
+		if callable.get_object() == target and callable.get_method() == method_name and int(connection["flags"]) & inherited:
+			return error_conflict("The connection of '%s' to '%s' comes from another scene that this one uses or inherits. A change here would be lost when this scene is saved. Nothing was changed." % [signal_name, method_name])
+	return {}
 
 
 func _disconnect_signal(params: Dictionary) -> Dictionary:
@@ -870,9 +1318,13 @@ func _disconnect_signal(params: Dictionary) -> Dictionary:
 	if target == null:
 		return error_not_found("Target node '%s'" % target_path)
 
+	if not source.has_signal(signal_name):
+		return error_invalid_params("Signal '%s' not found on %s" % [signal_name, source.get_class()])
 	if not source.is_connected(signal_name, Callable(target, method_name)):
 		return success({"was_connected": false})
 	var blocked := guard_saved_with_scene(source)
+	if blocked.is_empty():
+		blocked = _guard_own_connection(source, signal_name, target, method_name)
 	if not blocked.is_empty():
 		return blocked
 
@@ -880,7 +1332,7 @@ func _disconnect_signal(params: Dictionary) -> Dictionary:
 	# would not be saved) and the arguments bound to it.
 	var callable := Callable(target, method_name)
 	var flags: int = Object.CONNECT_PERSIST
-	for connection in source.get_signal_connection_list(signal_name):
+	for connection: Dictionary in source.get_signal_connection_list(signal_name):
 		var one: Callable = connection["callable"]
 		if one.get_object() == target and one.get_method() == method_name:
 			callable = one
@@ -936,7 +1388,12 @@ func _set_node_groups(params: Dictionary) -> Dictionary:
 
 	if not params.has("groups") or not params["groups"] is Array:
 		return error_invalid_params("'groups' array is required")
-	var desired_groups: Array = params["groups"]
+	var desired_groups: Array = []
+	for group: Variant in params["groups"]:
+		if not (group is String or group is StringName) or str(group).strip_edges().is_empty():
+			return error_invalid_params("Nothing was changed. A group needs a name that is not empty; got %s" % JSON.stringify(group))
+		if not str(group) in desired_groups:
+			desired_groups.append(str(group))
 
 	var root := get_edited_root()
 	if root == null:
@@ -986,9 +1443,10 @@ func _set_node_groups(params: Dictionary) -> Dictionary:
 			undo_redo.add_undo_method(node, "remove_from_group", group)
 		undo_redo.commit_action()
 
+	var groups_now := node.get_groups().map(func(group: StringName) -> String: return str(group))
 	return success({
 		"node_path": str(root.get_path_to(node)),
-		"groups": desired_groups,
+		"groups": groups_now.filter(func(group: String) -> bool: return not group.begins_with("_") or group in desired_groups),
 		"added": added,
 		"removed": removed,
 	})

@@ -277,8 +277,22 @@ func _replay_recording(params: Dictionary) -> Dictionary:
 	var events_guard := require_dictionary_array(params, "events")
 	if not events_guard.is_empty():
 		return events_guard
+	var blocked := guard_values(params, {"speed": TYPE_FLOAT})
+	if not blocked.is_empty():
+		return blocked
 	var speed: float = optional_float(params, "speed", 1.0)
-
+	if not speed > 0.0 or is_inf(speed):
+		return error_invalid_params("Nothing was replayed. speed must be more than 0 (1 is as recorded), not %s" % str(params["speed"]))
+	if (params["events"] as Array).is_empty():
+		return error_invalid_params("Nothing was replayed: there are no events")
+	for i: int in (params["events"] as Array).size():
+		var one: Dictionary = params["events"][i]
+		if not one.get("type") in ["key", "mouse_button", "mouse_motion", "action"]:
+			return error_invalid_params("Nothing was replayed. Event %d has the unknown type '%s'. Pass the events as stop_recording returned them." % [i + 1, one.get("type", "")])
+		for key: String in ["keycode", "physical_keycode"]:
+			var key_name := str(one.get(key, ""))
+			if one["type"] == "key" and not key_name.is_empty() and OS.find_keycode_from_string(key_name) == KEY_NONE:
+				return error_invalid_params("Nothing was replayed. Event %d names a key that does not exist: '%s'" % [i + 1, key_name])
 	# Calculate timeout based on event duration
 	var max_time_ms: int = 0
 	for event_data: Dictionary in params["events"]:
@@ -394,6 +408,11 @@ func _navigate_to(params: Dictionary) -> Dictionary:
 	if not camera_path.is_empty():
 		cmd_params["camera_path"] = camera_path
 	if params.has("move_speed"):
+		var blocked := guard_values(params, {"move_speed": TYPE_FLOAT})
+		if not blocked.is_empty():
+			return blocked
+		if not optional_float(params, "move_speed") > 0.0:
+			return error_invalid_params("move_speed must be more than 0, not %s" % str(params["move_speed"]))
 		cmd_params["move_speed"] = optional_float(params, "move_speed")
 
 	return await _send_game_command("navigate_to", cmd_params)
