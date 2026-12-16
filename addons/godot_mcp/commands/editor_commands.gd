@@ -1,6 +1,8 @@
 @tool
 extends "res://addons/godot_mcp/commands/base_command.gd"
 
+const RuntimeCommands := preload("res://addons/godot_mcp/commands/runtime_commands.gd")
+
 
 func get_commands() -> Dictionary:
 	return {
@@ -27,20 +29,22 @@ func get_commands() -> Dictionary:
 func _get_editor_errors(params: Dictionary) -> Dictionary:
 	var errors: Array = []
 	var max_lines: int = optional_int(params, "max_lines", 50)
-	var base: Control = get_editor().get_base_control()
+	if max_lines < 1:
+		return error_invalid_params("max_lines must be 1 or more")
 
 	# 1. Read from the editor's Output panel (EditorLog RichTextLabel)
 	#    This captures runtime errors, warnings, and print output
-	var editor_log: Node = base.find_child("Output", true, false)
-	if editor_log:
-		var rtl: RichTextLabel = _find_rtl(editor_log)
-		if rtl:
-			var content: String = rtl.get_parsed_text()
-			var lines: PackedStringArray = content.split("\n")
-			var start: int = maxi(0, lines.size() - max_lines)
-			for i in range(start, lines.size()):
-				var line: String = lines[i]
-				if line.contains("ERROR") or line.contains("SCRIPT ERROR") or line.contains("Parse Error") or line.contains("WARNING"):
+	var older := 0
+	var log_text := _find_log_text()
+	if log_text != null:
+		var lines: PackedStringArray = log_text.get_parsed_text().split("\n")
+		var start: int = maxi(0, lines.size() - max_lines)
+		for i in lines.size():
+			var line: String = lines[i]
+			if line.contains("ERROR:") or line.contains("Parse Error") or line.contains("WARNING:"):
+				if i < start:
+					older += 1
+				else:
 					errors.append(line.strip_edges())
 
 	# 2. (Removed.) Earlier versions inferred "compile errors" from lines with a
@@ -95,112 +99,70 @@ func _get_editor_errors(params: Dictionary) -> Dictionary:
 	# 4. Read from the debugger Errors tab (runtime errors/warnings)
 	#    Path: ScriptEditorDebugger > TabContainer > "Errors" VBoxContainer > Tree
 	var debugger_errors: Array = []
-	var base2: Control = get_editor().get_base_control()
-	if base2:
-		var queue: Array[Node] = [base2]
-		while not queue.is_empty():
-			var node := queue.pop_front()
-			if node.get_class() == "ScriptEditorDebugger":
-				# Find TabContainer inside the debugger
-				for child in node.get_children():
-					if child is TabContainer:
-						var tab_container := child as TabContainer
-						for tab_idx in range(tab_container.get_tab_count()):
-							var tab_control: Control = tab_container.get_tab_control(tab_idx)
-							if tab_control is VBoxContainer and tab_control.name.begins_with("Errors"):
-								# Find Tree inside the Errors tab
-								for vchild in tab_control.get_children():
-									if vchild is Tree:
-										var tree := vchild as Tree
-										var root_item: TreeItem = tree.get_root()
-										if root_item:
-											var item: TreeItem = root_item.get_first_child()
-											while item:
-												var col0: String = item.get_text(0).strip_edges()
-												var col1: String = item.get_text(1).strip_edges()
-												if not col0.is_empty() or not col1.is_empty():
-													var msg: String = col0
-													if not col1.is_empty():
-														msg += " " + col1 if not msg.is_empty() else col1
-													debugger_errors.append("DEBUGGER: " + msg)
-												# Also check child items (expanded error details)
-												var sub: TreeItem = item.get_first_child()
-												while sub:
-													var sub0: String = sub.get_text(0).strip_edges()
-													var sub1: String = sub.get_text(1).strip_edges()
-													if not sub0.is_empty() or not sub1.is_empty():
-														var sub_msg: String = sub0
-														if not sub1.is_empty():
-															sub_msg += " " + sub1 if not sub_msg.is_empty() else sub1
-														debugger_errors.append("DEBUGGER:   " + sub_msg)
-													sub = sub.get_next()
-												item = item.get_next()
-								break  # Found Errors tab, stop searching tabs
-						break  # Found TabContainer, stop searching debugger children
-				break  # Found ScriptEditorDebugger, stop BFS
-			for child in node.get_children():
-				queue.append(child)
-
-	# Fallback: read from log file if Output panel not accessible
-	if errors.size() == 0 and script_errors.size() == 0 and analyzer_errors.size() == 0 and debugger_errors.size() == 0:
-		var log_path := "user://logs/godot.log"
-		if FileAccess.file_exists(log_path):
-			var file := FileAccess.open(log_path, FileAccess.READ)
-			if file:
-				var content := file.get_as_text()
-				file.close()
-				var lines := content.split("\n")
-				var start: int = maxi(0, lines.size() - max_lines)
-				for i in range(start, lines.size()):
-					var line: String = lines[i]
-					if line.contains("ERROR") or line.contains("SCRIPT ERROR"):
-						errors.append(line.strip_edges())
+	var debugger := _find_script_editor_debugger()
+	var stop := RuntimeCommands.read_stop(debugger)
+	if not stop.is_empty():
+		debugger_errors.append("DEBUGGER: the game is halted at %s:%d, in %s(): %s" % [stop["file"], stop["line"], stop["function"], stop["reason"]])
+	var tree := RuntimeCommands.debugger_error_tree(debugger)
+	var root_item: TreeItem = tree.get_root() if tree != null else null
+	for item: TreeItem in (root_item.get_children() if root_item != null else []):
+		var message := _tree_item_text(item)
+		if not message.is_empty():
+			debugger_errors.append("DEBUGGER: " + message)
+		# The details of the error (source, stack trace)
+		for detail: TreeItem in item.get_children():
+			message = _tree_item_text(detail)
+			if not message.is_empty():
+				debugger_errors.append("DEBUGGER:   " + message)
 
 	errors.append_array(script_errors)
 	errors.append_array(analyzer_errors)
 	errors.append_array(debugger_errors)
-	return success({"errors": errors, "count": errors.size()})
+	var result := {"errors": errors, "count": errors.size()}
+	var notes: PackedStringArray = []
+	if older > 0:
+		result["older_errors"] = older
+		notes.append("Only the last %d lines of the Output panel were searched; the older ones have %d more errors and warnings. Raise max_lines to see them." % [max_lines, older])
+	if log_text == null:
+		notes.append("The Output panel was not found, so errors printed there are missing.")
+	if tree == null:
+		notes.append("The debugger's list of errors was not found, so errors of the running game are missing.")
+	if not notes.is_empty():
+		result["note"] = " ".join(notes)
+	return success(result)
+
+
+func _tree_item_text(item: TreeItem) -> String:
+	return ("%s %s" % [item.get_text(0).strip_edges(), item.get_text(1).strip_edges()]).strip_edges()
+
+
+## The text of the Output panel, or null. By class: the node is only named
+## "Output" in newer versions of Godot.
+func _find_log_text() -> RichTextLabel:
+	for panel in get_editor().get_base_control().find_children("*", "EditorLog", true, false):
+		return _find_rtl(panel)
+	return null
 
 
 func _get_output_log(params: Dictionary) -> Dictionary:
 	var max_lines: int = optional_int(params, "max_lines", 100)
 	var filter: String = optional_string(params, "filter", "")
-	var base: Control = get_editor().get_base_control()
+	if max_lines < 1:
+		return error_invalid_params("max_lines must be 1 or more")
+	var log_text := _find_log_text()
+	if log_text == null:
+		return error_internal("The Output panel was not found in this editor")
 
-	var editor_log: Node = base.find_child("Output", true, false)
-	if editor_log == null:
-		# Fallback: read from log file
-		var log_path := "user://logs/godot.log"
-		if not FileAccess.file_exists(log_path):
-			return error_internal("Output panel not found and no log file available")
-		var file := FileAccess.open(log_path, FileAccess.READ)
-		if file == null:
-			return error_internal("Cannot read log file")
-		var content := file.get_as_text()
-		file.close()
-		var lines := content.split("\n")
-		var start: int = maxi(0, lines.size() - max_lines)
-		var output_lines: Array = []
-		for i in range(start, lines.size()):
-			var line: String = lines[i]
-			if filter.is_empty() or line.contains(filter):
-				output_lines.append(line)
-		return success({"lines": output_lines, "count": output_lines.size(), "source": "log_file"})
-
-	var rtl: RichTextLabel = _find_rtl(editor_log)
-	if rtl == null:
-		return error_internal("Could not find RichTextLabel in Output panel")
-
-	var content: String = rtl.get_parsed_text()
-	var all_lines: PackedStringArray = content.split("\n")
-	var start: int = maxi(0, all_lines.size() - max_lines)
-	var output_lines: Array = []
-	for i in range(start, all_lines.size()):
-		var line: String = all_lines[i]
+	# First the filter, then the last lines of what is left.
+	var found: Array = []
+	for line in log_text.get_parsed_text().split("\n"):
 		if filter.is_empty() or line.contains(filter):
-			output_lines.append(line)
-
-	return success({"lines": output_lines, "count": output_lines.size(), "source": "output_panel"})
+			found.append(line)
+	var older := maxi(0, found.size() - max_lines)
+	var result := {"lines": found.slice(older), "count": found.size() - older, "source": "output_panel"}
+	if older > 0:
+		result["older_lines"] = older
+	return success(result)
 
 
 func _find_rtl(node: Node, depth: int = 0) -> RichTextLabel:
@@ -398,10 +360,12 @@ func run() -> Variant:
 	# Create a temporary script
 	var script := GDScript.new()
 	script.source_code = wrapped_code
+	var logger := _start_error_logger()
 	var err := script.reload()
 
 	if err != OK:
-		return error(-32002, "Script compilation failed", {
+		var why := _stop_error_logger(logger, script, wrapped_code)
+		return error(-32002, "Script compilation failed: %s" % (why[0]["text"] if not why.is_empty() else "get_editor_errors has the reason"), {
 			"error": error_string(err),
 			"code": wrapped_code,
 		})
@@ -411,17 +375,25 @@ func run() -> Variant:
 	temp_node.set_script(script)
 	add_child(temp_node)
 
-	var output: Variant = null
-
-	# Execute with error handling
-	if temp_node.has_method("run"):
-		output = temp_node.run()
+	# Code with `await` goes on in later frames and is waited for; other code
+	# is done when _run_code() returns.
+	var state := {"done": false, "value": null}
+	_run_code(temp_node, state)
+	var deadline_ms := Time.get_ticks_msec() + int(EDITOR_SCRIPT_WAIT_SEC * 1000.0)
+	while not state["done"] and is_instance_valid(temp_node) and is_inside_tree():
+		if Time.get_ticks_msec() > deadline_ms:
+			state["abandoned"] = true
+			_stop_error_logger(logger, script, wrapped_code)
+			return error(-32000, "The code still waits at an 'await' after %d s. It stays in the editor and goes on when that is over; nobody gets its result. Output until then: %s" % [EDITOR_SCRIPT_WAIT_SEC, temp_node.get("_mcp_output")])
+		await get_tree().process_frame
+	var output: Variant = state["value"]
 
 	# The script may have torn the plugin down (restart_editor, disabling the
 	# plugin, reload_project): this command object and temp_node are then
 	# already freed, and touching them only raises "previously freed" errors.
 	if not is_instance_valid(self):
-		return {}
+		return {"result": {"output": [], "note": "The script shut the plugin down, so no output could be collected."}}
+	var script_errors := _stop_error_logger(logger, script, wrapped_code)
 	if not is_instance_valid(temp_node) or not is_inside_tree():
 		return success({"output": [], "note": "The script shut the plugin down (for example restart_editor), so no output could be collected."})
 
@@ -436,6 +408,17 @@ func run() -> Variant:
 	# Cleanup
 	temp_node.queue_free()
 
+	# An error in run() ends it, and Godot then hands back null. Without the
+	# logger (before Godot 4.5) that is only certain if nothing returns a value.
+	var stopped := ""
+	for one: Dictionary in script_errors:
+		if one["function"] == "run":
+			stopped = one["text"]
+	if stopped.is_empty() and output == null and logger == null and not code.contains("return"):
+		stopped = "a script error, see get_editor_errors"
+	if not stopped.is_empty() and output == null:
+		return error(-32000, "The code stopped before its end: %s. What it did until then stays done. Output until then: %s" % [stopped, mcp_output])
+
 	# Suppress only the sentinel. An explicit `return null` from the caller's
 	# code is a real return value and stays distinguishable from no return.
 	# The sentinel is an object identity rather than a magic string, because
@@ -443,7 +426,67 @@ func run() -> Variant:
 	var payload := {"output": mcp_output}
 	if not (output is RefCounted and output == sentinel):
 		payload["return_value"] = str(output) if output != null else null
+		if output == null and logger == null:
+			payload["note"] = "null also comes when a script error stops the code. get_editor_errors would show it."
+	if not script_errors.is_empty():
+		payload["script_errors"] = script_errors.map(func(one: Dictionary) -> String: return one["text"])
 	return success(payload)
+
+
+## The MCP server gives up after 30 s.
+const EDITOR_SCRIPT_WAIT_SEC := 25
+
+
+func _run_code(node: Node, state: Dictionary) -> void:
+	state["value"] = await node.call("run")
+	state["done"] = true
+	if state.has("abandoned") and is_instance_valid(node):
+		node.queue_free()
+
+
+## Godot 4.5 and later hand every error to a Logger. Its script is made here,
+## because older versions do not know the class. null when there is none.
+static var _logger_script: GDScript = null
+
+
+func _start_error_logger() -> Object:
+	if not ClassDB.class_exists("Logger"):
+		return null
+	if _logger_script == null:
+		var script := GDScript.new()
+		script.source_code = """@tool
+extends Logger
+var seen := []
+var mutex := Mutex.new()
+func _log_error(function: String, file: String, line: int, code: String, rationale: String, _editor_notify: bool, _error_type: int, _script_backtraces: Array[ScriptBacktrace]) -> void:
+	mutex.lock()
+	seen.append([function, file, line, rationale if not rationale.is_empty() else code])
+	mutex.unlock()
+"""
+		if script.reload() != OK:
+			return null
+		_logger_script = script
+	var logger: Object = _logger_script.new()
+	OS.call("add_logger", logger)
+	return logger
+
+
+## The errors in this script since _start_error_logger(): [{function, text}]
+func _stop_error_logger(logger: Object, script: GDScript, source: String) -> Array:
+	var found: Array = []
+	if logger == null:
+		return found
+	OS.call("remove_logger", logger)
+	var lines := source.split("\n")
+	for entry: Array in logger.get("seen"):
+		if not str(entry[1]).contains(str(script.get_instance_id())):
+			continue
+		var line: int = entry[2]
+		var text := str(entry[3]).trim_suffix(".")
+		if line >= 1 and line <= lines.size():
+			text += ", at the line '%s'" % lines[line - 1].strip_edges()
+		found.append({"function": entry[0], "text": text})
+	return found
 
 
 func _guard_editor_script_file_io(code: String, allow_unsafe_editor_io: bool) -> Dictionary:
@@ -490,8 +533,18 @@ func _indent_code(code: String) -> String:
 
 
 func _clear_output(params: Dictionary) -> Dictionary:
-	print("\n".repeat(50))
-	return success({"cleared": true})
+	var log_text := _find_log_text()
+	if log_text == null:
+		return error_internal("The Output panel was not found in this editor")
+	# Its own Clear button, found by its picture: the panel would bring lines
+	# back that are only removed from the text.
+	var icon := _get_editor_icon("Clear")
+	for panel in get_editor().get_base_control().find_children("*", "EditorLog", true, false):
+		for button: Button in panel.find_children("*", "Button", true, false):
+			if icon != null and button.icon == icon:
+				button.pressed.emit()
+				return success({"cleared": true})
+	return error_internal("The Clear button of the Output panel was not found. Nothing was cleared.")
 
 
 func _reload_plugin(params: Dictionary) -> Dictionary:
@@ -1025,11 +1078,6 @@ func _collect_unsaved_state() -> Dictionary:
 ## Saves every open scene (EditorInterface.save_all_scenes, all versions) and
 ## every modified script-editor buffer (ScriptEditor.save_all_scripts, 4.7+),
 ## then reports what was unsaved before and what is still unsaved afterwards.
-## Scenes whose last save_all verifiably failed, with the file's md5 at the
-## time: {path: md5}. An entry lasts until the file changes on disk.
-static var _failed_scene_saves := {}
-
-
 func _ready() -> void:
 	# Listen for scene closes from the moment this handler exists: failed
 	# save records are static and survive a plugin reload, so the listener
@@ -1042,17 +1090,6 @@ func _on_scene_closed_clear_failure(filepath: String) -> void:
 	var target := normalize_project_path(filepath)
 	for sp: String in _failed_scene_saves.keys():
 		if paths_match(normalize_project_path(sp), target):
-			_failed_scene_saves.erase(sp)
-
-
-## Drops failed-save records that no longer apply: the scene was closed
-## (its edits discarded) or its file changed on disk.
-func _prune_failed_scene_saves() -> void:
-	var open_now: Array = []
-	for op in EditorInterface.get_open_scenes():
-		open_now.append(normalize_project_path(str(op)))
-	for sp: String in _failed_scene_saves.keys():
-		if not open_now.has(normalize_project_path(sp)) or not FileAccess.file_exists(sp) or FileAccess.get_md5(sp) != _failed_scene_saves[sp]:
 			_failed_scene_saves.erase(sp)
 
 

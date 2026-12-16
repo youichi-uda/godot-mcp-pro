@@ -13,7 +13,7 @@ A Node.js 18 or later that is already installed is used instead.
 
 1. Extract the whole zip to a place where it can stay (the AI client starts the server from there).
 2. Start the setup:
-   - **Windows:** double-click `setup.cmd`
+   - **Windows:** double-click `setup.cmd`. Windows may say that the publisher could not be verified, because the file has no digital signature. If the zip is the one you downloaded from the shop where you bought it, choose **Run**.
    - **macOS / Linux:** `sh setup.sh` in a terminal
 3. Answer two questions: which Godot project, and which AI clients.
 4. Open the project in Godot, then start your AI client in the project folder. The MCP Pro panel at the bottom of the editor shows a green dot once they are connected.

@@ -6,7 +6,7 @@
 
 ## Godot MCP Proとは？
 
-Godot 4エディタに直接接続する197のMCPツールを利用できます。シーンの作成、スクリプトの記述、プレイヤー入力のシミュレーション、実行中のゲームの検査など、ユーザーがこの会話から離れることなく、すべての操作が可能です。すべての変更はGodotのUndoRedoシステムを通じて行われるため、いつでもCtrl+Zで元に戻せます。
+Godot 4エディタに直接接続する190のMCPツールを利用できます。シーンの作成、スクリプトの記述、プレイヤー入力のシミュレーション、実行中のゲームの検査など、ユーザーがこの会話から離れることなく、すべての操作が可能です。すべての変更はGodotのUndoRedoシステムを通じて行われるため、いつでもCtrl+Zで元に戻せます。
 
 ## 基本ワークフロー
 
@@ -200,6 +200,11 @@ for i in range(some_untyped_array.size()):
 - 長いduration（1秒以上）はオーバーシュートの原因に
 - ゲームプレイのテストでは、InputMapアクションが定義されている場合は `simulate_key` より `simulate_action` を推奨
 
+### 入力を押し続ける
+- `simulate_key` の `duration` は、その秒数だけキーを押し続けます
+- `run_test_scenario` の入力ステップは、`pressed` を省くと短く押すだけ。`pressed: true` は `pressed: false` かシナリオの終わりまで押し続けます
+- `simulate_sequence` はすぐに返ります。`wait_until_done: true` で再生が終わるまで待ちます。フレームは描画フレームで、時間ではありません
+
 ### simulate_mouse_click
 - デフォルトの `auto_release: true` はpressとreleaseの両方を送信 — UIボタンに必須
 - UIボタンはreleaseで発火するため、両方のイベントが必要
@@ -230,6 +235,8 @@ analyze_scene_complexity   → パフォーマンスのボトルネックを特�
 analyze_signal_flow        → シグナル接続を可視化
 detect_circular_dependencies → 循環参照するスクリプト/シーンを検出
 find_unused_resources      → 未使用ファイルのクリーンアップ
+find_broken_references     → 移動・削除されたファイルへの参照を、使われている場所と候補つきで探す
+repair_references          → 直し方を差分で表示。apply: true で控えを取って書き込む
 get_performance_monitors   → FPS、メモリ、ドローコール、物理統計
 show_editor_dock           → エディタのドックやメイン画面（2D、3D、Script、Output など）を前面に表示。名前を省略すると一覧を返す（メイン画面以外のドックは Godot 4.6+）
 ```
@@ -242,6 +249,9 @@ assert_node_state   → ノードプロパティが期待値と一致するか�
 assert_screen_text  → 画面にテキストが表示されているか検証
 compare_screenshots → ビジュアル回帰テスト（base64ではなくファイルパスを使用）
 run_stress_test     → 多数のノードを生成してパフォーマンスをテスト
+repro_record        → 不具合を録画する。入力をフレーム単位で記録(ゲームの起動も行う)
+repro_finish        → 録画を終えて 1 回再生し、最初に失敗した所を返す(checks を渡す)
+repro_replay        → 修正後に同じ入力を再生: passes / still_fails / inconclusive と前後の画像
 set_game_speed      → 実行中の Engine.time_scale を設定：0.25 = capture_frames 用のスロー再生、4 = 長い待ちを早送り
 ```
 

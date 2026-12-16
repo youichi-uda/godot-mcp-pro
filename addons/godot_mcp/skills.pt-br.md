@@ -6,7 +6,7 @@
 
 ## O que é o Godot MCP Pro?
 
-Você tem acesso a 197 ferramentas MCP que se conectam diretamente ao editor Godot 4. Você pode criar cenas, escrever scripts, simular entrada do jogador, inspecionar jogos em execução e muito mais — tudo sem que o usuário precise sair desta conversa. Todas as alterações passam pelo sistema UndoRedo do Godot, então o usuário pode sempre usar Ctrl+Z.
+Você tem acesso a 203 ferramentas MCP que se conectam diretamente ao editor Godot 4. Você pode criar cenas, escrever scripts, simular entrada do jogador, inspecionar jogos em execução e muito mais — tudo sem que o usuário precise sair desta conversa. Todas as alterações passam pelo sistema UndoRedo do Godot, então o usuário pode sempre usar Ctrl+Z.
 
 ## Fluxos de Trabalho Essenciais
 
@@ -196,6 +196,11 @@ Após criar ou modificar scripts significativamente, use `reload_project` para g
 - Durações longas (1+ segundo) causam overshooting
 - Para testes de gameplay, prefira `simulate_action` em vez de `simulate_key` quando ações do InputMap estiverem definidas
 
+### Manter uma entrada pressionada
+- `simulate_key` com `duration` mantém a tecla por esses segundos
+- Em `run_test_scenario`, um passo de entrada sem `pressed` é um toque breve; `pressed: true` mantém até `pressed: false` ou o fim do cenário
+- `simulate_sequence` responde na hora; `wait_until_done: true` espera o jogo terminar de reproduzi-la. Seus frames são frames desenhados, não tempo
+
 ### simulate_mouse_click
 - O padrão `auto_release: true` envia press e release — necessário para botões de UI
 - Botões de UI disparam no release, então ambos os eventos são necessários
@@ -225,6 +230,8 @@ analyze_scene_complexity   → encontrar gargalos de performance
 analyze_signal_flow        → visualizar conexões de signals
 detect_circular_dependencies → encontrar referências circulares de script/cena
 find_unused_resources      → limpar arquivos não utilizados
+find_broken_references     → arquivos movidos ou apagados: onde são usados e candidatos
+repair_references          → mostra o reparo como diff; apply: true grava, com cópia de segurança
 get_performance_monitors   → FPS, memória, draw calls, estatísticas de física
 show_editor_dock           → trazer para a frente um dock ou uma tela principal do editor (2D, 3D, Script, Output, …); sem nome, lista os disponíveis (docks que não são telas principais exigem Godot 4.6+)
 ```
@@ -237,6 +244,9 @@ assert_node_state   → verificar se propriedades de nós correspondem aos valor
 assert_screen_text  → verificar se texto está exibido na tela
 compare_screenshots → teste de regressão visual (use caminhos de arquivo, não base64)
 run_stress_test     → gerar muitos nós para testar performance
+repro_record        → grava um bug: cada entrada por quadro (inicia o jogo)
+repro_finish        → encerra a gravação, reproduz uma vez e devolve a primeira falha (passe checks)
+repro_replay        → repete a mesma entrada depois da correção: passes / still_fails / inconclusive, com imagens de antes e depois
 set_game_speed      → definir Engine.time_scale durante a execução: 0.25 = câmera lenta para capture_frames, 4 = acelerar esperas longas
 ```
 

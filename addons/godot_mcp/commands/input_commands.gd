@@ -1,6 +1,7 @@
 @tool
 extends "res://addons/godot_mcp/commands/base_command.gd"
 
+const InputService := preload("res://addons/godot_mcp/mcp_input_service.gd")
 const COMMANDS_PATH := "user://mcp_input_commands"
 ## How long to wait for the game to consume the previous payload.
 const COMMAND_CONSUME_TIMEOUT_SEC := 1.0
@@ -17,6 +18,46 @@ func get_commands() -> Dictionary:
 		"simulate_action": _simulate_action,
 		"simulate_sequence": _simulate_sequence,
 	}
+
+
+## What is wrong with these events, or "". An event that nothing in the game can
+## react to must not be answered with "sent". host: a command object; the game
+## is only asked about actions that the project does not have.
+static func find_problem(host: Node, events: Array) -> String:
+	var actions: Array = []
+	for i in events.size():
+		var event: Dictionary = events[i]
+		var place := "event %d: " % (i + 1) if events.size() > 1 else ""
+		match str(event.get("type", "")):
+			"key":
+				var key := str(event.get("keycode", ""))
+				if InputService.keycode_from_name(key) == KEY_NONE:
+					return "%sthere is no key '%s'. Use Godot's names, such as KEY_A, KEY_ENTER, KEY_LEFT or KEY_SPACE." % [place, key]
+			"action":
+				var action := str(event.get("action", ""))
+				if not ProjectSettings.has_setting("input/" + action) and not action in actions:
+					actions.append(action)
+			"mouse_button", "mouse_motion", "wait":
+				pass
+			_:
+				return "%sunknown type '%s'. Known: key, mouse_button, mouse_motion, action, wait." % [place, event.get("type", "")]
+	if actions.is_empty():
+		return ""
+	var answer: Dictionary = await host.send_game_command("missing_actions", {"actions": actions}, 3.0)
+	if answer.has("error"):
+		return "the project's Input Map has no action '%s', and the game could not be asked whether it made one: %s" % [actions[0], answer["error"]["message"]]
+	var missing: Array = host.unwrap_game_result(answer).get("missing", [])
+	if missing.is_empty():
+		return ""
+	return "the Input Map has no action '%s'. See get_input_actions; set_input_action makes one, for a game that is started after that." % "', '".join(PackedStringArray(missing))
+
+
+## One event, or an error when it cannot have an effect.
+func _send_event(event: Dictionary) -> Dictionary:
+	var problem: String = await find_problem(self, [event])
+	if not problem.is_empty():
+		return error_invalid_params("Nothing was sent: " + problem)
+	return await _write_payload([event])
 
 
 func _simulate_key(params: Dictionary) -> Dictionary:
@@ -49,8 +90,8 @@ func _simulate_key(params: Dictionary) -> Dictionary:
 		if is_nan(hold_sec) or is_inf(hold_sec) or hold_sec > 600.0:
 			return error_invalid_params("hold_sec must be a finite number of seconds up to 600")
 		event["hold_sec"] = hold_sec
-		event["ack_id"] = "%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()]
-	var write_result: Dictionary = await _write_payload([event])
+		event["ack_id"] = new_input_ack_id()
+	var write_result: Dictionary = await _send_event(event)
 	if not write_result.is_empty():
 		return write_result
 	if event.has("ack_id"):
@@ -58,22 +99,13 @@ func _simulate_key(params: Dictionary) -> Dictionary:
 		# game's queue behind a running sequence, so answering after
 		# hold_sec of wall time would report a key that has not even been
 		# pressed yet.
-		var ack_path := "user://mcp_input_ack_%s" % event["ack_id"]
 		var limit := hold_sec + HOLD_ACK_GRACE_SEC
-		# Monotonic deadline: counting timer ticks stretched this wait to
-		# minutes in a slow editor, far past the server's own timeout.
-		var deadline_ms := Time.get_ticks_msec() + int(limit * 1000.0)
-		while not FileAccess.file_exists(ack_path) and Time.get_ticks_msec() < deadline_ms:
-			if not get_editor().is_playing_scene():
-				break
-			await get_tree().create_timer(0.05).timeout
-		if not FileAccess.file_exists(ack_path):
+		if not await await_input_ack(event["ack_id"], limit):
 			return error(-32000, "The key press was sent, but the game did not confirm its release within %.1fs" % limit, {
 				"event": event,
 				"hold_supported": true,
 				"suggestion": "The game may have stopped, be paused, or still be busy with earlier input. The key may still be held; send simulate_key with pressed=false to release it.",
 			})
-		DirAccess.remove_absolute(ProjectSettings.globalize_path(ack_path))
 		return success({"sent": true, "event": event, "hold_supported": true, "released": true})
 	# hold_supported tells the MCP server this addon releases held keys
 	# itself; an older addon lacks it, and the server then releases on a timer.
@@ -159,7 +191,7 @@ func _simulate_action(params: Dictionary) -> Dictionary:
 		"pressed": pressed,
 		"strength": strength,
 	}
-	var write_result: Dictionary = await _write_payload([event])
+	var write_result: Dictionary = await _send_event(event)
 	if not write_result.is_empty():
 		return write_result
 	return success({"sent": true, "event": event})
@@ -195,10 +227,21 @@ func _simulate_sequence(params: Dictionary) -> Dictionary:
 		var event_data: Dictionary = entry
 		if not event_data.has("type") or not event_data["type"] is String or (event_data["type"] as String).is_empty():
 			return error_invalid_params("Invalid event in sequence: %s" % str(event_data))
+		if frame_delay <= 0 and event_data["type"] == "wait":
+			return error_invalid_params("Nothing was sent: with frame_delay 0 all events go out in one frame, so a 'wait' between them has no effect. Use a frame_delay of 1 or more.")
+	var problem: String = await find_problem(self, events)
+	if not problem.is_empty():
+		return error_invalid_params("Nothing was sent: " + problem)
+
+	# The game plays the sequence by itself. With wait_until_done this call
+	# answers once the last event (or the pause after it) is over.
+	var wait_until_done: bool = optional_bool(params, "wait_until_done", false)
+	var ack_id := new_input_ack_id() if wait_until_done else ""
+	var started_ms := Time.get_ticks_msec()
 
 	if frame_delay <= 0:
-		# All events in one frame - write as plain array
-		var flat_err: Dictionary = await _write_payload(events)
+		# All events in one frame
+		var flat_err: Dictionary = await _write_payload({"events": events, "ack_id": ack_id})
 		if not flat_err.is_empty():
 			return flat_err
 	else:
@@ -206,12 +249,36 @@ func _simulate_sequence(params: Dictionary) -> Dictionary:
 		var sequence_data := {
 			"sequence_events": events,
 			"frame_delay": frame_delay,
+			"ack_id": ack_id,
 		}
 		var seq_err: Dictionary = await _write_payload(sequence_data)
 		if not seq_err.is_empty():
 			return seq_err
 
-	return success({"sent": true, "event_count": events.size(), "frame_delay": frame_delay})
+	var sent := {"sent": true, "event_count": events.size(), "frame_delay": frame_delay}
+	if not wait_until_done:
+		return success(sent)
+	var limit := _sequence_limit_sec(events, frame_delay)
+	if not await await_input_ack(ack_id, limit):
+		return error(-32000, "The input was sent, but the game did not finish playing it within %.0fs" % limit, {
+			"suggestion": "The game may have stopped or be stalled. Input of this sequence may still be held; release it with pressed=false.",
+		})
+	sent["completed"] = true
+	sent["played_ms"] = Time.get_ticks_msec() - started_ms
+	return success(sent)
+
+
+## How long a sequence may take: its frames at 10 per second, and 30 s for
+## input that is still queued before it. The MCP server counts the same way
+## (input-tools.ts) and waits a little longer.
+func _sequence_limit_sec(events: Array, frame_delay: int) -> float:
+	var frames := 0
+	if frame_delay > 0:
+		for entry: Dictionary in events:
+			frames += frame_delay
+			if str(entry["type"]) == "wait":
+				frames += maxi(optional_int(entry, "frames", 30), 0)
+	return minf(30.0 + frames / 10.0, 600.0)
 
 
 ## Writes one command payload for the running game's MCPInputService.
@@ -227,4 +294,8 @@ func _write_payload(payload: Variant) -> Dictionary:
 	# If the game has not read the previous payload (paused, stalled, not
 	# running), overwriting it would silently drop that input, e.g. a key
 	# release, leaving the key held. Refuse instead.
+	if is_debugger_paused():
+		return error(-32000, "Nothing was sent: the debugger has stopped the game, at a script error or a breakpoint", {
+			"suggestion": "See get_editor_errors, fix the script and start the scene again.",
+		})
 	return await write_input_payload(payload)

@@ -5,6 +5,9 @@ var editor_plugin: EditorPlugin
 
 
 ## Override in subclasses: return {"method_name": Callable}
+const ValueParser := preload("res://addons/godot_mcp/utils/property_parser.gd")
+
+
 func get_commands() -> Dictionary:
 	return {}
 
@@ -197,6 +200,16 @@ func normalize_project_path(path: String) -> String:
 	return ProjectSettings.localize_path(path).simplify_path()
 
 
+## The file that a project setting names. Godot 4.6 and 4.7 store some of them as
+## uid://... "" when no file has that id.
+func file_of_setting(setting: String, default: String = "") -> String:
+	var path := str(ProjectSettings.get_setting(setting, default))
+	if path.begins_with("uid://"):
+		var uid := ResourceUID.text_to_id(path)
+		path = ResourceUID.get_id_path(uid) if uid != ResourceUID.INVALID_ID and ResourceUID.has_id(uid) else ""
+	return path
+
+
 ## Compares two project paths for the purpose of a protective guard.
 ##
 ## Windows and macOS have case-insensitive filesystems, so "res://Player.gd"
@@ -290,6 +303,265 @@ func ensure_parent_dir(path: String) -> Dictionary:
 	if derr != OK:
 		return error_internal("Cannot create directory '%s': %s" % [dir, error_string(derr)])
 	return {}
+
+
+## Can this file be written? {} or an error. Godot writes a file next to the
+## target and renames it; ResourceSaver.save() and ProjectSettings.save() return
+## OK when that renaming fails (a write-protected file, as Perforce leaves them),
+## so it has to be found out before.
+func guard_writable(path: String) -> Dictionary:
+	var file_name := path.get_file()
+	if file_name.is_empty() or path.trim_prefix("res://").trim_prefix("user://").contains("//"):
+		return error_invalid_params("'%s' is not the path of a file" % path)
+	var inside := path.trim_prefix("res://").trim_prefix("user://")
+	if path.is_absolute_path() and not path.begins_with("res://") and not path.begins_with("user://") and inside.length() > 2:
+		inside = inside.substr(2) if inside[1] == ":" else inside
+	for character: String in [":", "*", "?", "\"", "<", ">", "|"]:
+		if inside.contains(character):
+			return error_invalid_params("A file name cannot contain '%s': %s" % [character, path])
+	if DirAccess.dir_exists_absolute(path):
+		return error_invalid_params("'%s' is a folder" % path)
+	if FileAccess.file_exists(path):
+		var file := FileAccess.open(path, FileAccess.READ_WRITE)
+		if file == null:
+			# A virus scanner holds a file that was just written for a moment.
+			OS.delay_msec(150)
+			file = FileAccess.open(path, FileAccess.READ_WRITE)
+		if file == null:
+			return error(-32000, "'%s' cannot be written: %s. Nothing was changed." % [path, error_string(FileAccess.get_open_error())], {
+				"suggestion": "The file may be write-protected (version control such as Perforce does that) or open in another program.",
+			})
+		file.close()
+	return {}
+
+
+## ResourceSaver.save() that can be believed: {} or an error. Makes the folder.
+func save_resource_checked(resource: Resource, path: String) -> Dictionary:
+	var blocked := guard_writable(path)
+	if blocked.is_empty():
+		blocked = ensure_parent_dir(path)
+	if not blocked.is_empty():
+		return blocked
+	var err := ResourceSaver.save(resource, path)
+	if err != OK or not FileAccess.file_exists(path):
+		return error_internal("'%s' could not be saved: %s" % [path, error_string(err) if err != OK else "Godot wrote no file"])
+	return {}
+
+
+## Do two resources hold the same? Parts with a file of their own count by path.
+func same_content(a: Variant, b: Variant, depth := 0) -> bool:
+	if typeof(a) != typeof(b):
+		return false
+	if a is Object or b is Object:
+		if a == b or depth > 12:
+			return true
+		if not (a is Resource and b is Resource) or a.get_class() != b.get_class():
+			return false
+		if depth > 0 and not a.resource_path.is_empty() and not a.resource_path.contains("::"):
+			return a.resource_path == b.resource_path
+		# The items of a Theme, for example, are properties that come and go.
+		var properties := stored_properties(a)
+		if not _same_names(properties, stored_properties(b)):
+			return false
+		for property in properties:
+			if not same_content(a.get(property), b.get(property), depth + 1):
+				return false
+		return true
+	if a is Array:
+		if a.size() != b.size():
+			return false
+		for i in a.size():
+			if not same_content(a[i], b[i], depth + 1):
+				return false
+		return true
+	if a is Dictionary:
+		return a.size() == b.size() and a.keys().all(func(key: Variant) -> bool: return b.has(key) and same_content(a[key], b[key], depth + 1))
+	return a == b
+
+
+func stored_properties(resource: Resource) -> PackedStringArray:
+	var out: PackedStringArray = []
+	for info in resource.get_property_list():
+		if info["usage"] & PROPERTY_USAGE_STORAGE and not info["name"] in ["resource_path", "resource_scene_unique_id"]:
+			out.append(info["name"])
+	return out
+
+
+static func _same_names(a: PackedStringArray, b: PackedStringArray) -> bool:
+	var x := a.duplicate()
+	var y := b.duplicate()
+	x.sort()
+	y.sort()
+	return x == y
+
+
+const PROJECT_FILE := "res://project.godot"
+
+## What project.godot held when we last read or wrote it: {md5, values: {setting:
+## text}}. Kept at Engine, so that it outlives a reload of the plugin.
+const _PROJECT_FILE_META := "godot_mcp_project_file"
+## Settings that Godot itself does not define are ordered from here on.
+const _NOT_BUILT_IN := 1 << 16
+
+
+## The settings in project.godot: {setting: value}, or null when it cannot be read.
+static func _read_project_file() -> Variant:
+	var disk := ConfigFile.new()
+	if disk.load(PROJECT_FILE) != OK:
+		return null
+	var values := {}
+	for section in disk.get_sections():
+		if not section.is_empty():
+			for key in disk.get_section_keys(section):
+				values[section + "/" + key] = disk.get_value(section, key)
+	return values
+
+
+static func _is_setting(setting: String, value: Variant) -> bool:
+	return ProjectSettings.has_setting(setting) and var_to_str(ProjectSettings.get_setting(setting)) == var_to_str(value)
+
+
+static func _remember_project_file(values: Dictionary) -> void:
+	var texts := {}
+	for setting: String in values:
+		texts[setting] = var_to_str(values[setting])
+	Engine.set_meta(_PROJECT_FILE_META, {"md5": FileAccess.get_md5(PROJECT_FILE), "values": texts})
+
+
+## Call when the plugin starts. A file that differs from the memory already is
+## not remembered, so the first change of a setting takes it over.
+static func remember_project_file() -> void:
+	if Engine.has_meta(_PROJECT_FILE_META):
+		return
+	var values: Variant = _read_project_file()
+	if values != null and (values as Dictionary).keys().all(func(setting: String) -> bool: return _is_setting(setting, values[setting])):
+		_remember_project_file(values)
+
+
+## Call before changing a project setting. Refuses a file that cannot be written,
+## and takes over what another program (Git, a text editor) changed in it since:
+## ProjectSettings.save() writes everything from memory and would undo that.
+func prepare_project_settings_write() -> Dictionary:
+	var blocked := guard_writable(PROJECT_FILE)
+	if not blocked.is_empty():
+		return blocked
+	var problem := take_over_project_file()
+	return {} if problem.is_empty() else error(-32000, "Nothing was changed. " + problem)
+
+
+## Brings what another program changed in project.godot into the memory. What was
+## changed in the editor only stays. Returns why it is not possible, or "".
+static func take_over_project_file() -> String:
+	var last: Dictionary = Engine.get_meta(_PROJECT_FILE_META, {"md5": "", "values": {}})
+	if FileAccess.get_md5(PROJECT_FILE) == last["md5"]:
+		return ""
+	var values: Variant = _read_project_file()
+	if values == null:
+		return "project.godot cannot be read. Look for an unfinished edit or merge marks in it."
+	var todo: Array[String] = []
+	var both: Array[String] = []
+	for setting: String in values:
+		if _is_setting(setting, values[setting]):
+			continue
+		if not last["md5"].is_empty():
+			if last["values"].get(setting) == var_to_str(values[setting]):
+				continue  # only the editor changed it
+			if not _is_as_before(setting, last["values"]):
+				both.append(setting)
+				continue
+		todo.append(setting)
+	if not both.is_empty():
+		return "Another program changed settings in project.godot that also have a new, unsaved value in the editor: %s. Save the project settings in Godot to keep the editor's values, or reload the project to take the file." % ", ".join(both)
+	for setting in todo:
+		ProjectSettings.set_setting(setting, values[setting])
+	# Lines that were taken out, unless the editor has another value by now.
+	for setting: String in last["values"]:
+		if values.has(setting) or not ProjectSettings.has_setting(setting) \
+				or var_to_str(ProjectSettings.get_setting(setting)) != last["values"][setting]:
+			continue
+		if ProjectSettings.property_can_revert(setting):
+			ProjectSettings.set_setting(setting, ProjectSettings.property_get_revert(setting))
+		elif ProjectSettings.get_order(setting) >= _NOT_BUILT_IN:
+			ProjectSettings.clear(setting)
+	_remember_project_file(values)
+	return ""
+
+
+## Has the editor still the value that the file had, or the default?
+static func _is_as_before(setting: String, texts: Dictionary) -> bool:
+	if not ProjectSettings.has_setting(setting):
+		return not texts.has(setting)
+	var before: String = texts.get(setting, var_to_str(ProjectSettings.property_get_revert(setting)))
+	return var_to_str(ProjectSettings.get_setting(setting)) == before
+
+
+## ProjectSettings.save() for the plugin itself, after take_over_project_file().
+static func save_project_file() -> void:
+	ProjectSettings.save()
+	var values: Variant = _read_project_file()
+	if values != null:
+		_remember_project_file(values)
+
+
+## Saves the project settings and reads the changed ones back from the file.
+## before: {setting: the value it had, or null when it was not there}. When the
+## save fails, memory goes back to that, and an error is returned; {} otherwise.
+func save_project_settings_checked(before: Dictionary) -> Dictionary:
+	var err := ProjectSettings.save()
+	var values: Variant = _read_project_file()
+	if err == OK and values == null:
+		err = ERR_FILE_CANT_READ
+	if err == OK:
+		for setting: String in before:
+			# A value that equals Godot's default is not written to the file.
+			if values.has(setting) and not _is_setting(setting, values[setting]):
+				err = ERR_FILE_CANT_WRITE
+	if err != OK:
+		for setting: String in before:
+			if before[setting] == null:
+				ProjectSettings.clear(setting)
+			else:
+				ProjectSettings.set_setting(setting, before[setting])
+		return error_internal("project.godot could not be saved: %s. Nothing was changed." % error_string(err))
+	_remember_project_file(values)
+	return {}
+
+
+## Is what is changed on this node written to the open scene? Not for nodes
+## inside an instanced scene, unless that has Editable Children.
+func is_saved_with_scene(node: Node) -> bool:
+	var root := get_edited_root()
+	while node != null and node != root and node.owner != root:
+		if node.owner == null or not root.is_editable_instance(node.owner):
+			return false
+		node = node.owner
+	return node != null
+
+
+## Refuses a change on such a node: it would be gone after saving. Use it for the
+## node that is changed, and for the parent of a node that is added.
+func guard_saved_with_scene(node: Node) -> Dictionary:
+	if is_saved_with_scene(node):
+		return {}
+	var instance := node
+	while instance.owner != null and instance.owner != get_edited_root():
+		instance = instance.owner
+	if instance == node or instance.scene_file_path.is_empty():
+		return error_conflict("Node '%s' is not part of the saved scene (a script made it), so the change would be lost. Nothing was changed." % get_edited_root().get_path_to(node))
+	return error_conflict("Node '%s' belongs to the instanced scene '%s'. The change would be lost when this scene is saved. Nothing was changed." % [get_edited_root().get_path_to(node), instance.scene_file_path], {
+		"suggestion": "Open '%s' and change it there, or turn on Editable Children for '%s' in the scene tree." % [instance.scene_file_path, get_edited_root().get_path_to(instance)],
+	})
+
+
+## Built-in resources of an instanced (or inherited) scene are not written when
+## the open scene is saved, also not with Editable Children.
+func guard_own_resource(resource: Resource) -> Dictionary:
+	var owner_scene := resource.resource_path.get_slice("::", 0)
+	if not "::" in resource.resource_path or owner_scene == get_edited_root().scene_file_path:
+		return {}
+	return error_conflict("Nothing was changed. The %s is part of '%s', so the change would be lost when this scene is saved." % [resource.get_class(), owner_scene], {
+		"suggestion": "Open '%s' and change it there, or give the node a resource of its own here." % owner_scene,
+	})
 
 
 ## Helper: unwrap the (possibly multi-)wrapped {"result": ...} envelope returned
@@ -592,6 +864,22 @@ func get_open_script_editor_pairs() -> Array:
 static var _failed_save_buffers := {}
 
 
+## Scenes whose last save_all verifiably failed, with the file's md5 at the
+## time: {path: md5}. An entry lasts until the file changes on disk.
+static var _failed_scene_saves := {}
+
+
+## Drops failed-save records that no longer apply: the scene was closed
+## (its edits discarded) or its file changed on disk.
+func _prune_failed_scene_saves() -> void:
+	var open_now: Array = []
+	for op in EditorInterface.get_open_scenes():
+		open_now.append(normalize_project_path(str(op)))
+	for sp: String in _failed_scene_saves.keys():
+		if not open_now.has(normalize_project_path(sp)) or not FileAccess.file_exists(sp) or FileAccess.get_md5(sp) != _failed_scene_saves[sp]:
+			_failed_scene_saves.erase(sp)
+
+
 ## Remembers that saving these scripts failed while their buffers held the
 ## current text (see _failed_save_buffers).
 func record_failed_script_saves(paths: Array) -> void:
@@ -681,11 +969,55 @@ func reload_script_editor_buffers() -> bool:
 func add_child_with_undo(parent: Node, child: Node, root: Node, action_name: String) -> void:
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action(action_name)
-	undo_redo.add_do_method(parent, "add_child", child)
+	undo_redo.add_do_method(parent, "add_child", child, true)
 	undo_redo.add_do_method(child, "set_owner", root)
 	undo_redo.add_do_reference(child)
 	undo_redo.add_undo_method(parent, "remove_child", child)
 	undo_redo.commit_action()
+
+
+## Sets a property to what the caller sent, as one undo step. Nothing changes and
+## no undo step is made when the value cannot be read or the object does not take
+## it. {error} (a response to return), or {old, value, note}.
+func set_value_with_undo(target: Object, property: String, raw: Variant, action_name: String) -> Dictionary:
+	var done := ValueParser.assign(target, property, raw, get_edited_root())
+	if not done["ok"]:
+		return {"error": error_invalid_params("Nothing was changed. " + done["error"])}
+	record_values_with_undo([{"target": target, "property": property, "old": done["old"], "value": done["value"]}], action_name)
+	return done
+
+
+## One undo step for values that are set already: [{target, property, old, value}].
+func record_values_with_undo(changes: Array, action_name: String) -> void:
+	var undo_redo := get_undo_redo()
+	undo_redo.create_action(action_name)
+	for change: Dictionary in changes:
+		undo_redo.add_do_property(change["target"], change["property"], change["value"])
+		undo_redo.add_undo_property(change["target"], change["property"], change["old"])
+		if change["value"] is Resource:
+			undo_redo.add_do_reference(change["value"])
+		if change["old"] is Resource:
+			undo_redo.add_undo_reference(change["old"])
+	undo_redo.commit_action(false)
+
+
+## Refuses parameters that cannot be read: {name: type}. Returns {} when all the
+## given ones can. Call it before anything is made.
+func guard_values(params: Dictionary, types: Dictionary) -> Dictionary:
+	for key: String in types:
+		if params.has(key):
+			var one := ValueParser.convert_value(params[key], types[key])
+			if not one["ok"]:
+				return error_invalid_params("Nothing was changed. %s: %s" % [key, one["error"]])
+	return {}
+
+
+## The value of a parameter as a Godot type; guard_values() refuses bad ones first.
+func optional_value(params: Dictionary, key: String, type: int, default: Variant) -> Variant:
+	if not params.has(key):
+		return default
+	var one := ValueParser.convert_value(params[key], type)
+	return one["value"] if one["ok"] else default
 
 
 func set_property_with_undo(target: Object, property: String, new_value: Variant, action_name: String) -> void:
@@ -761,36 +1093,17 @@ func is_debugger_paused() -> bool:
 	return btn != null and not btn.disabled
 
 
-## Read recent runtime errors from the debugger's "Errors" tab tree, so a
-## timeout caused by a script error can report the actual cause inline.
+## Recent runtime errors from the debugger's list, so a timeout caused by a
+## script error can report the actual cause inline.
 func collect_debugger_errors(max_errors: int = 10) -> Array:
 	var out: Array = []
-	var dbg := _find_script_editor_debugger()
-	if dbg == null:
-		return out
-	for child in dbg.get_children():
-		if child is TabContainer:
-			var tab_container := child as TabContainer
-			for tab_idx in range(tab_container.get_tab_count()):
-				var tab_control: Control = tab_container.get_tab_control(tab_idx)
-				if tab_control is VBoxContainer and tab_control.name.begins_with("Errors"):
-					for vchild in tab_control.get_children():
-						if vchild is Tree:
-							var tree := vchild as Tree
-							var root_item: TreeItem = tree.get_root()
-							if root_item:
-								var item: TreeItem = root_item.get_first_child()
-								while item and out.size() < max_errors:
-									var col0: String = item.get_text(0).strip_edges()
-									var col1: String = item.get_text(1).strip_edges()
-									var msg: String = col0
-									if not col1.is_empty():
-										msg = (msg + " " + col1) if not msg.is_empty() else col1
-									if not msg.is_empty():
-										out.append(msg)
-									item = item.get_next()
-					break
-			break
+	# Not preloaded: that script extends this one.
+	var tree: Tree = load("res://addons/godot_mcp/commands/runtime_commands.gd").debugger_error_tree(_find_script_editor_debugger())
+	var root_item := tree.get_root() if tree != null else null
+	for item: TreeItem in (root_item.get_children() if root_item != null else []):
+		var msg := ("%s %s" % [item.get_text(0).strip_edges(), item.get_text(1).strip_edges()]).strip_edges()
+		if not msg.is_empty() and out.size() < max_errors:
+			out.append(msg)
 	return out
 
 
@@ -1164,6 +1477,29 @@ func write_input_payload(payload: Variant) -> Dictionary:
 	return {}
 
 
+## An id for an input payload whose delivery somebody waits for.
+func new_input_ack_id() -> String:
+	return "%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()]
+
+
+## Waits until the game has confirmed the input sent with `ack_id`. False when
+## it did not in time, stopped, or was replaced by another one.
+func await_input_ack(ack_id: String, limit_sec: float) -> bool:
+	var ack_path := "user://mcp_input_ack_%s" % ack_id
+	var session := _play_session_gen
+	# Monotonic deadline: counting timer ticks stretched this wait to minutes
+	# in a slow editor, far past the server's own timeout.
+	var deadline_ms := Time.get_ticks_msec() + int(limit_sec * 1000.0)
+	while not FileAccess.file_exists(ack_path) and Time.get_ticks_msec() < deadline_ms:
+		if session != _play_session_gen or not get_editor().is_playing_scene():
+			break
+		await get_tree().create_timer(0.02).timeout
+	if not FileAccess.file_exists(ack_path):
+		return false
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(ack_path))
+	return true
+
+
 ## Waits (up to timeout_sec) until the running game's MCPInputService has
 ## consumed the previous input payload at `path`. The game reads and deletes
 ## that single file once per frame, so writing a new payload before it has
@@ -1272,6 +1608,11 @@ func find_node_by_path(node_path: String) -> Node:
 		return null
 	if node_path == "." or node_path == root.name:
 		return root
+	# As the running game names it: /root/Main/Player
+	if node_path == "/root/" + root.name:
+		return root
+	if node_path.begins_with("/root/" + root.name + "/"):
+		return root.get_node_or_null(node_path.trim_prefix("/root/" + root.name + "/"))
 	# Try relative from root
 	if root.has_node(node_path):
 		return root.get_node(node_path)

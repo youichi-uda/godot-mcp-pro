@@ -101,8 +101,12 @@ func _search_files(params: Dictionary) -> Dictionary:
 	var query: String = result[0]
 
 	var path: String = optional_string(params, "path", "res://")
-	var file_type: String = optional_string(params, "file_type", "")  # e.g. "gd", "tscn"
+	var file_type := _extension(params)  # e.g. "gd", "tscn"
 	var max_results: int = optional_int(params, "max_results", 50)
+	if max_results < 1:
+		return error_invalid_params("max_results must be 1 or more")
+	if DirAccess.open(path) == null:
+		return error_not_found("Folder '%s'" % path)
 
 	# fuzzy=true ranks every file by Godot's own fuzzy matcher (FuzzySearch,
 	# Godot 4.8+), so "plyrctl" finds "player_controller.gd". The class is
@@ -110,8 +114,6 @@ func _search_files(params: Dictionary) -> Dictionary:
 	if optional_bool(params, "fuzzy", false):
 		if not ClassDB.class_exists("FuzzySearch"):
 			return error_requires_godot("search_files fuzzy=true", "4.8")
-		if max_results < 1:
-			return error_invalid_params("max_results must be 1 or more")
 		var candidates: Array = []
 		_collect_files_recursive(path, file_type, candidates)
 		var searcher: Object = ClassDB.instantiate("FuzzySearch")
@@ -131,7 +133,10 @@ func _search_files(params: Dictionary) -> Dictionary:
 		})
 
 	var matches: Array = []
-	_search_recursive(path, query, file_type, matches, max_results)
+	# One more than asked for, to know whether there are more.
+	_search_recursive(path, query, file_type, matches, max_results + 1)
+	if matches.size() > max_results:
+		return success({"matches": matches.slice(0, max_results), "count": max_results, "truncated": true, "note": "There are more. Pass a larger max_results."})
 
 	return success({"matches": matches, "count": matches.size()})
 
@@ -140,6 +145,11 @@ func _search_files(params: Dictionary) -> Dictionary:
 ## .uid sidecar files too unless asked for, since each would take a result
 ## slot next to its script),
 ## optionally limited to one extension.
+## file_type as "gd", also when it was given as ".gd" or "*.gd".
+func _extension(params: Dictionary) -> String:
+	return optional_string(params, "file_type", "").strip_edges().to_lower().trim_prefix("*").trim_prefix(".")
+
+
 func _collect_files_recursive(path: String, file_type: String, out: Array) -> void:
 	var dir := DirAccess.open(path)
 	if dir == null:
@@ -179,7 +189,7 @@ func _search_recursive(path: String, query: String, file_type: String, matches: 
 			_search_recursive(full_path, query, file_type, matches, max_results)
 		else:
 			# Check file type filter
-			if not file_type.is_empty() and file_name.get_extension() != file_type:
+			if not file_type.is_empty() and file_name.get_extension().to_lower() != file_type:
 				file_name = dir.get_next()
 				continue
 
@@ -281,6 +291,11 @@ func _set_project_setting(params: Dictionary) -> Dictionary:
 			"Refusing to write 'editor_plugins/enabled' directly — a malformed value disables every plugin in the project. Use EditorInterface.set_plugin_enabled(name, enabled) via execute_editor_script instead."
 		)
 
+	var blocked := prepare_project_settings_write()
+	if not blocked.is_empty():
+		return blocked
+	var is_new := not ProjectSettings.has_setting(key)
+
 	var target_type := TYPE_NIL
 	if not type_hint.is_empty():
 		if not _SETTING_TYPE_NAMES.has(type_hint):
@@ -298,19 +313,37 @@ func _set_project_setting(params: Dictionary) -> Dictionary:
 		return error_invalid_params(converted[1])
 	value = converted[0]
 
+	var before := {key: ProjectSettings.get_setting(key, null)}
 	ProjectSettings.set_setting(key, value)
-	var err := ProjectSettings.save()
-	if err != OK:
-		return error_internal("Failed to save project settings: %s" % error_string(err))
+	blocked = save_project_settings_checked(before)
+	if not blocked.is_empty():
+		return blocked
 
-	var stored = ProjectSettings.get_setting(key)
-	return success({
+	var stored = ProjectSettings.get_setting(key, null)
+	var out := {
 		"key": key,
 		"value": str(stored),
 		"type": typeof(stored),
 		"type_name": type_string(typeof(stored)),
 		"saved": true,
-	})
+	}
+	if is_new:
+		out["new_setting"] = true
+		var similar := _similar_settings(key)
+		out["note"] = "There was no setting with this name, so it was added. If one of Godot's own was meant, it is misspelled or belongs to another Godot version.%s" % (
+			" Similar: %s" % ", ".join(similar) if not similar.is_empty() else "")
+	return success(out)
+
+
+## Up to three settings with a name much like this one.
+func _similar_settings(key: String) -> PackedStringArray:
+	var scored: Array = []
+	for prop: Dictionary in ProjectSettings.get_property_list():
+		var score := key.similarity(str(prop["name"]))
+		if prop["name"] != key and score > 0.8:
+			scored.append([score, prop["name"]])
+	scored.sort_custom(func(a: Array, b: Array) -> bool: return a[0] > b[0])
+	return PackedStringArray(scored.slice(0, 3).map(func(pair: Array) -> String: return pair[1]))
 
 
 const _SETTING_TYPE_NAMES: Dictionary = {
@@ -377,6 +410,10 @@ func _coerce_setting_value(value: Variant, target_type: int) -> Array:
 			return [null, packed_result[1]]
 		return [packed_result[0], ""]
 
+	# JSON has no whole numbers: 2 arrives as 2.0 and would become the text "2.0".
+	if target_type in [TYPE_STRING, TYPE_STRING_NAME] and value is float and _is_integral(value) and absf(value) < 1e15:
+		return [type_convert(str(int(value)), target_type), ""]
+
 	if not _is_safe_conversion(value, target_type):
 		return [null, "Cannot represent value %s (%s) as %s. Pass a value of the correct shape, or an explicit 'type' parameter." % [
 			str(value), type_string(typeof(value)), type_string(target_type)
@@ -415,7 +452,7 @@ func _is_safe_conversion(value: Variant, target_type: int) -> bool:
 			# 0.5 would both silently become true.
 			return (value is int or value is float) and (value == 0 or value == 1)
 		TYPE_STRING, TYPE_STRING_NAME:
-			return true
+			return not value is Dictionary
 		TYPE_ARRAY, TYPE_DICTIONARY:
 			return false
 		_:
@@ -760,7 +797,9 @@ func _search_in_files(params: Dictionary) -> Dictionary:
 	var path: String = optional_string(params, "path", "res://")
 	var max_results: int = optional_int(params, "max_results", 50)
 	var use_regex: bool = optional_bool(params, "regex", false)
-	var file_type: String = optional_string(params, "file_type", "")
+	var file_type := _extension(params)
+	if max_results < 1:
+		return error_invalid_params("max_results must be 1 or more")
 	var include_addons: bool = optional_bool(params, "include_addons", false)
 
 	var regex: RegEx = null
@@ -771,14 +810,24 @@ func _search_in_files(params: Dictionary) -> Dictionary:
 			return error_invalid_params("Invalid regex pattern: %s" % error_string(err))
 
 	var matches: Array = []
-	_search_in_files_recursive(path, query, regex, file_type, matches, max_results, include_addons)
+	# One more than asked for, to know whether there are more.
+	if FileAccess.file_exists(path):
+		_search_in_file(path, query, regex, matches, max_results + 1)
+	elif DirAccess.open(path) != null:
+		_search_in_files_recursive(path, query, regex, file_type, matches, max_results + 1, include_addons)
+	else:
+		return error_not_found("File or folder '%s'" % path)
 
-	return success({
-		"matches": matches,
-		"count": matches.size(),
+	var out := {
+		"matches": matches.slice(0, max_results),
+		"count": mini(matches.size(), max_results),
 		"query": query,
 		"include_addons": include_addons,
-	})
+	}
+	if matches.size() > max_results:
+		out["truncated"] = true
+		out["note"] = "There are more. Pass a larger max_results."
+	return success(out)
 
 
 func _search_in_files_recursive(path: String, query: String, regex: RegEx, file_type: String, matches: Array, max_results: int, include_addons: bool) -> void:
@@ -806,7 +855,7 @@ func _search_in_files_recursive(path: String, query: String, regex: RegEx, file_
 			if not skip_dir:
 				_search_in_files_recursive(full_path, query, regex, file_type, matches, max_results, include_addons)
 		else:
-			var ext := file_name.get_extension()
+			var ext := file_name.get_extension().to_lower()
 			# Filter by file type if specified, otherwise use text extensions
 			if not file_type.is_empty():
 				if ext != file_type:
@@ -816,30 +865,25 @@ func _search_in_files_recursive(path: String, query: String, regex: RegEx, file_
 				file_name = dir.get_next()
 				continue
 
-			var file := FileAccess.open(full_path, FileAccess.READ)
-			if file:
-				var content := file.get_as_text()
-				file.close()
-				var lines := content.split("\n")
-				for i in range(lines.size()):
-					if matches.size() >= max_results:
-						break
-					var line: String = lines[i]
-					var matched := false
-					if regex != null:
-						matched = regex.search(line) != null
-					else:
-						matched = line.contains(query)
-					if matched:
-						matches.append({
-							"file": full_path,
-							"line": i + 1,
-							"text": line.strip_edges(),
-						})
+			_search_in_file(full_path, query, regex, matches, max_results)
 
 		file_name = dir.get_next()
 
 	dir.list_dir_end()
+
+
+func _search_in_file(path: String, query: String, regex: RegEx, matches: Array, max_results: int) -> void:
+	var lines := FileAccess.get_file_as_string(path).split("\n")
+	for i in range(lines.size()):
+		if matches.size() >= max_results:
+			return
+		var line: String = lines[i]
+		if regex.search(line) != null if regex != null else line.contains(query):
+			matches.append({
+				"file": path,
+				"line": i + 1,
+				"text": line.strip_edges(),
+			})
 
 
 func _add_autoload(params: Dictionary) -> Dictionary:
@@ -856,6 +900,12 @@ func _add_autoload(params: Dictionary) -> Dictionary:
 	if not FileAccess.file_exists(autoload_path):
 		return error_not_found("File '%s'" % autoload_path)
 
+	var blocked := _guard_autoload(autoload_name, autoload_path)
+	if blocked.is_empty():
+		blocked = prepare_project_settings_write()
+	if not blocked.is_empty():
+		return blocked
+
 	# Check if already exists
 	var setting_key := "autoload/" + autoload_name
 	if ProjectSettings.has_setting(setting_key):
@@ -866,9 +916,9 @@ func _add_autoload(params: Dictionary) -> Dictionary:
 
 	# Autoload format: "*res://path.gd" (the * prefix means it's a singleton)
 	ProjectSettings.set_setting(setting_key, "*" + autoload_path)
-	var err := ProjectSettings.save()
-	if err != OK:
-		return error_internal("Failed to save project settings: %s" % error_string(err))
+	blocked = save_project_settings_checked({setting_key: null})
+	if not blocked.is_empty():
+		return blocked
 
 	return success({
 		"name": autoload_name,
@@ -877,21 +927,44 @@ func _add_autoload(params: Dictionary) -> Dictionary:
 	})
 
 
+## The rules of Godot's own dialog (Project Settings > Globals): {} or an error.
+func _guard_autoload(autoload_name: String, path: String) -> Dictionary:
+	if not autoload_name.is_valid_identifier():
+		return error_invalid_params("'%s' cannot be the name of an autoload: use letters, digits and _, no spaces. Nothing was changed." % autoload_name)
+	if ClassDB.class_exists(autoload_name):
+		return error_invalid_params("'%s' is a class of Godot, so an autoload cannot have this name. Nothing was changed." % autoload_name)
+	for global_class: Dictionary in ProjectSettings.get_global_class_list():
+		if global_class.get("class", "") == autoload_name:
+			return error_invalid_params("'%s' is the class_name of %s, so an autoload cannot have this name. Choose another name, or remove that class_name. Nothing was changed." % [autoload_name, global_class.get("path", "")])
+	var resource := load(path) if ResourceLoader.exists(path) else null
+	if resource is Script:
+		# Empty while the script does not compile: that can be corrected later.
+		var base := str((resource as Script).get_instance_base_type())
+		if not base.is_empty() and not ClassDB.is_parent_class(base, "Node"):
+			return error_invalid_params("%s extends %s. An autoload has to be a Node or a scene. Nothing was changed." % [path, base])
+	elif not resource is PackedScene and not path.get_extension().to_lower() in ["gd", "cs", "tscn", "scn"]:
+		return error_invalid_params("'%s' is neither a script nor a scene. Nothing was changed." % path)
+	return {}
+
+
 func _remove_autoload(params: Dictionary) -> Dictionary:
 	var result := require_string(params, "name")
 	if result[1] != null:
 		return result[1]
 	var autoload_name: String = result[0]
 
+	var blocked := prepare_project_settings_write()
+	if not blocked.is_empty():
+		return blocked
 	var setting_key := "autoload/" + autoload_name
 	if not ProjectSettings.has_setting(setting_key):
 		return error_not_found("Autoload '%s'" % autoload_name)
 
 	var old_value: String = str(ProjectSettings.get_setting(setting_key))
 	ProjectSettings.clear(setting_key)
-	var err := ProjectSettings.save()
-	if err != OK:
-		return error_internal("Failed to save project settings: %s" % error_string(err))
+	blocked = save_project_settings_checked({setting_key: old_value})
+	if not blocked.is_empty():
+		return blocked
 
 	return success({
 		"name": autoload_name,

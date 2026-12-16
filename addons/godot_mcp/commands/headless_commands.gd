@@ -67,8 +67,39 @@ func _run_headless_scene(params: Dictionary) -> Dictionary:
 		return error_invalid_params("scene_path must be a res:// path, got '%s'" % scene_path)
 	if not FileAccess.file_exists(scene_path):
 		return error_not_found("Scene '%s'" % scene_path)
+	# Godot would start the main scene instead.
+	if not is_scene_resource_path(scene_path):
+		return error_invalid_params("'%s' is not a scene (.tscn or .scn)%s" % [scene_path, ". run_headless_script runs a script." if scene_path.get_extension() == "gd" else ""])
 
-	return await _run_headless(params, [scene_path], scene_path)
+	var answer := await _run_headless(params, [scene_path], scene_path)
+	if answer.has("error"):
+		return answer
+	# A scene whose script does not load runs without it, and ends with code 0.
+	var payload: Dictionary = answer["result"]
+	var needed := {}
+	_collect_needed(scene_path, needed)
+	var broken: Array = []
+	for hit in RegEx.create_from_string("(?:Failed to load script|Failed loading resource|Cannot open file)[^\\n]*?(res://[^\"'\\n]+?)[\"']?(?: with error|\\.(?:\\s|$)|[\"'])").search_all(str(payload["output"])):
+		var path := hit.get_string(1)
+		if needed.has(path) and not path in broken:
+			broken.append(path)
+	if not broken.is_empty():
+		payload["success"] = false
+		payload["not_loaded"] = broken
+		payload["message"] = "The scene ran without files it needs: %s. See output for the reason." % ", ".join(PackedStringArray(broken))
+	return answer
+
+
+## The scene and all files it needs, also those of the scenes inside it.
+func _collect_needed(path: String, found: Dictionary) -> void:
+	if found.has(path):
+		return
+	found[path] = true
+	for dependency in ResourceLoader.get_dependencies(path):
+		# "path", "uid::type::path" or "path::type"
+		for part in dependency.split("::"):
+			if part.begins_with("res://"):
+				_collect_needed(part, found)
 
 
 func _run_headless_script(params: Dictionary) -> Dictionary:
@@ -134,10 +165,14 @@ func _run_gut_tests(params: Dictionary) -> Dictionary:
 				"No test directories configured. Pass dirs (e.g. [\"res://tests/unit\"]) or scripts (full paths), create a .gutconfig.json, or add a res://tests directory."
 			)
 	for d: String in dirs:
+		if not DirAccess.dir_exists_absolute(d):
+			return error_not_found("Test directory '%s'" % d)
 		gut_args.append("-gdir=%s" % d)
 
 	# -gtest is a list in GUT, so several exact scripts can be requested.
 	for s: String in scripts:
+		if not FileAccess.file_exists(s):
+			return error_not_found("Test script '%s'" % s)
 		gut_args.append("-gtest=%s" % s)
 	var select: String = optional_string(params, "select")
 	if not select.is_empty():
@@ -173,8 +208,11 @@ func _run_gut_tests(params: Dictionary) -> Dictionary:
 	# The JUnit file is this command's own temp file: read it before anything
 	# else, then remove it — also on the error paths below.
 	var parsed: Dictionary = {}
+	var no_tests := false
 	if want_junit and FileAccess.file_exists(junit_abs):
 		parsed = _parse_gut_junit(junit_abs)
+		# An empty report, not one that cannot be read.
+		no_tests = int(parsed["totals"]["tests"]) == 0 if not parsed.is_empty() else FileAccess.get_file_as_string(junit_abs).contains("<testsuites")
 		DirAccess.remove_absolute(junit_abs)
 
 	if result.has("error"):
@@ -189,10 +227,14 @@ func _run_gut_tests(params: Dictionary) -> Dictionary:
 		"command": payload.get("command", ""),
 		"raw_output": payload.get("output", ""),
 	}
+	if no_tests and not payload.get("timed_out", false):
+		response["passed"] = false
+		response["no_tests"] = true
+		response["message"] = "No test was run. Look at dirs, scripts, select and unit_test_name, and at raw_output for test scripts that could not be loaded."
 	if not parsed.is_empty():
 		response["totals"] = parsed["totals"]
 		response["suites"] = parsed["suites"]
-	elif want_junit:
+	elif want_junit and not no_tests:
 		if payload.get("timed_out", false):
 			response["junit_note"] = "No JUnit XML was written; the run was killed at the timeout before GUT finished."
 		else:
@@ -297,7 +339,9 @@ func _gut_case_from_attributes(parser: XMLParser) -> Dictionary:
 	}
 
 
-func _run_headless(params: Dictionary, target_args: Array, target: String, max_timeout_sec: float = _MAX_TIMEOUT_SEC, on_started: Callable = Callable()) -> Dictionary:
+## options: "windowed" (bool) leaves --headless out, "env" ({name: value}) adds
+## variables to the child's environment.
+func _run_headless(params: Dictionary, target_args: Array, target: String, max_timeout_sec: float = _MAX_TIMEOUT_SEC, on_started: Callable = Callable(), options: Dictionary = {}) -> Dictionary:
 	var godot_bin := OS.get_executable_path()
 	if godot_bin.is_empty():
 		return error_internal("Could not determine the Godot executable path")
@@ -307,7 +351,9 @@ func _run_headless(params: Dictionary, target_args: Array, target: String, max_t
 		optional_float(params, "timeout_sec", _DEFAULT_TIMEOUT_SEC), 1.0, maxf(max_timeout_sec, 1.0)
 	)
 
-	var godot_args: Array = ["--headless", "--path", project_dir]
+	var godot_args: Array = ["--path", project_dir]
+	if not options.get("windowed", false):
+		godot_args.push_front("--headless")
 	godot_args.append_array(target_args)
 
 	var quit_after: int = optional_int(params, "quit_after_frames", 0)
@@ -358,7 +404,7 @@ func _run_headless(params: Dictionary, target_args: Array, target: String, max_t
 	var paths := RunPaths.new(prefix, is_windows)
 	paths.cleanup()
 
-	var shell := _shell_invocation(godot_bin, godot_args, paths, is_windows)
+	var shell := _shell_invocation(godot_bin, godot_args, paths, is_windows, options.get("env", {}))
 	if shell.is_empty():
 		# It may have written the runner before failing on the path check.
 		paths.cleanup()
@@ -454,7 +500,7 @@ func _run_headless(params: Dictionary, target_args: Array, target: String, max_t
 ## because create_process re-quotes its arguments, which mangles a command line
 ## that already carries its own quoting — and paths with spaces are the norm on
 ## Windows and macOS.
-func _shell_invocation(godot_bin: String, godot_args: Array, paths: RunPaths, is_windows: bool) -> Array:
+func _shell_invocation(godot_bin: String, godot_args: Array, paths: RunPaths, is_windows: bool, env: Dictionary = {}) -> Array:
 	var native_log := _to_native(ProjectSettings.globalize_path(paths.log_path), is_windows)
 	var native_exit := _to_native(ProjectSettings.globalize_path(paths.exit_path), is_windows)
 
@@ -467,16 +513,22 @@ func _shell_invocation(godot_bin: String, godot_args: Array, paths: RunPaths, is
 	# autoloads — which then race the editor's own play session for the
 	# mcp_* request files. This marker tells the services to stand down.
 	var body := ""
+	var extra_env := ""
+	for key: String in env:
+		if is_windows:
+			extra_env += "set \"%s=%s\"\r\n" % [key, str(env[key]).replace("%", "%%")]
+		else:
+			extra_env += "%s=%s\nexport %s\n" % [key, _quote_arg(str(env[key]), false), key]
 	if is_windows:
 		# DisableDelayedExpansion matters when the machine has delayed expansion
 		# on by default (a registry setting): a `!` in a path or argument would
 		# otherwise be eaten or expanded.
-		body = "@echo off\r\nsetlocal DisableDelayedExpansion\r\nset \"%s=1\"\r\n%s > %s 2>&1\r\necho %%errorlevel%% > %s\r\n" % [
-			HEADLESS_CHILD_ENV, command, _quote_arg(native_log, true), _quote_arg(native_exit, true)
+		body = "@echo off\r\nchcp 65001 > nul\r\nsetlocal DisableDelayedExpansion\r\nset \"%s=1\"\r\n%s%s > %s 2>&1\r\necho %%errorlevel%% > %s\r\n" % [
+			HEADLESS_CHILD_ENV, extra_env, command, _quote_arg(native_log, true), _quote_arg(native_exit, true)
 		]
 	else:
-		body = "#!/bin/sh\n%s=1\nexport %s\n%s > %s 2>&1\necho $? > %s\n" % [
-			HEADLESS_CHILD_ENV, HEADLESS_CHILD_ENV,
+		body = "#!/bin/sh\n%s=1\nexport %s\n%s%s > %s 2>&1\necho $? > %s\n" % [
+			HEADLESS_CHILD_ENV, HEADLESS_CHILD_ENV, extra_env,
 			command, _quote_arg(native_log, false), _quote_arg(native_exit, false)
 		]
 

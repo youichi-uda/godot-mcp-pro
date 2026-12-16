@@ -4,7 +4,7 @@
 
 ## What is Godot MCP Pro?
 
-Godot MCP Pro is a premium MCP server that gives AI assistants real-time access to the Godot 4 editor through a WebSocket connection. The AI can create scenes, edit scripts, simulate player input, inspect running games, build 3D environments, set up physics, add particles, manage audio, and more — all from a single conversation. It ships 203 tools across 29 categories and is built for the full build → run → playtest loop (UndoRedo-safe edits, input simulation, screenshots, runtime inspection and automated tests).
+Godot MCP Pro is a premium MCP server that gives AI assistants real-time access to the Godot 4 editor through a WebSocket connection. The AI can create scenes, edit scripts, simulate player input, inspect running games, build 3D environments, set up physics, add particles, manage audio, and more — all from a single conversation. It ships 203 tools across 29 categories and is built for the full build → run → playtest loop (scene and script edits, input simulation, screenshots, runtime inspection, recording a bug and replaying it after the fix, and automated tests).
 
 ## AI workflow guides
 
@@ -43,12 +43,14 @@ Made by the community (featured with the creators' permission; share yours in #s
 AI Assistant <--stdio/MCP--> Node.js Server (TypeScript) <--WebSocket:6505--> Godot Editor Plugin (GDScript)
 ```
 
-The Godot plugin runs a WebSocket server inside the editor. The MCP server connects to it and translates MCP tool calls into editor commands. All mutations go through Godot's UndoRedo system for safe, reversible operations.
+The MCP server listens on a WebSocket port on your own computer (127.0.0.1, 6505-6509). The Godot plugin inside the editor connects to it and runs the tool calls as editor commands. Most scene edits go through Godot's UndoRedo and can be taken back with Ctrl+Z. Scripts and other files are written to disk and are not part of it.
 
 ## Key Features
 
-- **203 tools across 29 categories** — covering the whole build → run → playtest loop. Modes for clients with limits: 3D (100), Lite (92), Minimal (35), and Code (3 tools that reach all 203; the AI reads 4,900 characters of definitions instead of 215,000)
-- **Full Undo/Redo** — every AI mutation is reversible with Ctrl+Z
+- **203 tools across 29 categories** — covering the whole build → run → playtest loop. Modes for clients with limits: 3D (100), Lite (92), Minimal (35), and Code (3 tools that reach all 203; the AI reads about 4,900 characters of definitions and instructions instead of about 215,000)
+- **Bug recording and replay** — record the input by frame, find the first failure, replay the same input after the fix (passes / still_fails / inconclusive)
+- **Broken references** — find references to missing files, repair them with a diff and a backup
+- **Undo/Redo** — most scene edits can be taken back with Ctrl+Z; scripts and other files are not part of it
 - **Signal management** — connect, disconnect, and inspect signals
 - **Input simulation** — keyboard, mouse, InputActions, multi-event sequences
 - **Runtime analysis** — 20 tools for live game inspection, property monitoring, UI detection
@@ -61,14 +63,14 @@ The Godot plugin runs a WebSocket server inside the editor. The MCP server conne
 - **Automated testing** — test scenarios, assertions, stress testing, UI verification
 - **Code analysis** — unused resources, signal flow mapping, circular dependency detection
 - **Smart type parsing** — Vector2, Color, NodePath strings auto-converted to Godot types
-- **Production-grade connection** — WebSocket heartbeat, auto-reconnect, port auto-scanning
+- **Connection** — WebSocket heartbeat, auto-reconnect, port auto-scanning
 
 ## 203 Tools across 29 Categories
 
 - **Project (10)**: project info, filesystem tree, file/content search, project settings read/write, UID conversion, autoloads
 - **Scene (10)**: scene tree, create/open/delete/save, play/stop, instancing, file content, @export overview
 - **Node (17)**: add/delete/rename/duplicate/move, properties, signals, anchors, resources, groups, editor selection
-- **Script (9)**: list/read/create/edit/validate scripts, attach to nodes, open scripts, close/reload script tabs (Godot 4.7+)
+- **Script (12)**: list/read/create/edit/validate scripts (GDScript and C#), attach to nodes, lint GDScript, class reference for your Godot version, build C#, open scripts, close/reload script tabs (Godot 4.7+)
 - **Editor (16)**: screenshots (editor + game + visual diff), GDScript execution, error/output log, signals inspector, reload, editor camera, dialog auto-dismiss, unsaved-state check and save_all, bring editor docks/main screens to the front
 - **Input Simulation (5)**: keyboard, mouse click, mouse move, InputAction, multi-event sequences
 - **Input Map (2)**: list and create/modify input actions
@@ -105,30 +107,18 @@ All guides are tested on Godot 4.4+ and address common pain points where outdate
 4. **Godot 4 Signal Patterns** (Intermediate, 10 min) — New callable-based signals (Godot 3's string-based connect is deprecated)
 5. **Automated Game Testing** (Intermediate, 10 min) — AI play-tests with input simulation + assertions, no test framework needed
 6. **AnimationTree State Machines** (Advanced, 15 min) — State creation, transitions, blend trees, parameter wiring
-7. **Physics & Collision Setup** (Intermediate, 10 min) — CharacterBody2D/3D (renamed from PhysicsBody), collision layers
+7. **Physics & Collision Setup** (Intermediate, 10 min) — CharacterBody2D/3D (renamed from KinematicBody2D/KinematicBody), collision layers
 8. **Particle Effects Cookbook** (Beginner, 5 min) — GPUParticles2D/3D (replaced CPUParticles), presets and gradients
 
-## Comparison with Alternatives
+## Other Godot MCP servers
 
-| Feature | Godot MCP Pro ($15) | GDAI MCP ($19) | godot-mcp (free) |
-|---|---|---|---|
-| Total Tools | **203** | ~30 | 13 |
-| Categories | **29** | ~8 | 4 |
-| Undo/Redo | Yes | Yes | No |
-| Signal Management | **Yes** | No | No |
-| Input Simulation | **Key/Mouse/Action/Sequence** | No | No |
-| Runtime Analysis | **20 tools** | No | No |
-| 3D Scene Tools | **Yes** | No | No |
-| Physics Setup | **Yes** | No | No |
-| AnimationTree | **Yes** | No | No |
-| Automated Testing | **Yes** | No | No |
-| Code Analysis | **Yes** | No | No |
+Several free servers exist. If you only need to launch the project and read its output, one of them may be enough. What each project states about itself: https://godot-mcp.abyo.net/comparison/
 
 ## Requirements
 
-- Godot 4.4+ (tested on 4.4, 4.5, 4.6, 4.7 and 4.8 stable; a few tools need 4.6+, 4.7+ or 4.8+)
+- Godot 4.4+ (version 1.24 was tested on 4.4.1, 4.5.1, 4.6.2, 4.7.2 .NET and 4.8 stable; a few tools need 4.6+, 4.7+ or 4.8+)
 - Node.js: included for Windows; on macOS and Linux the setup fetches the official one if there is none (18+)
-- Windows, macOS, or Linux (Windows on Arm has not been tried)
+- Windows, macOS, or Linux. Version 1.24 was tested on Windows 11; on macOS and Linux only the setup was tested for this version, not the connection to Godot. Windows on Arm has not been tried
 - Any MCP-compatible AI client (Claude Code, Claude Desktop, Cursor, VS Code + Cline, Windsurf)
 
 ## Setup (5 minutes)
@@ -137,7 +127,7 @@ All guides are tested on Godot 4.4+ and address common pain points where outdate
 2. Windows: double-click `setup.cmd`. macOS / Linux: `sh setup.sh`. Choose the project and the AI clients. It installs and enables the plugin, adds the server to the configuration of the clients and checks the result. No `npm install`, no build
 3. Open the project in Godot and start the AI client in the project folder
 
-When something does not work: `setup.cmd doctor` finds the cause, `repair` fixes it, `undo` puts back every changed file.
+When something does not work: `setup.cmd doctor --project <dir>` looks for the cause, `repair --project <dir>` fixes what it can, `undo` puts back the files the last setup or repair changed (files you edited afterwards stay).
 
 ## Pricing
 

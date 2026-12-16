@@ -24,6 +24,32 @@ func _find_animation_tree(node_path: String) -> AnimationTree:
 	return null
 
 
+## Refuses a change that would not be saved with the open scene: the tree, or its
+## states and blend nodes, belong to another scene's file.
+func _guard_saved(tree: AnimationTree) -> Dictionary:
+	var blocked := guard_saved_with_scene(tree)
+	if not blocked.is_empty() or tree.tree_root == null or not tree.tree_root.resource_path.contains("::"):
+		return blocked
+	var file := tree.tree_root.resource_path.get_slice("::", 0)
+	if file == get_edited_root().scene_file_path:
+		return {}
+	return error_conflict("The states of this AnimationTree are stored in '%s'. The change would be lost when this scene is saved. Nothing was changed." % file, {
+		"suggestion": "Open '%s' and change it there." % file,
+	})
+
+
+## A warning when the tree's player has no such animation, or "".
+func _animation_warning(tree: AnimationTree, animation: String) -> String:
+	if animation.is_empty():
+		return ""
+	var player := tree.get_node_or_null(tree.anim_player) as AnimationPlayer
+	if player == null:
+		return "This AnimationTree has no AnimationPlayer (anim_player), so '%s' cannot play." % animation
+	if player.has_animation(animation):
+		return ""
+	return "%s has no animation '%s', so nothing will play. It has: %s" % [player.name, animation, ", ".join(player.get_animation_list())]
+
+
 ## Navigate to a nested state machine by slash-separated path (e.g. "Run/SubState")
 ## Returns [state_machine, error_or_null]
 func _resolve_state_machine(tree: AnimationTree, sm_path: String) -> Array:
@@ -81,6 +107,26 @@ func _create_animation_tree(params: Dictionary) -> Dictionary:
 
 	var anim_player_path: String = optional_string(params, "anim_player", "")
 	var tree_name: String = optional_string(params, "name", "AnimationTree")
+
+	var blocked := guard_saved_with_scene(parent)
+	if not blocked.is_empty():
+		return blocked
+	# The path is stored as seen from the tree, which will be a child of parent.
+	# One given from the scene's root, or from the parent, is understood too.
+	if not anim_player_path.is_empty():
+		var player: Node = null
+		if anim_player_path.begins_with("../"):
+			player = parent.get_node_or_null(anim_player_path.trim_prefix("../"))
+		elif anim_player_path == "..":
+			player = parent
+		else:
+			player = parent.get_node_or_null(anim_player_path)
+			if not player is AnimationPlayer:
+				player = find_node_by_path(anim_player_path)
+		if not player is AnimationPlayer:
+			return error_invalid_params("Nothing was created. anim_player: %s '%s'" % [
+				"there is no node" if player == null else "'%s' is a %s, not an AnimationPlayer; given was" % [player.name, player.get_class()], anim_player_path])
+		anim_player_path = ".." if player == parent else "../" + str(parent.get_path_to(player))
 
 	# Create the AnimationTree
 	var tree := AnimationTree.new()
@@ -224,22 +270,33 @@ func _read_blend_tree_structure(bt: AnimationNodeBlendTree) -> Dictionary:
 			node_info["abort_on_reset"] = child.get("abort_on_reset")
 		nodes_info.append(node_info)
 
-	# Read connections
-	# BlendTree connections are stored as "node_connections" in properties
-	# We can read them from the resource property list
-	for prop in prop_list:
-		var pname: String = prop["name"]
-		if pname.begins_with("nodes/") and pname.ends_with("/node"):
-			continue
-		if pname.begins_with("nodes/") and pname.ends_with("/position"):
-			continue
-		# Connection format: "node_connection/<idx>/<input_node>/<input_port>"
-		# Actually connections are stored differently - let's skip for now
-
 	return {
 		"type": "AnimationNodeBlendTree",
 		"nodes": nodes_info,
+		"connections": _blend_links(bt).map(_link_info),
 	}
+
+
+## The connections of a blend tree: [[to, port, from], ...]
+func _blend_links(bt: AnimationNodeBlendTree) -> Array:
+	var flat: Variant = bt.get("node_connections")
+	var links: Array = []
+	if flat is Array:
+		for i in range(0, flat.size() - 2, 3):
+			links.append([str(flat[i]), int(flat[i + 1]), str(flat[i + 2])])
+	return links
+
+
+func _link_info(link: Array) -> Dictionary:
+	return {"from": link[2], "to": link[0], "port": link[1]}
+
+
+## Makes these the connections of a blend tree.
+func _set_blend_links(bt: AnimationNodeBlendTree, links: Array) -> void:
+	for link: Array in _blend_links(bt):
+		bt.disconnect_node(StringName(link[0]), link[1])
+	for link: Array in links:
+		bt.connect_node(StringName(link[0]), link[1], StringName(link[2]))
 
 
 func _add_state_machine_state(params: Dictionary) -> Dictionary:
@@ -263,8 +320,14 @@ func _add_state_machine_state(params: Dictionary) -> Dictionary:
 		return sm_result[1]
 	var sm: AnimationNodeStateMachine = sm_result[0]
 
+	var blocked := _guard_saved(tree)
+	if not blocked.is_empty():
+		return blocked
+
 	if sm.has_node(StringName(state_name)):
 		return error_invalid_params("State '%s' already exists" % state_name)
+	if state_name.contains("/"):
+		return error_invalid_params("The name of a state cannot contain '/': %s. For a state in a nested state machine pass state_machine_path." % state_name)
 
 	var state_type: String = optional_string(params, "state_type", "animation")
 	var position_x: float = optional_float(params, "position_x", 0.0)
@@ -274,6 +337,8 @@ func _add_state_machine_state(params: Dictionary) -> Dictionary:
 	var node: AnimationNode
 	match state_type:
 		"animation":
+			if params.get("blend_points") is Array and not (params["blend_points"] as Array).is_empty():
+				return error_invalid_params("blend_points need state_type 'blend_space_1d' or 'blend_space_2d'. Nothing was changed.")
 			var anim_node := AnimationNodeAnimation.new()
 			var anim_name: String = optional_string(params, "animation", "")
 			if not anim_name.is_empty():
@@ -292,7 +357,7 @@ func _add_state_machine_state(params: Dictionary) -> Dictionary:
 			return error_invalid_params("Unknown state_type: '%s'. Use 'animation', 'blend_tree', 'state_machine', 'blend_space_1d', or 'blend_space_2d'" % state_type)
 
 	var undo_redo := get_undo_redo()
-	undo_redo.create_action("MCP: Add state machine state")
+	undo_redo.create_action("MCP: Add state machine state", UndoRedo.MERGE_DISABLE, tree)
 	undo_redo.add_do_method(sm, "add_node", StringName(state_name), node, position)
 	undo_redo.add_do_reference(node)
 	undo_redo.add_undo_method(sm, "remove_node", StringName(state_name))
@@ -306,6 +371,10 @@ func _add_state_machine_state(params: Dictionary) -> Dictionary:
 	}
 	if node is AnimationNodeBlendSpace1D or node is AnimationNodeBlendSpace2D:
 		state_out["blend_space"] = _read_blend_space_structure(node)
+	elif node is AnimationNodeAnimation:
+		var missing := _animation_warning(tree, str((node as AnimationNodeAnimation).animation))
+		if not missing.is_empty():
+			state_out["warning"] = missing
 	return success(state_out)
 
 
@@ -330,16 +399,27 @@ func _remove_state_machine_state(params: Dictionary) -> Dictionary:
 		return sm_result[1]
 	var sm: AnimationNodeStateMachine = sm_result[0]
 
+	var blocked := _guard_saved(tree)
+	if not blocked.is_empty():
+		return blocked
+
+	if state_name in ["Start", "End"]:
+		return error_invalid_params("'%s' belongs to every state machine and cannot be removed" % state_name)
 	if not sm.has_node(StringName(state_name)):
 		return error_not_found("State '%s'" % state_name)
 
 	var old_node := sm.get_node(StringName(state_name))
 	var old_position := sm.get_node_position(StringName(state_name))
 	var undo_redo := get_undo_redo()
-	undo_redo.create_action("MCP: Remove state machine state")
+	undo_redo.create_action("MCP: Remove state machine state", UndoRedo.MERGE_DISABLE, tree)
 	undo_redo.add_do_method(sm, "remove_node", StringName(state_name))
 	undo_redo.add_undo_method(sm, "add_node", StringName(state_name), old_node, old_position)
 	undo_redo.add_undo_reference(old_node)
+	# Godot drops the transitions of the state with it.
+	for i in sm.get_transition_count():
+		if state_name in [str(sm.get_transition_from(i)), str(sm.get_transition_to(i))]:
+			undo_redo.add_undo_method(sm, "add_transition", sm.get_transition_from(i), sm.get_transition_to(i), sm.get_transition(i))
+			undo_redo.add_undo_reference(sm.get_transition(i))
 	undo_redo.commit_action()
 
 	return success({"state_name": state_name, "removed": true})
@@ -377,48 +457,83 @@ func _add_state_machine_transition(params: Dictionary) -> Dictionary:
 	if to_state != "Start" and to_state != "End" and not sm.has_node(StringName(to_state)):
 		return error_not_found("State '%s'" % to_state)
 
-	var transition := AnimationNodeStateMachineTransition.new()
+	if to_state == "Start" or from_state == "End":
+		return error_invalid_params("A transition can only lead out of Start and into End. Nothing was changed.")
+	var blocked := _guard_saved(tree)
+	if not blocked.is_empty():
+		return blocked
 
-	# switch_mode: AT_END=0, IMMEDIATE=1, SYNC=2
-	var switch_mode_str: String = optional_string(params, "switch_mode", "immediate")
-	match switch_mode_str:
-		"at_end": transition.switch_mode = AnimationNodeStateMachineTransition.SWITCH_MODE_AT_END
-		"immediate": transition.switch_mode = AnimationNodeStateMachineTransition.SWITCH_MODE_IMMEDIATE
-		"sync": transition.switch_mode = AnimationNodeStateMachineTransition.SWITCH_MODE_AT_END  # SYNC maps similarly
-		_: transition.switch_mode = AnimationNodeStateMachineTransition.SWITCH_MODE_IMMEDIATE
-
-	# advance_mode: DISABLED=0, ENABLED=1, AUTO=2
-	var advance_mode_str: String = optional_string(params, "advance_mode", "enabled")
-	match advance_mode_str:
-		"disabled": transition.advance_mode = AnimationNodeStateMachineTransition.ADVANCE_MODE_DISABLED
-		"enabled": transition.advance_mode = AnimationNodeStateMachineTransition.ADVANCE_MODE_ENABLED
-		"auto": transition.advance_mode = AnimationNodeStateMachineTransition.ADVANCE_MODE_AUTO
-		_: transition.advance_mode = AnimationNodeStateMachineTransition.ADVANCE_MODE_ENABLED
-
-	# advance_expression
+	# The settings that were given
+	var wanted := {}
+	if params.has("switch_mode"):
+		var word: String = optional_string(params, "switch_mode")
+		if not _SWITCH_MODES.has(word):
+			return error_invalid_params("Unknown switch_mode '%s'. Valid: %s" % [word, ", ".join(_SWITCH_MODES.keys())])
+		wanted["switch_mode"] = _SWITCH_MODES[word]
 	var expression: String = optional_string(params, "advance_expression", "")
-	if not expression.is_empty():
-		transition.advance_expression = expression
-
-	# xfade_time
+	if params.has("advance_mode"):
+		var word: String = optional_string(params, "advance_mode")
+		if not _ADVANCE_MODES.has(word):
+			return error_invalid_params("Unknown advance_mode '%s'. Valid: %s" % [word, ", ".join(_ADVANCE_MODES.keys())])
+		wanted["advance_mode"] = _ADVANCE_MODES[word]
+	elif not expression.is_empty():
+		# Godot looks at the expression in this mode only.
+		wanted["advance_mode"] = AnimationNodeStateMachineTransition.ADVANCE_MODE_AUTO
+	if params.has("advance_expression"):
+		wanted["advance_expression"] = expression
 	if params.has("xfade_time"):
-		transition.xfade_time = optional_float(params, "xfade_time")
+		wanted["xfade_time"] = optional_float(params, "xfade_time")
+
+	var transition: AnimationNodeStateMachineTransition = null
+	for i in sm.get_transition_count():
+		if str(sm.get_transition_from(i)) == from_state and str(sm.get_transition_to(i)) == to_state:
+			transition = sm.get_transition(i)
+	var existed := transition != null
 
 	var undo_redo := get_undo_redo()
-	undo_redo.create_action("MCP: Add state machine transition")
-	undo_redo.add_do_method(sm, "add_transition", StringName(from_state), StringName(to_state), transition)
-	undo_redo.add_do_reference(transition)
-	undo_redo.add_undo_method(sm, "remove_transition", StringName(from_state), StringName(to_state))
+	if existed:
+		undo_redo.create_action("MCP: Change state machine transition", UndoRedo.MERGE_DISABLE, tree)
+		for property: String in wanted:
+			undo_redo.add_do_property(transition, property, wanted[property])
+			undo_redo.add_undo_property(transition, property, transition.get(property))
+	else:
+		transition = AnimationNodeStateMachineTransition.new()
+		for property: String in wanted:
+			transition.set(property, wanted[property])
+		undo_redo.create_action("MCP: Add state machine transition", UndoRedo.MERGE_DISABLE, tree)
+		undo_redo.add_do_method(sm, "add_transition", StringName(from_state), StringName(to_state), transition)
+		undo_redo.add_do_reference(transition)
+		undo_redo.add_undo_method(sm, "remove_transition", StringName(from_state), StringName(to_state))
 	undo_redo.commit_action()
 
-	return success({
+	# What is there now
+	var out := {
 		"from": from_state,
 		"to": to_state,
-		"switch_mode": switch_mode_str,
-		"advance_mode": advance_mode_str,
-		"advance_expression": expression,
-		"added": true,
-	})
+		"switch_mode": _SWITCH_MODES.find_key(transition.switch_mode),
+		"advance_mode": _ADVANCE_MODES.find_key(transition.advance_mode),
+		"advance_expression": transition.advance_expression,
+		"xfade_time": transition.xfade_time,
+		"added": not existed,
+	}
+	if existed:
+		out["updated"] = not wanted.is_empty()
+		out["note"] = "This transition was there already. The given settings were changed, the others kept."
+	if not transition.advance_expression.is_empty() and transition.advance_mode != AnimationNodeStateMachineTransition.ADVANCE_MODE_AUTO:
+		out["warning"] = "Godot looks at advance_expression only with advance_mode 'auto', so here it triggers nothing."
+	return success(out)
+
+
+const _SWITCH_MODES := {
+	"at_end": AnimationNodeStateMachineTransition.SWITCH_MODE_AT_END,
+	"immediate": AnimationNodeStateMachineTransition.SWITCH_MODE_IMMEDIATE,
+	"sync": AnimationNodeStateMachineTransition.SWITCH_MODE_SYNC,
+}
+const _ADVANCE_MODES := {
+	"disabled": AnimationNodeStateMachineTransition.ADVANCE_MODE_DISABLED,
+	"enabled": AnimationNodeStateMachineTransition.ADVANCE_MODE_ENABLED,
+	"auto": AnimationNodeStateMachineTransition.ADVANCE_MODE_AUTO,
+}
 
 
 func _remove_state_machine_transition(params: Dictionary) -> Dictionary:
@@ -447,6 +562,10 @@ func _remove_state_machine_transition(params: Dictionary) -> Dictionary:
 		return sm_result[1]
 	var sm: AnimationNodeStateMachine = sm_result[0]
 
+	var blocked := _guard_saved(tree)
+	if not blocked.is_empty():
+		return blocked
+
 	# Check if transition exists
 	var found := false
 	for i in sm.get_transition_count():
@@ -464,7 +583,7 @@ func _remove_state_machine_transition(params: Dictionary) -> Dictionary:
 			break
 
 	var undo_redo := get_undo_redo()
-	undo_redo.create_action("MCP: Remove state machine transition")
+	undo_redo.create_action("MCP: Remove state machine transition", UndoRedo.MERGE_DISABLE, tree)
 	undo_redo.add_do_method(sm, "remove_transition", StringName(from_state), StringName(to_state))
 	undo_redo.add_undo_method(sm, "add_transition", StringName(from_state), StringName(to_state), transition)
 	undo_redo.add_undo_reference(transition)
@@ -503,6 +622,23 @@ func _set_blend_tree_node(params: Dictionary) -> Dictionary:
 	if bt_result[1] != null:
 		return bt_result[1]
 	var bt: AnimationNodeBlendTree = bt_result[0]
+
+	var blocked := _guard_saved(tree)
+	if not blocked.is_empty():
+		return blocked
+
+	if bt_node_name == "output" or bt_node_name.contains("/"):
+		return error_invalid_params("'%s' cannot be the name of a blend tree node: 'output' is Godot's own, and '/' is not allowed. Nothing was changed." % bt_node_name)
+	var connect_to: String = optional_string(params, "connect_to", "")
+	var connect_port: int = optional_int(params, "connect_port", 0)
+	if not connect_to.is_empty():
+		if connect_to == bt_node_name:
+			return error_invalid_params("A node cannot be connected to itself. Nothing was changed.")
+		if not bt.has_node(StringName(connect_to)):
+			return error_not_found("connect_to: blend tree node '%s'" % connect_to, "Nothing was changed. Add that node first; the end of the tree is called 'output'.")
+		var inputs := bt.get_node(StringName(connect_to)).get_input_count()
+		if connect_port < 0 or connect_port >= inputs:
+			return error_invalid_params("connect_port %d does not exist: '%s' has %d input(s), counted from 0. Nothing was changed." % [connect_port, connect_to, inputs])
 
 	var position_x: float = optional_float(params, "position_x", 0.0)
 	var position_y: float = optional_float(params, "position_y", 0.0)
@@ -552,25 +688,42 @@ func _set_blend_tree_node(params: Dictionary) -> Dictionary:
 		_:
 			return error_invalid_params("Unknown bt_node_type: '%s'. Use: Animation, Add2, Blend2, Add3, Blend3, TimeScale, TimeSeek, Transition, OneShot, Sub2, BlendSpace1D, BlendSpace2D" % bt_node_type)
 
+	# Godot cuts every connection of a node that is replaced. They are made again
+	# where the new node has the input. An output can lead to one input only.
+	var old_links := _blend_links(bt)
+	var links: Array = []
+	var cut: Array = []
+	var new_link: Array = [connect_to, connect_port, bt_node_name]
+	for link: Array in old_links:
+		if link == new_link:
+			continue
+		var taken: bool = not connect_to.is_empty() and (link[2] == bt_node_name or (link[0] == connect_to and link[1] == connect_port))
+		if taken or (link[0] == bt_node_name and link[1] >= node.get_input_count()):
+			cut.append(_link_info(link))
+		else:
+			links.append(link)
+	if not connect_to.is_empty():
+		links.append(new_link)
+
 	var undo_redo := get_undo_redo()
-	undo_redo.create_action("MCP: Set blend tree node")
+	undo_redo.create_action("MCP: Set blend tree node", UndoRedo.MERGE_DISABLE, tree)
 	if had_old_node:
 		undo_redo.add_do_method(bt, "remove_node", StringName(bt_node_name))
-		undo_redo.add_undo_method(bt, "add_node", StringName(bt_node_name), old_node, old_position)
-		undo_redo.add_undo_reference(old_node)
 	undo_redo.add_do_method(bt, "add_node", StringName(bt_node_name), node, position)
 	undo_redo.add_do_reference(node)
+	undo_redo.add_do_method(self, "_set_blend_links", bt, links)
 	undo_redo.add_undo_method(bt, "remove_node", StringName(bt_node_name))
-
-	# Connect to another node if specified
-	var connect_to: String = optional_string(params, "connect_to", "")
-	var connect_port: int = optional_int(params, "connect_port", 0)
-	if not connect_to.is_empty():
-		undo_redo.add_do_method(bt, "connect_node", StringName(connect_to), connect_port, StringName(bt_node_name))
+	if had_old_node:
+		undo_redo.add_undo_method(bt, "add_node", StringName(bt_node_name), old_node, old_position)
+		undo_redo.add_undo_reference(old_node)
+	undo_redo.add_undo_method(self, "_set_blend_links", bt, old_links)
 	undo_redo.commit_action()
 
 	var connected_to_value: Variant = null
 	if not connect_to.is_empty():
+		if not _blend_links(bt).has(new_link):
+			undo_redo.get_history_undo_redo(undo_redo.get_object_history_id(tree)).undo()
+			return error_invalid_params("Godot refuses to connect '%s' to input %d of '%s' (a circle?). Nothing was changed." % [bt_node_name, connect_port, connect_to])
 		connected_to_value = connect_to
 	var bt_out := {
 		"blend_tree_state": bt_state,
@@ -584,6 +737,14 @@ func _set_blend_tree_node(params: Dictionary) -> Dictionary:
 		bt_out["blend_space"] = _read_blend_space_structure(node)
 	elif node is AnimationNodeOneShot and params.has("abort_on_reset"):
 		bt_out["abort_on_reset"] = node.get("abort_on_reset")
+	elif node is AnimationNodeAnimation:
+		var missing := _animation_warning(tree, str((node as AnimationNodeAnimation).animation))
+		if not missing.is_empty():
+			bt_out["warning"] = missing
+	if had_old_node:
+		bt_out["replaced"] = true
+	if not cut.is_empty():
+		bt_out["connections_cut"] = cut
 	return success(bt_out)
 
 
@@ -611,16 +772,12 @@ func _set_tree_parameter(params: Dictionary) -> Dictionary:
 	if not parameter.begins_with("parameters/"):
 		parameter = "parameters/" + parameter
 
-	# Parse string values for common types
-	if value is String:
-		var s: String = value
-		var expr := Expression.new()
-		if expr.parse(s) == OK:
-			var parsed = expr.execute()
-			if parsed != null:
-				value = parsed
-
-	set_property_with_undo(tree, parameter, value, "MCP: Set AnimationTree parameter")
+	var blocked := _guard_saved(tree)
+	if not blocked.is_empty():
+		return blocked
+	var done := set_value_with_undo(tree, parameter, value, "MCP: Set AnimationTree parameter")
+	if not done.get("ok", false):
+		return done["error"]
 
 	# Read back to confirm
 	var actual = tree.get(parameter)
@@ -1031,6 +1188,9 @@ func _setup_ik_modifier(params: Dictionary) -> Dictionary:
 	var skel := skel_node as Skeleton3D
 	if skel.get_bone_count() == 0:
 		return error_invalid_params("Skeleton3D '%s' has no bones" % skeleton_path)
+	var blocked := guard_saved_with_scene(skel)
+	if not blocked.is_empty():
+		return blocked
 
 	var iterate_keys := ["max_iterations", "min_distance", "angular_delta_limit", "deterministic"]
 	for key: String in iterate_keys:

@@ -1,6 +1,8 @@
 @tool
 extends "res://addons/godot_mcp/commands/base_command.gd"
 
+const PropertyParser := preload("res://addons/godot_mcp/utils/property_parser.gd")
+
 
 func get_commands() -> Dictionary:
 	return {
@@ -37,10 +39,19 @@ func _create_shader(params: Dictionary) -> Dictionary:
 				content = "shader_type particles;\n\nvoid start() {\n\t// Called when particle spawns\n}\n\nvoid process() {\n\t// Called every frame per particle\n}\n"
 			"sky":
 				content = "shader_type sky;\n\nvoid sky() {\n\tCOLOR = vec3(0.3, 0.5, 0.8);\n}\n"
+			"fog":
+				content = "shader_type fog;\n\nvoid fog() {\n\tDENSITY = 1.0;\n\tALBEDO = vec3(1.0);\n}\n"
+			_:
+				return error_invalid_params("Nothing was written. Unknown shader_type '%s'. Valid: spatial, canvas_item, particles, sky, fog" % shader_type)
 
 	var ext_guard := guard_expected_extension(path, ["gdshader", "gdshaderinc"], "a shader")
 	if not ext_guard.is_empty():
 		return ext_guard
+
+	if FileAccess.file_exists(path) and not force:
+		return error_conflict("'%s' exists already. Nothing was written." % path, {
+			"suggestion": "Use edit_shader to change it, or force=true to replace it.",
+		})
 
 	# Ensure directory exists
 	var dir_path := path.get_base_dir()
@@ -62,7 +73,14 @@ func _create_shader(params: Dictionary) -> Dictionary:
 
 	_refresh_loaded_shader(path, content)
 
-	return success({"path": path, "shader_type": shader_type, "created": true})
+	# The type that the code itself names.
+	var out := {"path": path, "shader_type": shader_type, "created": true}
+	var named := RegEx.create_from_string("(?m)^\\s*shader_type\\s+(\\w+)").search(content)
+	if named != null and named.get_string(1) != shader_type:
+		out["shader_type"] = named.get_string(1)
+		if params.has("shader_type"):
+			out["warning"] = "The code is of the type '%s', not '%s'. It was written as it is." % [named.get_string(1), shader_type]
+	return success(out)
 
 
 func _read_shader(params: Dictionary) -> Dictionary:
@@ -89,10 +107,10 @@ func _refresh_loaded_shader(path: String, content: String) -> void:
 	if normalized.is_empty():
 		return
 	if ResourceLoader.has_cached(normalized):
-		var shader := Shader.new()
-		shader.code = content
-		shader.take_over_path(normalized)
-		shader.emit_changed()
+		# The same object, so that every material that uses it shows the new code.
+		var shared: Resource = ResourceLoader.load(normalized)
+		if shared is Shader or shared is ShaderInclude:
+			shared.set("code", content)
 	EditorInterface.get_resource_filesystem().update_file(normalized)
 
 
@@ -104,6 +122,9 @@ func _edit_shader(params: Dictionary) -> Dictionary:
 
 	if not FileAccess.file_exists(path):
 		return error_not_found("Shader '%s'" % path)
+	var ext_guard := guard_expected_extension(path, ["gdshader", "gdshaderinc"], "a shader")
+	if not ext_guard.is_empty():
+		return ext_guard
 
 	var force: bool = optional_bool(params, "force", false)
 	var guard := guard_text_resource_write(path, force)
@@ -118,6 +139,7 @@ func _edit_shader(params: Dictionary) -> Dictionary:
 func _edit_shader_write(path: String, params: Dictionary) -> Dictionary:
 	var changes_made := 0
 	var content := ""
+	var not_found: Array = []
 
 	if params.has("content"):
 		content = str(params["content"])
@@ -137,8 +159,14 @@ func _edit_shader_write(path: String, params: Dictionary) -> Dictionary:
 				if not search.is_empty() and content.contains(search):
 					content = content.replace(search, replace)
 					changes_made += 1
+				else:
+					not_found.append(search)
 
-	if changes_made > 0:
+	if changes_made == 0:
+		if not_found.is_empty():
+			return error_invalid_params("Nothing to change: give 'content' or 'replacements'")
+		return error_invalid_params("Nothing was changed. Not in '%s': %s" % [path, JSON.stringify(not_found)])
+	else:
 		var file := FileAccess.open(path, FileAccess.WRITE)
 		if file == null:
 			return error_internal("Cannot write shader: %s" % error_string(FileAccess.get_open_error()))
@@ -153,7 +181,11 @@ func _edit_shader_write(path: String, params: Dictionary) -> Dictionary:
 
 		_refresh_loaded_shader(path, content)
 
-	return success({"path": path, "changes_made": changes_made})
+	var out := {"path": path, "changes_made": changes_made}
+	if not not_found.is_empty():
+		out["not_found"] = not_found
+		out["warning"] = "Some texts were not in the shader, so nothing was replaced for them. The other replacements are written."
+	return success(out)
 
 
 func _assign_shader_material(params: Dictionary) -> Dictionary:
@@ -171,12 +203,16 @@ func _assign_shader_material(params: Dictionary) -> Dictionary:
 	if node == null:
 		return error_not_found("Node at '%s'" % node_path)
 
+	var unsaved := guard_saved_with_scene(node)
+	if not unsaved.is_empty():
+		return unsaved
+
 	if not ResourceLoader.exists(shader_path):
 		return error_not_found("Shader '%s'" % shader_path)
 
-	var shader: Shader = load(shader_path)
+	var shader := load(shader_path) as Shader
 	if shader == null:
-		return error_internal("Failed to load shader")
+		return error_invalid_params("Nothing was changed. '%s' is not a shader that loads" % shader_path)
 
 	var material := ShaderMaterial.new()
 	material.shader = shader
@@ -192,7 +228,11 @@ func _assign_shader_material(params: Dictionary) -> Dictionary:
 		else:
 			return error_invalid_params("Node '%s' (%s) does not support materials" % [node_path, node.get_class()])
 
-	return success({"node_path": node_path, "shader_path": shader_path, "assigned": true})
+	var out := {"node_path": node_path, "shader_path": shader_path, "assigned": true}
+	var fitting := Shader.MODE_CANVAS_ITEM if node is CanvasItem else Shader.MODE_SPATIAL
+	if (node is CanvasItem or node is MeshInstance3D) and shader.get_mode() != fitting:
+		out["warning"] = "A %s needs a shader of the type %s; this one draws nothing on it." % [node.get_class(), "canvas_item" if node is CanvasItem else "spatial"]
+	return success(out)
 
 
 func _set_shader_param(params: Dictionary) -> Dictionary:
@@ -219,18 +259,48 @@ func _set_shader_param(params: Dictionary) -> Dictionary:
 	if material == null:
 		return error(-32000, "Node has no ShaderMaterial")
 
-	var value = params.get("value")
-	if value is String:
-		var s: String = value
-		var expr := Expression.new()
-		if expr.parse(s) == OK:
-			var parsed = expr.execute()
-			if parsed != null:
-				value = parsed
+	var unsaved := guard_saved_with_scene(node)
+	if not unsaved.is_empty():
+		return unsaved
 
-	material.set_shader_parameter(param_name, value)
+	unsaved = guard_own_resource(material)
+	if not unsaved.is_empty():
+		return unsaved
 
-	return success({"node_path": node_path, "param": param_name, "value": str(value)})
+	# The shader says which parameters there are and of which type.
+	var property := "shader_parameter/" + param_name
+	var names: Array = []
+	for entry: Dictionary in material.get_property_list():
+		if entry["name"].begins_with("shader_parameter/"):
+			names.append(entry["name"].trim_prefix("shader_parameter/"))
+	if not param_name in names:
+		return error_invalid_params("Nothing was changed. The shader has no parameter '%s'. It has: %s" % [param_name, ", ".join(names) if not names.is_empty() else "none, or it does not compile (see get_output_log)"])
+
+	var raw: Variant = params.get("value")
+	var old: Variant = material.get(property)
+	if raw == null:
+		# Back to the default of the shader.
+		material.set(property, null)
+	else:
+		var one := PropertyParser.assign(material, property, raw)
+		if not one["ok"] and raw is String:
+			# A calculation such as "Vector2(1, 2) * 3".
+			var expr := Expression.new()
+			if expr.parse(raw) == OK:
+				var parsed: Variant = expr.execute([], null, false)
+				if parsed != null and not expr.has_execute_failed():
+					var again := PropertyParser.assign(material, property, parsed)
+					one = again if again["ok"] else one
+		if one["ok"] and one["value"] is Resource and not one["value"] is Texture:
+			material.set(property, old)
+			one = {"ok": false, "error": "'%s' is not a texture" % str(raw)}
+		if not one["ok"]:
+			return error_invalid_params("Nothing was changed. " + str(one["error"]).replace("shader_parameter/", ""))
+	record_values_with_undo([{"target": material, "property": property, "old": old, "value": material.get(property)}], "MCP: Set shader parameter")
+	# A material with a file of its own is written when the scene is saved.
+	mark_current_scene_unsaved()
+
+	return success({"node_path": node_path, "param": param_name, "value": str(material.get_shader_parameter(param_name))})
 
 
 func _get_shader_params(params: Dictionary) -> Dictionary:
@@ -257,6 +327,10 @@ func _get_shader_params(params: Dictionary) -> Dictionary:
 		var pname: String = prop["name"]
 		if pname.begins_with("shader_parameter/"):
 			var key := pname.substr(17)
-			shader_params[key] = str(material.get(pname))
+			var value: Variant = material.get_shader_parameter(key)
+			if value == null and material.shader != null:
+				shader_params[key] = "%s (default)" % str(RenderingServer.shader_get_parameter_default(material.shader.get_rid(), key))
+			else:
+				shader_params[key] = str(value)
 
 	return success({"node_path": node_path, "params": shader_params})

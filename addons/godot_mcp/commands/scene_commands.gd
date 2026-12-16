@@ -4,6 +4,13 @@ extends "res://addons/godot_mcp/commands/base_command.gd"
 const NodeUtils := preload("res://addons/godot_mcp/utils/node_utils.gd")
 const PropertyParser := preload("res://addons/godot_mcp/utils/property_parser.gd")
 
+## How long open_scene waits for the editor to show the scene.
+const OPEN_SCENE_WAIT_SEC := 5
+
+## Counts the scenes asked for. Commands run side by side, so an open_scene that
+## is still waiting must not take the editor back from a newer one.
+var _open_requests := 0
+
 
 func get_commands() -> Dictionary:
 	return {
@@ -94,6 +101,7 @@ func _create_scene(params: Dictionary) -> Dictionary:
 	if root_name.is_empty():
 		root_name = path.get_file().get_basename()
 	root.name = root_name
+	root_name = str(root.name)  # Godot replaces characters such as /
 
 	var scene := PackedScene.new()
 	var err := scene.pack(root)
@@ -102,14 +110,9 @@ func _create_scene(params: Dictionary) -> Dictionary:
 	if err != OK:
 		return error_internal("Failed to pack scene: %s" % error_string(err))
 
-	# Ensure directory exists
-	var dir_path := path.get_base_dir()
-	if not DirAccess.dir_exists_absolute(dir_path):
-		DirAccess.make_dir_recursive_absolute(dir_path)
-
-	err = ResourceSaver.save(scene, path)
-	if err != OK:
-		return error_internal("Failed to save scene: %s" % error_string(err))
+	var not_saved := save_resource_checked(scene, path)
+	if not not_saved.is_empty():
+		return not_saved
 
 	# Refresh filesystem
 	EditorInterface.get_resource_filesystem().scan()
@@ -128,6 +131,7 @@ func _create_scene(params: Dictionary) -> Dictionary:
 	if open_after and is_scene_resource_path(path):
 		# Opening shows the scene's tab (an already-open one is switched to).
 		await leave_message_queue_flush()
+		_open_requests += 1
 		EditorInterface.open_scene_from_path(path)
 		if not is_active_scene_path(path):
 			payload["open_note"] = "The scene was created but the editor did not switch to it; call open_scene before editing it."
@@ -144,8 +148,75 @@ func _open_scene(params: Dictionary) -> Dictionary:
 	if not FileAccess.file_exists(path):
 		return error_not_found("Scene file '%s'" % path)
 
-	EditorInterface.open_scene_from_path(path)
+	# The scene tabs know res:// paths only.
+	var target := path
+	if path.begins_with("uid://"):
+		var uid := ResourceUID.text_to_id(path)
+		if uid != ResourceUID.INVALID_ID and ResourceUID.has_id(uid):
+			target = ResourceUID.get_id_path(uid)
+	target = normalize_project_path(target)
+
+	# open_scene_from_path() returns nothing: when a file is missing or damaged
+	# the editor shows a dialog, or nothing at all, and stays on another scene.
+	# Reporting success then sends the next edits into that scene.
+	await leave_message_queue_flush()
+	_open_requests += 1
+	var request := _open_requests
+	var earlier_dialogs := _blocking_dialogs()
+	EditorInterface.open_scene_from_path(target)
+	var deadline := Time.get_ticks_msec() + OPEN_SCENE_WAIT_SEC * 1000
+	var dialogs: Array[Dictionary] = []
+	var asked_again := false
+	while not _editor_shows(target):
+		# Looked at all the time: auto-dismiss may close a dialog meanwhile.
+		for dialog: Dictionary in _blocking_dialogs():
+			dialog["already_open"] = dialog in earlier_dialogs
+			if dialog not in dialogs:
+				dialogs.append(dialog)
+		if Time.get_ticks_msec() >= deadline:
+			return _scene_not_opened(path, dialogs)
+		await get_tree().create_timer(0.1).timeout
+		# The editor ignores the call without a word while it is still changing
+		# to another scene (seen on 4.4).
+		if dialogs.is_empty() and not asked_again and request == _open_requests and not _editor_shows(target):
+			asked_again = true
+			EditorInterface.open_scene_from_path(target)
 	return success({"path": path, "opened": true})
+
+
+## Unlike is_active_scene_path(), which guards writes, this tells letter case
+## apart: Level.tscn and level.tscn are two files on Linux.
+func _editor_shows(path: String) -> bool:
+	var root := get_edited_root()
+	return root != null and normalize_project_path(root.scene_file_path) == path
+
+
+func _scene_not_opened(path: String, dialogs: Array[Dictionary]) -> Dictionary:
+	var root := get_edited_root()
+	var current := "" if root == null else root.scene_file_path
+	var active := "'%s' is the active scene" % current
+	if root == null:
+		active = "no scene is active"
+	elif current.is_empty():
+		active = "a new scene that has not been saved is active"
+	var message := "The editor did not open '%s' within %d seconds; %s." % [path, OPEN_SCENE_WAIT_SEC, active]
+	var suggestion := "Check that the file is a scene and see get_editor_errors. Do not edit nodes before open_scene succeeds: the changes would go into the active scene."
+	for dialog in dialogs:
+		var words := "%s: %s" % [dialog["title"], dialog["text"]]
+		message += " %s: \"%s\"." % ["A dialog was open already" if dialog["already_open"] else "The editor showed a dialog", words.trim_prefix(": ").trim_suffix(": ")]
+		if not dialog["already_open"] and dialog["class"] == "DependencyErrorDialog":
+			suggestion = "A file that the scene uses is missing: find_broken_references with this path names it. Do not edit nodes before open_scene succeeds: the changes would go into the active scene."
+	return error_conflict(message, {"path": path, "current_scene": current, "dialogs": dialogs, "suggestion": suggestion})
+
+
+## The modal dialogs on screen: {class, title, text}.
+func _blocking_dialogs() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for node: Node in get_tree().root.find_children("*", "AcceptDialog", true, false):
+		var dialog := node as AcceptDialog
+		if dialog.visible and dialog.exclusive:
+			out.append({"class": dialog.get_class(), "title": dialog.title, "text": dialog.dialog_text.strip_edges().left(300)})
+	return out
 
 
 func _delete_scene(params: Dictionary) -> Dictionary:
@@ -203,6 +274,9 @@ func _add_scene_instance(params: Dictionary) -> Dictionary:
 	var parent := find_node_by_path(parent_path)
 	if parent == null:
 		return error_not_found("Parent node '%s'" % parent_path, "Use get_scene_tree to see available nodes")
+	var blocked := guard_saved_with_scene(parent)
+	if not blocked.is_empty():
+		return blocked
 
 	# load() happily returns whatever the file actually is; assigning a Script
 	# or a Texture into a typed PackedScene local raises rather than erroring.
@@ -214,6 +288,9 @@ func _add_scene_instance(params: Dictionary) -> Dictionary:
 			"'%s' is a %s, not a PackedScene" % [scene_path, loaded.get_class() if loaded is Object else type_string(typeof(loaded))]
 		)
 	var packed: PackedScene = loaded
+	# The editor cannot save a scene that contains itself.
+	if not root.scene_file_path.is_empty() and _contains_scene(packed, normalize_project_path(root.scene_file_path), {}):
+		return error_invalid_params("'%s' is the open scene '%s', or contains it. A scene cannot contain itself. Nothing was changed." % [scene_path, root.scene_file_path])
 
 	# GEN_EDIT_STATE_INSTANCE is what the editor's own "Instantiate Child Scene"
 	# uses: it records the sub-scene's base state so pack() saves only real
@@ -225,7 +302,7 @@ func _add_scene_instance(params: Dictionary) -> Dictionary:
 
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action("MCP: Add scene instance")
-	undo_redo.add_do_method(parent, "add_child", instance)
+	undo_redo.add_do_method(parent, "add_child", instance, true)
 	undo_redo.add_do_method(instance, "set_owner", root)
 	undo_redo.add_do_reference(instance)
 	undo_redo.add_undo_method(parent, "remove_child", instance)
@@ -242,6 +319,24 @@ func _add_scene_instance(params: Dictionary) -> Dictionary:
 	})
 
 
+## Is `packed` the scene at `path`, or does it contain it: as an instance, as an
+## instance of an instance, or as the scene it inherits from?
+func _contains_scene(packed: PackedScene, path: String, seen: Dictionary) -> bool:
+	if packed.resource_path in seen:
+		return false
+	seen[packed.resource_path] = true
+	if normalize_project_path(packed.resource_path) == path:
+		return true
+	var state := packed.get_state()
+	for i in state.get_node_count():
+		var inner := state.get_node_instance(i)
+		if inner != null and _contains_scene(inner, path, seen):
+			return true
+		if normalize_project_path(state.get_node_instance_placeholder(i)) == path:
+			return true
+	return false
+
+
 func _play_scene(params: Dictionary) -> Dictionary:
 	# Starting a game may save first, which shows a progress dialog; that must
 	# not happen inside the message-queue flush this handler starts in.
@@ -256,6 +351,9 @@ func _play_scene(params: Dictionary) -> Dictionary:
 		var ext := mode.get_extension().to_lower()
 		if ext != "tscn" and ext != "scn":
 			return error_invalid_params("'%s' is not a scene file (.tscn/.scn)" % mode)
+		# The game would start, find no scene and quit at once.
+		if not ResourceLoader.load(mode) is PackedScene:
+			return error(-32000, "The scene '%s' cannot be loaded, so it was not started" % mode, {"suggestion": "See get_editor_errors and find_broken_references with this path."})
 
 	# Playing while a game runs restarts it synchronously, so the plugin never
 	# sees a stop. End the old session here: invalidate waiting writers and
@@ -333,11 +431,24 @@ func _save_scene(params: Dictionary) -> Dictionary:
 			}
 		)
 
-	var dir_path := normalized_path.get_base_dir()
-	if not DirAccess.dir_exists_absolute(dir_path):
-		DirAccess.make_dir_recursive_absolute(dir_path)
+	var existed := FileAccess.file_exists(normalized_path)
+	if existed and not is_scene_resource_path(normalized_path):
+		return error_invalid_params("'%s' is a file that is not a scene (.tscn or .scn). Nothing was saved." % normalized_path)
+	var blocked := guard_writable(normalized_path)
+	if blocked.is_empty():
+		blocked = ensure_parent_dir(normalized_path)
+	if not blocked.is_empty():
+		return blocked
 
-	var err: int
+	# The editor reports OK also when it did not save: see _was_saved().
+	var md5 := FileAccess.get_md5(normalized_path) if existed else ""
+	var time := FileAccess.get_modified_time(normalized_path) if existed else 0
+	var earlier_dialogs := _blocking_dialogs()
+	var announced: Array[String] = []
+	var on_saved := func(file_path: String) -> void: announced.append(normalize_project_path(file_path))
+	editor_plugin.connect("scene_saved", on_saved)
+
+	var replaced := false
 	var save_method: String
 	# Saving a scene also saves modified script buffers; protect them in case
 	# that write fails (see protect_script_buffers_before_save).
@@ -345,19 +456,37 @@ func _save_scene(params: Dictionary) -> Dictionary:
 	var was_playing := EditorInterface.is_playing_scene()
 	if root.scene_file_path.is_empty() or not paths_match(normalize_project_path(root.scene_file_path), normalized_path):
 		EditorInterface.save_scene_as(normalized_path)
-		# save_scene_as() returns nothing, so success was simply assumed and
-		# reported. Check that the file actually appeared instead.
 		save_method = "EditorInterface.save_scene_as"
-		err = OK if FileAccess.file_exists(normalized_path) else ERR_FILE_CANT_WRITE
+		replaced = existed
 	else:
-		err = EditorInterface.save_scene()
+		EditorInterface.save_scene()
 		save_method = "EditorInterface.save_scene"
+	editor_plugin.disconnect("scene_saved", on_saved)
 	# If saving stopped a running game, end its session (see handle_implicit_stop).
 	handle_implicit_stop(was_playing)
-	if err != OK:
-		return error_internal("Failed to save scene via %s: %s" % [save_method, error_string(err)])
+	var dialogs := _blocking_dialogs().filter(func(dialog: Dictionary) -> bool: return dialog not in earlier_dialogs)
+	if not _was_saved(normalized_path, md5, time, normalized_path in announced and dialogs.is_empty()):
+		var message := "The editor did not save '%s'; the changes are only in the editor." % normalized_path
+		for dialog: Dictionary in dialogs:
+			message += " It showed a dialog: \"%s\"." % ("%s: %s" % [dialog["title"], dialog["text"]]).trim_prefix(": ").trim_suffix(": ")
+		return error(-32000, message, {"path": normalized_path, "dialogs": dialogs, "suggestion": "See get_editor_errors. A scene that contains itself cannot be saved, and neither can a file that another program holds open."})
 
-	return success({"path": normalized_path, "saved": true, "method": save_method})
+	var payload := {"path": normalized_path, "saved": true, "method": save_method}
+	if replaced:
+		payload["replaced"] = true
+		payload["note"] = "Another scene was at this path; it was replaced."
+	return success(payload)
+
+
+## Saving a scene that did not change leaves the same text, and file times count
+## in seconds. So a file that looks untouched was saved only if it is that young,
+## and the editor announced the save without a complaint.
+func _was_saved(path: String, md5: String, time: int, announced: bool) -> bool:
+	if not FileAccess.file_exists(path):
+		return false
+	if FileAccess.get_md5(path) != md5 or FileAccess.get_modified_time(path) != time:
+		return true
+	return announced and Time.get_unix_time_from_system() - time < 3.0
 
 
 func _get_scene_exports(params: Dictionary) -> Dictionary:
@@ -369,7 +498,8 @@ func _get_scene_exports(params: Dictionary) -> Dictionary:
 	if not FileAccess.file_exists(path):
 		return error_not_found("Scene file '%s'" % path)
 
-	var packed: PackedScene = load(path)
+	# From the file: what the editor has in memory may be older.
+	var packed := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as PackedScene
 	if packed == null:
 		return error_internal("Failed to load scene: %s" % path)
 
@@ -380,13 +510,27 @@ func _get_scene_exports(params: Dictionary) -> Dictionary:
 	var nodes_data: Array = []
 	_collect_exports_recursive(instance, instance, nodes_data)
 
+	# A script with an error is not on its node: its values are in the file, but
+	# nothing tells which of its variables are exported.
+	var broken: Array = []
+	var state := packed.get_state()
+	for i in state.get_node_count():
+		var node := instance.get_node_or_null(state.get_node_path(i))
+		for j in state.get_node_property_count(i):
+			if state.get_node_property_name(i, j) == "script" and node != null:
+				var script: Script = node.get_script()
+				if script == null or str(script.get_instance_base_type()).is_empty():
+					broken.append(str(state.get_node_path(i)))
 	instance.queue_free()
 
-	return success({
+	var payload := {
 		"path": path,
 		"nodes": nodes_data,
 		"count": nodes_data.size(),
-	})
+	}
+	if not broken.is_empty():
+		payload["warning"] = "The scripts of these nodes could not be loaded, so their export variables are missing here: %s" % ", ".join(PackedStringArray(broken))
+	return success(payload)
 
 
 func _collect_exports_recursive(node: Node, root: Node, nodes_data: Array) -> void:

@@ -14,6 +14,104 @@ func get_commands() -> Dictionary:
 	}
 
 
+## What the editor itself wrote: path -> MD5. A file that differs from this, and is
+## younger than this editor, was changed by another program.
+static var _written := {}
+
+
+func _ready() -> void:
+	if editor_plugin != null and editor_plugin.has_signal("resource_saved"):
+		editor_plugin.connect("resource_saved", func(resource: Resource) -> void: _note_written(resource.resource_path))
+	# With a scene the editor also writes the changed resources of the open scenes,
+	# after this signal and without one for them.
+	if editor_plugin != null and editor_plugin.has_signal("scene_saved"):
+		editor_plugin.connect("scene_saved", func(_path: String) -> void: _note_written_with_scene.call_deferred(int(Time.get_unix_time_from_system())))
+
+
+func _note_written_with_scene(since: int) -> void:
+	var todo: Array = Array(EditorInterface.get_open_scenes())
+	var seen := {}
+	while not todo.is_empty():
+		for dependency in ResourceLoader.get_dependencies(todo.pop_back()):
+			# "path", "path::type" or "uid::type::path"
+			var path := ""
+			for part in dependency.split("::"):
+				if part.begins_with("res://"):
+					path = part
+			if seen.has(path) or not path.get_extension() in ["tres", "res"] or not FileAccess.file_exists(path):
+				continue
+			seen[path] = true
+			todo.append(path)
+			# Only when both are the same: else another program wrote it just now.
+			if FileAccess.get_modified_time(path) >= since and ResourceLoader.has_cached(path) and same_content(ResourceLoader.load(path), _load_from_disk(path)):
+				_note_written(path)
+
+
+func _note_written(path: String) -> void:
+	_written[path] = FileAccess.get_md5(path)
+
+
+## Loads what is in the file, not what the editor has in memory. A script or
+## shader is loaded as usual: Godot would update the one in use.
+func _load_from_disk(path: String) -> Resource:
+	if path.get_extension().to_lower() in ["gd", "cs", "gdshader", "gdshaderinc"]:
+		return ResourceLoader.load(path)
+	return ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+
+
+## Gives the resource that is in use the content of another one, as Godot does
+## when a file has changed: whatever uses it shows the new content. False, and
+## nothing changed, when this kind of resource cannot be made the same.
+func _take_content(used: Resource, from: Resource) -> bool:
+	if not _same_names(stored_properties(used), stored_properties(from)):
+		var trial := used.duplicate()
+		if trial == null:
+			return false
+		_copy_content(trial, from)
+		if not same_content(trial, from):
+			return false
+	_copy_content(used, from)
+	return true
+
+
+func _copy_content(to: Resource, from: Resource) -> void:
+	if to.get_script() != from.get_script():
+		to.set_script(from.get_script())
+	var wanted := stored_properties(from)
+	if not _same_names(stored_properties(to), wanted):
+		# Properties that the other one does not have: start empty.
+		if to is Theme:
+			(to as Theme).clear()
+		elif to.has_method("reset_state"):
+			to.call("reset_state")
+	for property in wanted:
+		if property != "script":
+			to.set(property, from.get(property))
+	to.emit_changed()
+
+
+func _values_of(resource: Resource) -> Dictionary:
+	var out := {}
+	for property in stored_properties(resource):
+		var value: Variant = resource.get(property)
+		out[property] = value.duplicate() if value is Array or value is Dictionary else value
+	return out
+
+
+## Twice: one property may limit another, whichever comes first.
+func _put_values_back(resource: Resource, values: Dictionary) -> void:
+	for _round in 2:
+		for property: String in values:
+			if not PropertyParser.is_same_value(resource.get(property), values[property]):
+				resource.set(property, values[property])
+
+
+## Has the resource changes that are not saved? null: this Godot (before 4.6)
+## cannot tell.
+func _is_edited(resource: Resource) -> Variant:
+	return EditorInterface.call("is_object_edited", resource) if EditorInterface.has_method("is_object_edited") else null
+
+
 func _read_resource(params: Dictionary) -> Dictionary:
 	var result := require_string(params, "path")
 	if result[1] != null:
@@ -27,14 +125,7 @@ func _read_resource(params: Dictionary) -> Dictionary:
 	if not guard.is_empty():
 		return guard
 
-	# A script or shader also loads as a Resource, so without this the resource
-	# tool could rewrite a file the user has open in the script editor —
-	# the exact case guard_text_resource_write exists to prevent.
-	var text_guard := guard_text_resource_write(path, optional_bool(params, "force", false))
-	if not text_guard.is_empty():
-		return text_guard
-
-	var resource: Resource = ResourceLoader.load(path)
+	var resource := _load_from_disk(path)
 	if resource == null:
 		return error_internal("Failed to load resource: %s" % path)
 
@@ -48,12 +139,15 @@ func _read_resource(params: Dictionary) -> Dictionary:
 			continue
 		props[prop_name] = PropertyParser.serialize_value(resource.get(prop_name))
 
-	return success({
+	var payload := {
 		"path": path,
 		"type": resource.get_class(),
 		"resource_name": resource.resource_name,
 		"properties": props,
-	})
+	}
+	if ResourceLoader.has_cached(path) and not same_content(ResourceLoader.load(path), resource):
+		payload["note"] = "These are the values in the file. The editor has other ones in memory: changes that are not saved, or an older state of the file."
+	return success(payload)
 
 
 func _edit_resource(params: Dictionary) -> Dictionary:
@@ -73,35 +167,83 @@ func _edit_resource(params: Dictionary) -> Dictionary:
 	if not guard.is_empty():
 		return guard
 
+	# A script also loads as a Resource, so without this the resource tool could
+	# rewrite a file the user has open in the script editor: the exact case
+	# guard_text_resource_write exists to prevent. Not for shaders: that guard
+	# cannot tell one that is open from one that a scene uses.
+	if not is_shader_resource_path(path):
+		var text_guard := guard_text_resource_write(path, false)
+		if not text_guard.is_empty():
+			text_guard["error"]["data"]["suggestion"] = "Use edit_script, or close the file in Godot's script editor."
+			return text_guard
+	var blocked := guard_writable(path)
+	if not blocked.is_empty():
+		return blocked
+
 	var resource: Resource = ResourceLoader.load(path)
 	if resource == null:
 		return error_internal("Failed to load resource: %s" % path)
 
+	# Saving writes the whole resource from memory. When another program changed
+	# the file since, take that over first.
+	var reloaded := ""
+	var on_disk := _load_from_disk(path)
+	if on_disk != null and on_disk != resource and not same_content(resource, on_disk):
+		var editor_start := Time.get_unix_time_from_system() - Time.get_ticks_msec() / 1000.0
+		var changed_outside: bool = FileAccess.get_modified_time(path) > editor_start and FileAccess.get_md5(path) != _written.get(resource.resource_path, "")
+		if changed_outside:
+			var edited: Variant = _is_edited(resource)
+			if edited == true:
+				return error_conflict("'%s' was changed by another program, and the editor has changes of it that are not saved. Nothing was changed." % path, {
+					"suggestion": "Save the resource in Godot to keep the editor's changes, or close the scenes that use it and open them again to take the file.",
+				})
+			if resource.get_class() == on_disk.get_class():
+				if not _take_content(resource, on_disk):
+					return error_conflict("'%s' was changed by another program, and the editor cannot take that over while the resource is in use. Nothing was changed." % path, {
+						"suggestion": "Reload the project in Godot (Project > Reload Current Project), then repeat the call.",
+					})
+			else:
+				on_disk.take_over_path(path)
+				resource = on_disk
+			reloaded = "Another program had changed the file; the editor took that over before this change."
+			if edited == null:
+				reloaded += " If the editor had changes of it that were not saved, they are gone: Godot before 4.6 cannot tell."
+
+	# All or nothing: the resource is shared with whatever uses it, so one value
+	# that cannot be set puts the others back.
 	var changed: Dictionary = {}
+	var before := _values_of(resource)
 	for prop_name: String in new_props:
-		if not prop_name in resource:
-			continue
-		var old_value: Variant = resource.get(prop_name)
-		var target_type := typeof(old_value)
-		var new_value: Variant = PropertyParser.parse_value(new_props[prop_name], target_type)
-		resource.set(prop_name, new_value)
+		var done := PropertyParser.assign(resource, prop_name, new_props[prop_name])
+		if not done["ok"]:
+			_put_values_back(resource, before)
+			return error_invalid_params("Nothing was changed. " + done["error"])
+		if not before.has(prop_name):
+			before[prop_name] = done["old"]
 		changed[prop_name] = {
-			"old": PropertyParser.serialize_value(old_value),
-			"new": PropertyParser.serialize_value(resource.get(prop_name)),
+			"old": PropertyParser.serialize_value(done["old"]),
+			"new": PropertyParser.serialize_value(done["value"]),
 		}
+		if not done["note"].is_empty():
+			changed[prop_name]["note"] = done["note"]
 
 	if changed.is_empty():
 		return success({"path": path, "changed": {}, "message": "No properties were changed"})
 
-	var err := ResourceSaver.save(resource, path)
-	if err != OK:
-		return error_internal("Failed to save resource: %s" % error_string(err))
+	var not_saved := save_resource_checked(resource, path)
+	if not not_saved.is_empty():
+		_put_values_back(resource, before)
+		return not_saved
+	_note_written(resource.resource_path)
 
-	return success({
+	var payload := {
 		"path": path,
 		"type": resource.get_class(),
 		"changed": changed,
-	})
+	}
+	if not reloaded.is_empty():
+		payload["note"] = reloaded
+	return success(payload)
 
 
 func _create_resource(params: Dictionary) -> Dictionary:
@@ -132,33 +274,43 @@ func _create_resource(params: Dictionary) -> Dictionary:
 	if not guard.is_empty():
 		return guard
 
+	if not ClassDB.can_instantiate(resource_type):
+		return error_invalid_params("'%s' is abstract and cannot be instantiated" % resource_type)
 	var resource: Resource = ClassDB.instantiate(resource_type)
 	if resource == null:
 		return error_internal("Failed to instantiate: %s" % resource_type)
 
 	# Apply properties
 	var properties: Dictionary = params.get("properties", {})
-	for prop_name: String in properties:
-		if prop_name in resource:
-			var current: Variant = resource.get(prop_name)
-			resource.set(prop_name, PropertyParser.parse_value(properties[prop_name], typeof(current)))
+	var set_all := PropertyParser.assign_all(resource, properties)
+	if not set_all["ok"]:
+		return error_invalid_params("The resource was not created. " + set_all["error"])
 
-	var dir_guard := ensure_parent_dir(path)
-	if not dir_guard.is_empty():
-		return dir_guard
-
-	var err := ResourceSaver.save(resource, path)
-	if err != OK:
-		return error_internal("Failed to save resource '%s': %s" % [path, error_string(err)])
+	var replaced: Resource = ResourceLoader.load(path) if ResourceLoader.has_cached(path) else null
+	var not_saved := save_resource_checked(resource, path)
+	if not not_saved.is_empty():
+		return not_saved
+	_note_written(path)
+	# What uses the old resource has to get the new one, or saving it later would
+	# bring the old content back.
+	if replaced != null and replaced.get_class() == resource.get_class() and _take_content(replaced, resource):
+		# It is as in the file now: no unsaved changes.
+		if EditorInterface.has_method("set_object_edited"):
+			EditorInterface.call("set_object_edited", replaced, false)
+	elif replaced != null:
+		resource.take_over_path(path)
 
 	# Rescan filesystem
 	EditorInterface.get_resource_filesystem().scan()
 
-	return success({
+	var payload := {
 		"path": path,
 		"type": resource_type,
 		"properties_set": properties.keys(),
-	})
+	}
+	if not set_all["notes"].is_empty():
+		payload["notes"] = set_all["notes"]
+	return success(payload)
 
 
 func _get_resource_preview(params: Dictionary) -> Dictionary:

@@ -61,16 +61,25 @@ func _set_input_action(params: Dictionary) -> Dictionary:
 		return error_invalid_params("'events' array is required")
 	var event_defs: Array = params["events"]
 
-	var deadzone: float = optional_float(params, "deadzone", 0.5)
+	var blocked := guard_values(params, {"deadzone": TYPE_FLOAT})
+	if blocked.is_empty():
+		blocked = prepare_project_settings_write()
+	if not blocked.is_empty():
+		return blocked
+
+	# An action that exists keeps its deadzone.
+	var setting := "input/" + action_name
+	var old: Variant = ProjectSettings.get_setting(setting, null)
+	var old_deadzone: float = old.get("deadzone", 0.5) if old is Dictionary else 0.5
+	var deadzone: float = optional_float(params, "deadzone", old_deadzone)
 
 	# Build the events array
 	var events: Array[InputEvent] = []
-	for event_def in event_defs:
-		if not event_def is Dictionary:
-			continue
-		var event := _parse_event(event_def)
-		if event != null:
-			events.append(event)
+	for i in event_defs.size():
+		var problem := _event_problem(event_defs[i])
+		if not problem.is_empty():
+			return error_invalid_params("Nothing was changed. Event %d: %s" % [i + 1, problem])
+		events.append(_parse_event(event_defs[i]))
 
 	# Save to ProjectSettings
 	var setting_value := {
@@ -78,10 +87,10 @@ func _set_input_action(params: Dictionary) -> Dictionary:
 		"events": events,
 	}
 
-	ProjectSettings.set_setting("input/" + action_name, setting_value)
-	var err := ProjectSettings.save()
-	if err != OK:
-		return error_internal("Failed to save project settings: %s" % error_string(err))
+	ProjectSettings.set_setting(setting, setting_value)
+	blocked = save_project_settings_checked({setting: old})
+	if not blocked.is_empty():
+		return blocked
 
 	# Also update the runtime InputMap
 	if not InputMap.has_action(action_name):
@@ -96,6 +105,7 @@ func _set_input_action(params: Dictionary) -> Dictionary:
 		"action": action_name,
 		"deadzone": deadzone,
 		"events_count": events.size(),
+		"events": events.map(_serialize_event),
 		"saved": true,
 	})
 
@@ -143,6 +153,37 @@ func _parse_event(def: Dictionary) -> InputEvent:
 		# on 4.7+, 16/32 for keyboard/mouse; either silently narrows the binding.
 		event.device = int(def.get("device", -1))
 	return event
+
+
+## What is wrong with an event as it was given, or "".
+func _event_problem(def: Variant) -> String:
+	if not def is Dictionary:
+		return "it has to be an object such as {\"type\": \"key\", \"keycode\": \"Space\"}"
+	match def.get("type", ""):
+		"key":
+			var has_key := false
+			for field: String in ["keycode", "physical_keycode"]:
+				var key_name := str(def.get(field, ""))
+				if key_name.is_empty():
+					continue
+				has_key = true
+				if OS.find_keycode_from_string(key_name) == KEY_NONE:
+					return "Godot knows no key '%s'. Use its names: A, 1, F1, Space, Enter, Escape, Tab, Backspace, Shift, Ctrl, Alt, Left, Right, Up, Down, Kp 1, Comma, Period, Slash" % key_name
+			return "" if has_key else "a key event needs 'keycode' or 'physical_keycode'"
+		"mouse_button":
+			return "" if _is_index(def, "button_index", 1, 9) else "a mouse button has an index from 1 to 9 (1 left, 2 right, 3 middle, 4 wheel up, 5 wheel down)"
+		"joypad_button":
+			return "" if _is_index(def, "button_index", 0, JOY_BUTTON_MAX - 1) else "a joypad button has an index from 0 to %d" % (JOY_BUTTON_MAX - 1)
+		"joypad_motion":
+			return "" if _is_index(def, "axis", 0, JOY_AXIS_MAX - 1) else "a joypad axis has an index from 0 to %d (0 left stick x, 1 left stick y, 2 right stick x, 3 right stick y, 4 and 5 the triggers)" % (JOY_AXIS_MAX - 1)
+	return "unknown type '%s'. Use key, mouse_button, joypad_button or joypad_motion" % str(def.get("type", ""))
+
+
+## Is the field a whole number in this range? A missing one takes its default,
+## which the answer shows.
+func _is_index(def: Dictionary, field: String, lowest: int, highest: int) -> bool:
+	var value: Variant = def.get(field, lowest)
+	return (value is int or value is float) and value == floorf(value) and value >= lowest and value <= highest
 
 
 func _parse_event_body(def: Dictionary) -> InputEvent:

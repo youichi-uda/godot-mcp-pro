@@ -134,6 +134,13 @@ func _create_script(params: Dictionary) -> Dictionary:
 	var guard := guard_text_resource_write(path, force)
 	if not guard.is_empty():
 		return guard
+	if FileAccess.file_exists(path) and not force:
+		return error_conflict("'%s' exists already. Nothing was changed." % path, {
+			"suggestion": "Change it with edit_script, or pass force=true to replace the whole file.",
+		})
+	var blocked := guard_writable(path)
+	if not blocked.is_empty():
+		return blocked
 	# Only reachable while the file is open when force=true bypassed the guard.
 	var open_in_editor := is_text_resource_open_in_script_editor(path)
 
@@ -187,7 +194,7 @@ func _create_script(params: Dictionary) -> Dictionary:
 
 	var payload := {"path": path, "created": true}
 	if is_csharp:
-		var project: Dictionary = CSharp.ensure_csharp_project()
+		var project: Dictionary = CSharp.ensure_csharp_project(self)
 		if project.has("error"):
 			csharp_warnings.append("%s. Create the C# solution in the editor (Project > Tools > C# > Create C# solution)." % project["error"])
 		elif not (project.get("created", []) as Array).is_empty():
@@ -201,13 +208,20 @@ func _create_script(params: Dictionary) -> Dictionary:
 	if open_in_editor:
 		await _sync_open_editor_buffer(path, payload)
 
-	EditorInterface.get_resource_filesystem().scan()
-
-	# Pre-load so the script is available immediately
-	if ResourceLoader.exists(path):
-		var script = load(path)
-		if script is Script:
-			script.reload(true)
+	# The compiler does not mind a class_name that two files declare; the project
+	# then uses one of them.
+	var taken_by := "" if is_csharp else _class_name_taken_by(path, content)
+	# So that the next script can use this one's class_name right away.
+	if taken_by.is_empty():
+		# Godot would lose it during its look through the project.
+		await _wait_for_scan()
+		EditorInterface.get_resource_filesystem().update_file(path)
+	_reload_script(path)
+	if not taken_by.is_empty():
+		payload["valid"] = false
+		payload["message"] = "The file was written, but its class_name is taken by %s. Choose another name with edit_script, or delete the other file if this one replaces it." % taken_by
+	elif not is_csharp:
+		await _report_compile(path, payload, "valid", "The file was written, but the script does not compile. Correct it with edit_script, or create what it refers to.")
 
 	return success(payload)
 
@@ -242,12 +256,14 @@ func _edit_script(params: Dictionary) -> Dictionary:
 
 	var changes_made: int = write_result.get("changes_made", 0)
 	if changes_made == 0:
-		return success({"path": path, "changes_made": 0, "message": "No changes applied"})
+		return success({"path": path, "changes_made": 0, "message": "The file has this text already, so nothing was written."})
 
 	# The write was verified against disk before this response was built;
 	# without that check a success answer only meant store_string() was
 	# called, not that the file kept the content.
 	var payload := {"path": path, "changes_made": changes_made, "disk_verified": true}
+	if write_result.has("places_changed"):
+		payload["places_changed"] = write_result["places_changed"]
 	var indent_warning: String = write_result.get("indent_warning", "")
 	if not indent_warning.is_empty():
 		payload["indentation_warning"] = indent_warning
@@ -266,15 +282,7 @@ func _edit_script(params: Dictionary) -> Dictionary:
 
 	# Report immediately if the edit left the file unparseable. Writing blindly
 	# is how a bad edit stays invisible until something else fails much later.
-	var check := await _validate_script({"path": path})
-	var check_result: Dictionary = check.get("result", {})
-	if check_result.get("valid") == false:
-		payload["valid_after_edit"] = false
-		payload["message"] = "The edit was written, but the file no longer parses. Review it or edit again."
-		if check_result.has("parse_errors"):
-			payload["parse_errors"] = check_result["parse_errors"]
-	elif check_result.get("valid") == true:
-		payload["valid_after_edit"] = true
+	await _report_compile(path, payload, "valid_after_edit", "The edit was written, but the file no longer parses. Review it or edit again.")
 
 	return success(payload)
 
@@ -284,84 +292,80 @@ func _edit_script(params: Dictionary) -> Dictionary:
 ## success({"changes_made": int, "indent_warning": String}) or an error
 ## dictionary, following the same shape as every other handler.
 func _edit_script_write(path: String, params: Dictionary) -> Dictionary:
+	var way := _edit_way(params)
+	if way.has("error"):
+		return way
+
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
 		return error_internal("Cannot read script: %s" % error_string(FileAccess.get_open_error()))
-
-	var content := file.get_as_text()
+	var bytes := file.get_buffer(file.get_length())
 	file.close()
-	var original_for_diff := content
+	var original := bytes.get_string_from_utf8()
+	if way["way"] != "content":
+		var without_mark := bytes.slice(3) if bytes.slice(0, 3) == PackedByteArray([0xEF, 0xBB, 0xBF]) else bytes
+		if original.to_utf8_buffer() != without_mark:
+			return error_invalid_params("'%s' is not UTF-8 text, so some of its letters would be destroyed. Nothing was changed. Save it as UTF-8 first, or replace the whole file with 'content'." % path)
 
-	var changes_made := 0
+	# Work on plain line ends and write the file's own ones back. A file that
+	# mixes both kinds is left as it is.
+	var windows_ends := original.count("\r\n")
+	var one_kind := windows_ends == 0 or windows_ends == original.count("\n")
+	var content := original.replace("\r\n", "\n") if one_kind else original
 
-	# Support search-and-replace
-	if params.has("replacements") and params["replacements"] is Array:
-		var replacements: Array = params["replacements"]
-		for replacement in replacements:
-			if replacement is Dictionary:
-				var search: String = replacement.get("search", "")
-				var replace: String = replacement.get("replace", "")
-				if not search.is_empty():
-					var use_regex: bool = replacement.get("regex", false)
-					if use_regex:
-						var regex := RegEx.new()
-						var err := regex.compile(search)
-						if err == OK:
-							var new_content := regex.sub(content, replace, true)
-							if new_content != content:
-								content = new_content
-								changes_made += 1
-					else:
-						if content.contains(search):
-							content = content.replace(search, replace)
-							changes_made += 1
+	var changes_made := 1
+	var places := 1
+	match way["way"]:
+		"replacements":
+			var replaced := _apply_replacements(content, params["replacements"], one_kind)
+			if replaced.has("error"):
+				return replaced
+			content = replaced["content"]
+			changes_made = (params["replacements"] as Array).size()
+			places = replaced["places"]
 
-	# Support 1-based inclusive line range replacement
-	elif params.has("content") and (params.has("start_line") or params.has("end_line")):
-		if not params.has("start_line"):
-			return error_invalid_params("start_line is required when end_line is provided")
-		var start_line: int = optional_int(params, "start_line")
-		var end_line: int = optional_int(params, "end_line", start_line)
-		var lines := content.split("\n")
-		if start_line < 1:
-			return error_invalid_params("start_line must be >= 1")
-		if end_line < start_line:
-			return error_invalid_params("end_line must be >= start_line")
-		if start_line > lines.size():
-			return error_invalid_params("start_line is beyond the end of the file")
-		if end_line > lines.size():
-			return error_invalid_params("end_line is beyond the end of the file")
+		# 1-based inclusive line range
+		"range":
+			if not params.has("start_line"):
+				return error_invalid_params("start_line is required when end_line is provided")
+			var start_line: int = optional_int(params, "start_line")
+			var end_line: int = optional_int(params, "end_line", start_line)
+			var lines := content.split("\n")
+			if start_line < 1:
+				return error_invalid_params("start_line must be >= 1")
+			if end_line < start_line:
+				return error_invalid_params("end_line must be >= start_line")
+			if start_line > lines.size():
+				return error_invalid_params("start_line is beyond the end of the file")
+			if end_line > lines.size():
+				return error_invalid_params("end_line is beyond the end of the file")
 
-		var replacement_lines := str(params["content"]).split("\n")
-		var start_index := start_line - 1
-		var remove_count := end_line - start_line + 1
-		for _i in range(remove_count):
-			lines.remove_at(start_index)
-		for i in range(replacement_lines.size()):
-			lines.insert(start_index + i, replacement_lines[i])
-		content = "\n".join(lines)
-		changes_made = 1
+			var new_lines := _with_line_ends(str(params["content"]), original, one_kind).split("\n")
+			var start_index := start_line - 1
+			for _i in range(end_line - start_line + 1):
+				lines.remove_at(start_index)
+			for i in range(new_lines.size()):
+				lines.insert(start_index + i, new_lines[i])
+			content = "\n".join(lines)
 
-	# Support full content replacement
-	elif params.has("content"):
-		content = str(params["content"])
-		changes_made = 1
+		"insert":
+			var lines := content.split("\n")
+			var line_num := clampi(optional_int(params, "insert_at_line"), 0, lines.size())
+			lines.insert(line_num, _with_line_ends(str(params["text"]), original, one_kind))
+			content = "\n".join(lines)
 
-	# Support insert at line
-	elif params.has("insert_at_line") and params.has("text"):
-		var line_num: int = optional_int(params, "insert_at_line")
-		var text: String = str(params["text"])
-		var lines := content.split("\n")
-		line_num = clampi(line_num, 0, lines.size())
-		lines.insert(line_num, text)
-		content = "\n".join(lines)
-		changes_made = 1
+		"content":
+			content = str(params["content"])
 
-	if changes_made == 0:
+	if one_kind and windows_ends > 0 and way["way"] != "content":
+		content = content.replace("\n", "\r\n")
+	if content == original:
 		return success({"changes_made": 0, "indent_warning": ""})
 
-	var original_content := original_for_diff
-	var indent_warning := _indentation_mismatch_warning(original_content, content)
+	var blocked := guard_writable(path)
+	if not blocked.is_empty():
+		return blocked
+	var indent_warning := _indentation_mismatch_warning(original, content)
 
 	# Write back
 	file = FileAccess.open(path, FileAccess.WRITE)
@@ -378,7 +382,130 @@ func _edit_script_write(path: String, params: Dictionary) -> Dictionary:
 		return verify
 	watch_text_persistence(path, content.md5_text(), "edit_script")
 
-	return success({"changes_made": changes_made, "indent_warning": indent_warning})
+	var out := {"changes_made": changes_made, "indent_warning": indent_warning}
+	if places != changes_made:
+		out["places_changed"] = places
+	return success(out)
+
+
+## Which way of editing the parameters ask for: {way} or an error. Two ways in
+## one call are refused: one of them would be dropped. Empty values count as not
+## given, because some clients fill in every parameter.
+func _edit_way(params: Dictionary) -> Dictionary:
+	var given := func(key: String) -> bool: return not str(params.get(key, "") if params.get(key) != null else "").is_empty()
+	var ranged: bool = optional_int(params, "start_line") > 0 or optional_int(params, "end_line") > 0
+	var replacements: Variant = params.get("replacements")
+	if replacements is Array and not (replacements as Array).is_empty():
+		if given.call("content") or given.call("text") or ranged:
+			return error_invalid_params("Nothing was changed. 'replacements' work on the whole file and cannot be combined with content, text, start_line or end_line. Make two calls, or put more of the surrounding text into 'search'.")
+		return {"way": "replacements"}
+	if given.call("content") and params.has("insert_at_line"):
+		return error_invalid_params("Nothing was changed. insert_at_line takes the new lines in 'text'; 'content' replaces the whole file (or the lines start_line to end_line).")
+	if given.call("content") and given.call("text"):
+		return error_invalid_params("Nothing was changed. Pass 'content' (replaces) or insert_at_line with 'text' (inserts), not both.")
+	if params.has("insert_at_line") and params.has("text"):
+		if ranged:
+			return error_invalid_params("Nothing was changed. insert_at_line inserts and start_line/end_line replace. Pass one of them.")
+		return {"way": "insert"}
+	if params.has("content") and not params.has("insert_at_line") and not replacements is Array or given.call("content"):
+		if given.call("text"):
+			return error_invalid_params("Nothing was changed. 'text' belongs to insert_at_line.")
+		return {"way": "range" if params.has("start_line") or params.has("end_line") else "content"}
+	if given.call("text"):
+		return error_invalid_params("Nothing was changed. 'text' needs insert_at_line. To replace lines, pass start_line and end_line with 'content'.")
+	if params.has("insert_at_line"):
+		return error_invalid_params("Nothing was changed. insert_at_line needs the new lines in 'text'.")
+	if ranged:
+		return error_invalid_params("Nothing was changed. start_line and end_line need the new lines in 'content'.")
+	return error_invalid_params("Nothing was changed. Pass replacements (a list of {search, replace}), content (the whole file, or with start_line and end_line the new lines), or insert_at_line with text.")
+
+
+## New text with the line ends the file has: plain ones while we work on it, or,
+## in a file that mixes both kinds, the Windows ones.
+func _with_line_ends(text: String, original: String, one_kind: bool) -> String:
+	var plain := text.replace("\r\n", "\n")
+	return plain if one_kind or not original.contains("\r\n") else plain.replace("\n", "\r\n")
+
+
+## All replacements, one after the other, or an error that names every one that
+## cannot be made. {content, places}
+func _apply_replacements(content: String, replacements: Array, one_kind: bool) -> Dictionary:
+	var problems: Array[String] = []
+	var places := 0
+	for i in replacements.size():
+		var entry: Dictionary = replacements[i] if replacements[i] is Dictionary else {}
+		var search := str(entry.get("search", ""))
+		var replace := str(entry.get("replace", ""))
+		var name := "Replacement %d: " % (i + 1)
+		if search.is_empty():
+			problems.append(name + "'search' is empty")
+			continue
+		if entry.get("regex", false):
+			var regex := RegEx.new()
+			if one_kind:
+				search = search.replace("\r\n", "\n")
+			if regex.compile(search) != OK:
+				problems.append(name + "the regular expression '%s' cannot be read" % search.left(200))
+				continue
+			var found := regex.search_all(content).size()
+			if found == 0:
+				problems.append(name + "the regular expression '%s' matches nothing" % search.left(200))
+				continue
+			content = regex.sub(content, replace.replace("\r\n", "\n") if one_kind else replace, true)
+			places += found
+			continue
+		if one_kind:
+			search = search.replace("\r\n", "\n")
+			replace = replace.replace("\r\n", "\n")
+		elif not content.contains(search):
+			search = search.replace("\r\n", "\n").replace("\n", "\r\n")
+			replace = replace.replace("\r\n", "\n").replace("\n", "\r\n")
+		var lines := _lines_with(content, search)
+		if lines.is_empty():
+			problems.append(name + "'%s' is not in the file%s" % [search.left(200), _similar_line(content, search)])
+			continue
+		if lines.size() > 1 and not entry.get("replace_all", false):
+			problems.append(name + "'%s' is in the file %d times (line %s). Put more of the surrounding text into 'search', or pass replace_all=true in this replacement" % [
+				search.left(200), lines.size(), ", ".join(PackedStringArray(lines.slice(0, 20)))])
+			continue
+		content = content.replace(search, replace)
+		places += lines.size()
+	if not problems.is_empty():
+		return error_invalid_params("Nothing was changed. %s." % ". ".join(PackedStringArray(problems)))
+	return {"content": content, "places": places}
+
+
+## The line numbers at which a text begins.
+func _lines_with(content: String, search: String) -> Array[String]:
+	var out: Array[String] = []
+	var at := content.find(search)
+	var line := 1
+	var counted := 0
+	while at >= 0:
+		if at > counted:
+			line += content.count("\n", counted, at)
+			counted = at
+		out.append(str(line))
+		at = content.find(search, at + search.length())
+	return out
+
+
+## Where the searched text may be meant: ". Similar: line 12: ..."
+func _similar_line(content: String, search: String) -> String:
+	var wanted := ""
+	for line in search.split("\n"):
+		wanted = line.strip_edges()
+		if not wanted.is_empty():
+			break
+	var best := ""
+	var best_score := 0.6
+	var lines := content.split("\n")
+	for i in lines.size():
+		var score := lines[i].strip_edges().similarity(wanted)
+		if score > best_score:
+			best_score = score
+			best = ". Similar: line %d: '%s'" % [i + 1, lines[i].rstrip("\r").left(200)]
+	return best
 
 
 ## Flags an edit whose indentation style differs from the file's own.
@@ -427,8 +554,8 @@ func _detect_indent_style(text: String) -> String:
 ## .reload_open_files, Godot 4.7+) so the stale buffer does not linger and
 ## trigger a "files changed on disk" prompt. Adds editor_buffer_reloaded to
 ## `payload`, based on comparing the buffer text with the file, not on having
-## asked for a reload. On older versions the payload is left untouched,
-## exactly as before this existed.
+## asked for a reload. Older versions cannot reload it: the payload gets a
+## warning when the tab shows something else than the file.
 ##
 ## Two cases measured on 4.7.2 need care:
 ## - A buffer with unsaved edits is never reloaded. Saving it later would
@@ -450,6 +577,10 @@ func _sync_open_editor_buffer(path: String, payload: Dictionary) -> void:
 		payload["editor_buffer_warning"] = "Script editor buffers were not reloaded because these still hold edits from a failed save, and a reload would discard them: %s. Save them (save_all) or discard them (close_script with discard_unsaved=true), then call reload_open_scripts." % ", ".join(PackedStringArray(protected))
 		return
 	if not reload_script_editor_buffers():
+		# Before Godot 4.7 a tab cannot be reloaded from here.
+		if not _editor_buffer_matches_disk(path):
+			payload["editor_buffer_reloaded"] = false
+			payload["editor_buffer_warning"] = "The script editor still shows the old text of this file, and saving it there would undo this change. Close its tab without saving and open the script again."
 		return
 	var still_unsaved: Variant = is_script_unsaved_in_editor(path)
 	if still_unsaved is bool and still_unsaved:
@@ -618,15 +749,58 @@ func _reload_script(path: String) -> void:
 	# First, trigger a filesystem scan so Godot knows the file changed
 	EditorInterface.get_resource_filesystem().scan()
 
-	# If the script is already loaded in memory, reload it
+	# A script that is in memory already keeps its old text unless it is told.
 	if ResourceLoader.exists(path):
 		var script = load(path)
+		if script is GDScript:
+			var on_disk := FileAccess.get_file_as_string(path)
+			if script.source_code != on_disk:
+				script.source_code = on_disk
 		if script is Script:
 			script.reload(true)
 
 	# If the script is open in the script editor, the reload above updates it.
 	# But we also need to notify the editor to refresh its error indicators.
 	EditorInterface.get_script_editor().notification(Control.NOTIFICATION_VISIBILITY_CHANGED)
+
+
+## The other script that declares the class_name of this text, or "".
+func _class_name_taken_by(path: String, content: String) -> String:
+	var found := RegEx.create_from_string("(?m)^[ \\t]*class_name[ \\t]+(\\w+)").search(content)
+	if found == null:
+		return ""
+	for global_class: Dictionary in ProjectSettings.get_global_class_list():
+		var other := str(global_class.get("path", ""))
+		if global_class.get("class", "") == found.get_string(1) and not paths_match(other, path) and FileAccess.file_exists(other):
+			return other
+	return ""
+
+
+func _wait_for_scan() -> void:
+	var files := EditorInterface.get_resource_filesystem()
+	var give_up := Time.get_ticks_msec() + 10000
+	while files.is_scanning() and Time.get_ticks_msec() < give_up:
+		await get_tree().process_frame
+	await get_tree().process_frame
+
+
+## Puts into an answer whether the script compiles, and its errors if not.
+func _report_compile(path: String, payload: Dictionary, key: String, message: String) -> void:
+	var check := await _validate_script({"path": path})
+	var result: Dictionary = check.get("result", {})
+	# While Godot looks through the project, a class_name that has just been
+	# written is not known yet.
+	var files := EditorInterface.get_resource_filesystem()
+	if result.get("valid") == false and files.is_scanning():
+		await _wait_for_scan()
+		check = await _validate_script({"path": path})
+		result = check.get("result", {})
+	if result.get("valid") is bool:
+		payload[key] = result["valid"]
+	if result.get("valid") == false:
+		payload["message"] = message
+		if result.has("parse_errors"):
+			payload["parse_errors"] = result["parse_errors"]
 
 
 func _attach_script(params: Dictionary) -> Dictionary:
@@ -654,9 +828,15 @@ func _attach_script(params: Dictionary) -> Dictionary:
 	if script_path.get_extension().to_lower() == "cs" and not CSharp.is_dotnet_editor():
 		return error(-32602, "This editor is not a Godot .NET build, so it cannot attach or run C# scripts: %s. Open the project with the .NET version of Godot." % script_path)
 
-	var script: Script = load(script_path)
+	var blocked := guard_saved_with_scene(node)
+	if not blocked.is_empty():
+		return blocked
+
+	var script := load(script_path) as Script
 	if script == null:
-		return error_internal("Failed to load script: %s" % script_path)
+		return error_invalid_params("'%s' is not a script that Godot can load" % script_path)
+	if script is GDScript and (script as GDScript).source_code != FileAccess.get_file_as_string(script_path):
+		_reload_script(script_path)
 
 	var base_type := script.get_instance_base_type()
 	if script_path.get_extension().to_lower() == "cs" and str(base_type).is_empty():
@@ -678,11 +858,14 @@ func _attach_script(params: Dictionary) -> Dictionary:
 	undo_redo.add_undo_method(node, "set_script", old_script)
 	undo_redo.commit_action()
 
-	return success({
+	var payload := {
 		"node_path": str(root.get_path_to(node)),
 		"script_path": script_path,
 		"attached": true,
-	})
+	}
+	if script is GDScript:
+		await _report_compile(script_path, payload, "valid", "The script is attached, but it does not compile, so it will not run. Correct it with edit_script.")
+	return success(payload)
 
 
 func _validate_script(params: Dictionary) -> Dictionary:

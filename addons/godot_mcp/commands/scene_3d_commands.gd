@@ -27,36 +27,55 @@ func _optional_float(params: Dictionary, key: String, default: float) -> float:
 
 
 func _parse_color_param(params: Dictionary, key: String, default: Color) -> Color:
-	if not params.has(key):
-		return default
-	var val: Variant = params[key]
-	if val is String:
-		return PropertyParser.parse_value(val, TYPE_COLOR)
-	if val is Dictionary:
-		return Color(
-			float(val.get("r", default.r)),
-			float(val.get("g", default.g)),
-			float(val.get("b", default.b)),
-			float(val.get("a", default.a))
-		)
-	return default
+	return optional_value(params, key, TYPE_COLOR, default)
 
 
 func _parse_vector3_param(params: Dictionary, key: String, default: Vector3) -> Vector3:
-	if not params.has(key):
-		return default
-	var val: Variant = params[key]
-	if val is String:
-		return PropertyParser.parse_value(val, TYPE_VECTOR3)
-	if val is Dictionary:
-		return Vector3(
-			float(val.get("x", default.x)),
-			float(val.get("y", default.y)),
-			float(val.get("z", default.z))
-		)
-	if val is Array and val.size() >= 3:
-		return Vector3(float(val[0]), float(val[1]), float(val[2]))
-	return default
+	return optional_value(params, key, TYPE_VECTOR3, default)
+
+
+## {x: 1} means: the other numbers stay at their default.
+func _fill_in(params: Dictionary, key: String, default: Variant) -> void:
+	if not params.get(key) is Dictionary or params[key].has("html"):
+		return
+	var whole: Dictionary = PropertyParser.serialize_value(default)
+	whole.erase("html")
+	if (params[key] as Dictionary).keys().any(func(name: Variant) -> bool: return whole.has(name)):
+		params[key] = whole.merged(params[key], true)
+
+
+## Every value an object is saved with: {property: value}.
+func _stored_values(object: Object) -> Dictionary:
+	var out := {}
+	for entry: Dictionary in object.get_property_list():
+		if entry["usage"] & PROPERTY_USAGE_STORAGE:
+			out[entry["name"]] = object.get(entry["name"])
+	return out
+
+
+## Puts back what differs from _stored_values().
+func _restore_values(object: Object, before: Dictionary) -> void:
+	for property: String in before:
+		if object.get(property) != before[property]:
+			object.set(property, before[property])
+
+
+## One undo step for everything that differs from _stored_values().
+func _record_changes(object: Object, before: Dictionary, action_name: String) -> void:
+	var now := _stored_values(object)
+	var changes: Array = []
+	for property: String in before:
+		if now.has(property) and now[property] != before[property]:
+			changes.append({"target": object, "property": property, "old": before[property], "value": now[property]})
+	if changes.is_empty():
+		return
+	record_values_with_undo(changes, action_name)
+	# A resource with a file of its own has another history than the scene, but
+	# it is the scene's save that writes it.
+	if object is Resource and not (object as Resource).resource_path.is_empty() and not "::" in (object as Resource).resource_path:
+		# Godot writes only files whose resource was changed through set().
+		object.set(changes[0]["property"], changes[0]["value"])
+		mark_current_scene_unsaved()
 
 
 func _add_child_with_undo(node: Node, parent: Node, root: Node, action_name: String) -> void:
@@ -80,10 +99,20 @@ func _add_mesh_instance(params: Dictionary) -> Dictionary:
 	var parent := find_node_by_path(parent_path)
 	if parent == null:
 		return error_not_found("Parent node '%s'" % parent_path)
+	var unsaved := guard_saved_with_scene(parent)
+	if not unsaved.is_empty():
+		return unsaved
 
 	var node_name: String = optional_string(params, "name", "MeshInstance3D")
 	var mesh_type: String = optional_string(params, "mesh_type", "")
 	var mesh_file: String = optional_string(params, "mesh_file", "")
+
+	for key: String in ["position", "rotation", "scale"]:
+		_fill_in(params, key, Vector3.ONE if key == "scale" else Vector3.ZERO)
+	var bad := guard_values(params, {"position": TYPE_VECTOR3, "rotation": TYPE_VECTOR3, "scale": TYPE_VECTOR3})
+	if not bad.is_empty():
+		return bad
+	var notes: Array = []
 
 	if mesh_type.is_empty() and mesh_file.is_empty():
 		return error_invalid_params("Either 'mesh_type' or 'mesh_file' is required")
@@ -103,12 +132,14 @@ func _add_mesh_instance(params: Dictionary) -> Dictionary:
 			# For .glb/.gltf we instantiate and steal the first MeshInstance3D's mesh
 			var scene_instance: Node = (loaded as PackedScene).instantiate()
 			var found_mesh: Mesh = null
+			var mesh_count := 0
 			var search_nodes: Array[Node] = [scene_instance]
 			while not search_nodes.is_empty():
 				var n: Node = search_nodes.pop_front()
 				if n is MeshInstance3D and (n as MeshInstance3D).mesh != null:
-					found_mesh = (n as MeshInstance3D).mesh
-					break
+					mesh_count += 1
+					if found_mesh == null:
+						found_mesh = (n as MeshInstance3D).mesh
 				for child in n.get_children():
 					search_nodes.append(child)
 			scene_instance.queue_free()
@@ -116,9 +147,13 @@ func _add_mesh_instance(params: Dictionary) -> Dictionary:
 				mesh_instance.queue_free()
 				return error_invalid_params("No mesh found in '%s'" % mesh_file)
 			mesh_instance.mesh = found_mesh
+			if mesh_count > 1:
+				notes.append("The file has %d meshes; only the first one is used. add_scene_instance adds the whole model." % mesh_count)
 		else:
 			mesh_instance.queue_free()
 			return error_invalid_params("'%s' is not a Mesh or PackedScene" % mesh_file)
+		if not (params.get("mesh_properties", {}) as Dictionary).is_empty():
+			notes.append("mesh_properties were ignored: they are for primitive meshes, not for a mesh_file.")
 	else:
 		# Primitive mesh
 		var mesh_classes := {
@@ -137,10 +172,11 @@ func _add_mesh_instance(params: Dictionary) -> Dictionary:
 		var mesh_res: Mesh = mesh_classes[mesh_type].new()
 		# Apply mesh properties if provided
 		var mesh_properties: Dictionary = params.get("mesh_properties", {})
-		for prop_name: String in mesh_properties:
-			if prop_name in mesh_res:
-				var current: Variant = mesh_res.get(prop_name)
-				mesh_res.set(prop_name, PropertyParser.parse_value(mesh_properties[prop_name], typeof(current)))
+		var set_all := PropertyParser.assign_all(mesh_res, mesh_properties)
+		if not set_all["ok"]:
+			mesh_instance.free()
+			return error_invalid_params("Nothing was added. " + set_all["error"])
+		notes.append_array(set_all["notes"])
 		mesh_instance.mesh = mesh_res
 
 	# Transform
@@ -154,11 +190,14 @@ func _add_mesh_instance(params: Dictionary) -> Dictionary:
 
 	_add_child_with_undo(mesh_instance, parent, root, "MCP: Add MeshInstance3D")
 
-	return success({
+	var out := {
 		"node_path": str(root.get_path_to(mesh_instance)),
 		"name": str(mesh_instance.name),
 		"mesh_type": mesh_type if mesh_file.is_empty() else mesh_file,
-	})
+	}
+	if not notes.is_empty():
+		out["notes"] = notes
+	return success(out)
 
 
 ## ─── 2. setup_lighting ────────────────────────────────────────────────────
@@ -172,10 +211,22 @@ func _setup_lighting(params: Dictionary) -> Dictionary:
 	var parent := find_node_by_path(parent_path)
 	if parent == null:
 		return error_not_found("Parent node '%s'" % parent_path)
+	var unsaved := guard_saved_with_scene(parent)
+	if not unsaved.is_empty():
+		return unsaved
+
+	_fill_in(params, "position", Vector3.ZERO)
+	_fill_in(params, "rotation", Vector3(-45, -30, 0) if params.get("preset") == "sun" else Vector3.ZERO)
+	_fill_in(params, "color", Color.WHITE)
+	var bad := guard_values(params, {"color": TYPE_COLOR, "position": TYPE_VECTOR3, "rotation": TYPE_VECTOR3})
+	if not bad.is_empty():
+		return bad
 
 	var light_type: String = optional_string(params, "light_type", "")
 	var preset: String = optional_string(params, "preset", "")
 	var node_name: String = optional_string(params, "name", "")
+	var asked_type := light_type
+	var notes: Array = []
 
 	# Preset configurations
 	if not preset.is_empty():
@@ -217,6 +268,11 @@ func _setup_lighting(params: Dictionary) -> Dictionary:
 	if node_name.is_empty():
 		node_name = light_type
 	light.name = node_name
+	if not asked_type.is_empty() and asked_type != light_type:
+		notes.append("light_type '%s' was ignored: the preset '%s' is a %s." % [asked_type, preset, light_type])
+	for key: String in _LIGHT_VALUES:
+		if params.has(key) and not light_type in _LIGHT_VALUES[key]:
+			notes.append("%s was ignored: a %s has none." % [key, light_type])
 
 	# Common properties
 	light.light_color = _parse_color_param(params, "color", Color.WHITE)
@@ -297,7 +353,6 @@ func _setup_lighting(params: Dictionary) -> Dictionary:
 		# only while the project-wide setting is enabled (it defaults to off).
 		var project_enabled: bool = ProjectSettings.get_setting(_CONTACT_SHADOW_SETTING, false)
 		out["contact_shadows_project_setting"] = project_enabled
-		var notes: Array = []
 		if out["contact_shadows"]:
 			if not project_enabled:
 				notes.append("Contact shadows stay invisible until the project setting '%s' is true (set_project_setting); it is off by default." % _CONTACT_SHADOW_SETTING)
@@ -308,8 +363,8 @@ func _setup_lighting(params: Dictionary) -> Dictionary:
 			var renderer := str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "forward_plus"))
 			if renderer != "forward_plus":
 				notes.append("Contact shadows are only supported by the Forward+ renderer (project uses '%s')." % renderer)
-		if not notes.is_empty():
-			out["notes"] = notes
+	if not notes.is_empty():
+		out["notes"] = notes
 	if light_type == "AreaLight3D":
 		var area_size: Vector2 = light.get("area_size")
 		out["area_size"] = {"x": area_size.x, "y": area_size.y}
@@ -321,6 +376,18 @@ func _setup_lighting(params: Dictionary) -> Dictionary:
 	return success(out)
 
 
+## Values that only some lights have.
+const _LIGHT_VALUES := {
+	"range": ["OmniLight3D", "SpotLight3D", "AreaLight3D"],
+	"attenuation": ["OmniLight3D", "SpotLight3D", "AreaLight3D"],
+	"spot_angle": ["SpotLight3D"],
+	"spot_angle_attenuation": ["SpotLight3D"],
+	"area_size": ["AreaLight3D"],
+	"area_range": ["AreaLight3D"],
+	"area_attenuation": ["AreaLight3D"],
+	"area_normalize_energy": ["AreaLight3D"],
+	"area_texture": ["AreaLight3D"],
+}
 const _CONTACT_SHADOW_SETTING := "rendering/lights_and_shadows/contact_shadow/enabled"
 
 
@@ -349,18 +416,10 @@ func _error_requires_version(feature: String, required: String) -> Dictionary:
 ## Everything goes through set() so nothing here is resolved at parse time.
 func _apply_area_light_params(light: Light3D, params: Dictionary) -> Dictionary:
 	if params.has("area_size"):
-		var v: Variant = params["area_size"]
-		var size := Vector2.ZERO
-		if v is Dictionary:
-			size = Vector2(float(v.get("x", 1.0)), float(v.get("y", 1.0)))
-		elif v is Array and v.size() >= 2:
-			size = Vector2(float(v[0]), float(v[1]))
-		elif v is String:
-			var parsed: Variant = PropertyParser.parse_value(v, TYPE_VECTOR2)
-			if parsed is Vector2:
-				size = parsed
-		else:
-			return error_invalid_params("'area_size' must be {x, y}, [x, y] or 'Vector2(x, y)'")
+		var bad := guard_values(params, {"area_size": TYPE_VECTOR2})
+		if not bad.is_empty():
+			return bad
+		var size: Vector2 = optional_value(params, "area_size", TYPE_VECTOR2, Vector2.ONE)
 		if size.x <= 0.0 or size.y <= 0.0:
 			return error_invalid_params("'area_size' components must be > 0")
 		light.set("area_size", size)
@@ -402,6 +461,23 @@ func _set_material_3d(params: Dictionary) -> Dictionary:
 
 	var mesh_inst: MeshInstance3D = node as MeshInstance3D
 	var surface_index: int = optional_int(params, "surface_index", 0)
+	var unsaved := guard_saved_with_scene(mesh_inst)
+	if not unsaved.is_empty():
+		return unsaved
+	var surfaces := mesh_inst.get_surface_override_material_count()
+	if optional_string(params, "target", "surface").to_lower() != "override" and (surface_index < 0 or surface_index >= surfaces):
+		return error_invalid_params("Nothing was changed. '%s' has no surface %d: %s" % [node_path, surface_index,
+			"it has no mesh yet" if mesh_inst.mesh == null else "its mesh has %d surface(s), counted from 0" % surfaces])
+
+	_fill_in(params, "albedo_color", Color.WHITE)
+	_fill_in(params, "emission", Color.BLACK)
+	_fill_in(params, "emission_color", Color.BLACK)
+	var bad := guard_values(params, {"albedo_color": TYPE_COLOR, "emission": TYPE_COLOR, "emission_color": TYPE_COLOR})
+	if not bad.is_empty():
+		return bad
+	for key: String in _MATERIAL_MODES:
+		if params.has(key) and not (_MATERIAL_MODES[key] as Dictionary).has(str(params[key]).to_upper()):
+			return error_invalid_params("Nothing was changed. Unknown %s '%s'. Valid: %s" % [key, params[key], ", ".join(_mode_names(_MATERIAL_MODES[key]))])
 
 	# Validate channel names and the save path before building anything.
 	var channels := {}
@@ -417,6 +493,10 @@ func _set_material_3d(params: Dictionary) -> Dictionary:
 		var ext_guard := guard_expected_extension(save_path, ["tres", "res", "material"], "a material resource")
 		if not ext_guard.is_empty():
 			return ext_guard
+		if ResourceLoader.exists(save_path):
+			var there: Resource = load(save_path)
+			if there != null and not there is Material:
+				return error_conflict("Nothing was changed. '%s' holds a %s; saving the material would overwrite it." % [save_path, there.get_class()])
 
 	var mat := StandardMaterial3D.new()
 	var missing_textures: Array = []
@@ -473,47 +553,23 @@ func _set_material_3d(params: Dictionary) -> Dictionary:
 	if params.has("emission") or params.has("emission_color"):
 		mat.emission_enabled = true
 		mat.emission = _parse_color_param(params, "emission", _parse_color_param(params, "emission_color", Color.BLACK))
-		mat.emission_energy_multiplier = _optional_float(params, "emission_energy", 1.0)
 	if params.has("emission_texture"):
 		mat.emission_enabled = true
 		mat.emission_texture = _load_texture_param(params, "emission_texture", missing_textures)
+	if params.has("emission_energy"):
+		mat.emission_energy_multiplier = _optional_float(params, "emission_energy", 1.0)
 
-	# Transparency
-	if params.has("transparency"):
-		var transparency_val: String = str(params["transparency"])
-		match transparency_val.to_upper():
-			"DISABLED", "0":
-				mat.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
-			"ALPHA", "1":
-				mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-			"ALPHA_SCISSOR", "2":
-				mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
-			"ALPHA_HASH", "3":
-				mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_HASH
-			"ALPHA_DEPTH_PRE_PASS", "4":
-				mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS
-
-	# Cull mode
-	if params.has("cull_mode"):
-		var cull_val: String = str(params["cull_mode"])
-		match cull_val.to_upper():
-			"BACK", "0":
-				mat.cull_mode = BaseMaterial3D.CULL_BACK
-			"FRONT", "1":
-				mat.cull_mode = BaseMaterial3D.CULL_FRONT
-			"DISABLED", "2":
-				mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	for key: String in _MATERIAL_MODES:
+		if params.has(key):
+			mat.set(key, _MATERIAL_MODES[key][str(params[key]).to_upper()])
 
 	# Optionally keep the material as its own resource file, so the scene
 	# references it instead of embedding a copy.
 	var applied: Material = mat
 	if not save_path.is_empty():
-		var dir_err := ensure_parent_dir(save_path)
-		if not dir_err.is_empty():
-			return dir_err
-		var save_err := ResourceSaver.save(mat, save_path)
-		if save_err != OK:
-			return error_internal("Failed to save material to %s: %s" % [save_path, error_string(save_err)])
+		var save_err := save_resource_checked(mat, save_path)
+		if not save_err.is_empty():
+			return save_err
 		mat.take_over_path(save_path)
 		EditorInterface.get_resource_filesystem().update_file(save_path)
 
@@ -547,7 +603,30 @@ func _set_material_3d(params: Dictionary) -> Dictionary:
 	if not missing_textures.is_empty():
 		payload["missing_textures"] = missing_textures
 		payload["warning"] = "Some textures could not be loaded and were left unset. Import them first (wait_for_import)."
+	if params.has("emission_energy") and not mat.emission_enabled:
+		payload["note"] = "emission_energy has no effect: give emission (a color) or emission_texture too."
 	return success(payload)
+
+
+const _MATERIAL_MODES := {
+	"transparency": {
+		"DISABLED": BaseMaterial3D.TRANSPARENCY_DISABLED, "0": BaseMaterial3D.TRANSPARENCY_DISABLED,
+		"ALPHA": BaseMaterial3D.TRANSPARENCY_ALPHA, "1": BaseMaterial3D.TRANSPARENCY_ALPHA,
+		"ALPHA_SCISSOR": BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR, "2": BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR,
+		"ALPHA_HASH": BaseMaterial3D.TRANSPARENCY_ALPHA_HASH, "3": BaseMaterial3D.TRANSPARENCY_ALPHA_HASH,
+		"ALPHA_DEPTH_PRE_PASS": BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS, "4": BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS,
+	},
+	"cull_mode": {
+		"BACK": BaseMaterial3D.CULL_BACK, "0": BaseMaterial3D.CULL_BACK,
+		"FRONT": BaseMaterial3D.CULL_FRONT, "1": BaseMaterial3D.CULL_FRONT,
+		"DISABLED": BaseMaterial3D.CULL_DISABLED, "2": BaseMaterial3D.CULL_DISABLED,
+	},
+}
+
+
+## The names of a table like the one above, without the numbers.
+func _mode_names(modes: Dictionary) -> PackedStringArray:
+	return PackedStringArray(modes.keys().filter(func(name: String) -> bool: return not name.is_valid_int()))
 
 
 ## Loads a texture param; records the path in `missing` when it cannot.
@@ -593,128 +672,98 @@ func _setup_environment(params: Dictionary) -> Dictionary:
 	var parent := find_node_by_path(parent_path)
 	if parent == null:
 		return error_not_found("Parent node '%s'" % parent_path)
+	var unsaved := guard_saved_with_scene(parent)
+	if not unsaved.is_empty():
+		return unsaved
 
 	var node_name: String = optional_string(params, "name", "WorldEnvironment")
 
-	# Check if a WorldEnvironment already exists at the target
+	# Everything is checked before anything is made or changed.
+	for key: String in _ENVIRONMENT_MODES:
+		if params.has(key) and not (_ENVIRONMENT_MODES[key] as Dictionary).has(str(params[key]).to_upper()):
+			return error_invalid_params("Nothing was changed. Unknown %s '%s'. Valid: %s" % [key, params[key], ", ".join(_mode_names(_ENVIRONMENT_MODES[key]))])
 	var node_path: String = optional_string(params, "node_path", "")
 	var world_env: WorldEnvironment = null
-	var is_existing := false
-
 	if not node_path.is_empty():
-		var existing := find_node_by_path(node_path)
-		if existing != null and existing is WorldEnvironment:
-			world_env = existing as WorldEnvironment
-			is_existing = true
-
-	if world_env == null:
-		world_env = WorldEnvironment.new()
-		world_env.name = node_name
-
-	var env: Environment = world_env.environment
+		world_env = find_node_by_path(node_path) as WorldEnvironment
+		if world_env == null:
+			return error_not_found("WorldEnvironment '%s'" % node_path, "Leave node_path out to add a new one.")
+		unsaved = guard_saved_with_scene(world_env)
+		if not unsaved.is_empty():
+			return unsaved
+	var is_existing := world_env != null
+	var env: Environment = world_env.environment if is_existing else null
+	var has_own_env := env != null
 	if env == null:
 		env = Environment.new()
+	unsaved = guard_own_resource(env)
+	if not unsaved.is_empty():
+		return unsaved
 
-	# Background / Sky
-	var bg_mode: String = optional_string(params, "background_mode", "sky")
-	match bg_mode.to_lower():
-		"sky":
-			env.background_mode = Environment.BG_SKY
-		"color":
-			env.background_mode = Environment.BG_COLOR
-			env.background_color = _parse_color_param(params, "background_color", Color(0.3, 0.3, 0.3))
-		"canvas":
-			env.background_mode = Environment.BG_CANVAS
-		"clear_color":
-			env.background_mode = Environment.BG_CLEAR_COLOR
+	for key: String in ["background_color", "ambient_light_color", "fog_light_color"]:
+		_fill_in(params, key, env.get(key))
+	var bad := guard_values(params, {"background_color": TYPE_COLOR, "ambient_light_color": TYPE_COLOR, "fog_light_color": TYPE_COLOR})
+	if not bad.is_empty():
+		return bad
 
-	# Procedural sky
-	if params.has("sky") and params["sky"] is Dictionary:
-		var sky_params: Dictionary = params["sky"]
+	# Procedural sky: a copy of the one that is there, with the given values.
+	var sky: Sky = null
+	var sky_params: Dictionary = params["sky"] if params.get("sky") is Dictionary else {}
+	if params.get("sky") is Dictionary or (env.sky == null and str(params.get("background_mode", "" if has_own_env else "sky")).to_lower() == "sky"):
 		var sky_mat := ProceduralSkyMaterial.new()
-		sky_mat.sky_top_color = _parse_color_param(sky_params, "sky_top_color", Color(0.385, 0.454, 0.55))
-		sky_mat.sky_horizon_color = _parse_color_param(sky_params, "sky_horizon_color", Color(0.646, 0.654, 0.67))
-		sky_mat.ground_bottom_color = _parse_color_param(sky_params, "ground_bottom_color", Color(0.2, 0.169, 0.133))
-		sky_mat.ground_horizon_color = _parse_color_param(sky_params, "ground_horizon_color", Color(0.646, 0.654, 0.67))
-		sky_mat.sun_angle_max = _optional_float(sky_params, "sun_angle_max", 30.0) if sky_params.has("sun_angle_max") else 30.0
-		sky_mat.sky_curve = _optional_float(sky_params, "sky_curve", 0.15) if sky_params.has("sky_curve") else 0.15
-
-		var sky := Sky.new()
+		if env.sky != null:
+			sky = env.sky.duplicate()
+			if env.sky.sky_material is ProceduralSkyMaterial:
+				sky_mat = env.sky.sky_material.duplicate()
+		else:
+			sky = Sky.new()
+		for key: String in sky_params:
+			if key.ends_with("_color"):
+				_fill_in(sky_params, key, sky_mat.get(key))
+		var set_sky := PropertyParser.assign_all(sky_mat, sky_params)
+		if not set_sky["ok"]:
+			return error_invalid_params("Nothing was changed. sky: " + set_sky["error"])
 		sky.sky_material = sky_mat
-		env.sky = sky
+
+	var before := _stored_values(env)
+	var notes: Array = []
+	if params.has("background_mode"):
+		env.background_mode = _ENVIRONMENT_MODES["background_mode"][str(params["background_mode"]).to_upper()]
+	elif not has_own_env:
 		env.background_mode = Environment.BG_SKY
+	if env.background_mode == Environment.BG_COLOR and not has_own_env and not params.has("background_color"):
+		env.background_color = Color(0.3, 0.3, 0.3)
+	if sky != null:
+		env.sky = sky
+		if params.get("sky") is Dictionary and env.background_mode != Environment.BG_SKY:
+			if params.has("background_mode"):
+				notes.append("background_mode is 'sky' because sky values were given.")
+			env.background_mode = Environment.BG_SKY
+	for key: String in ["ambient_light_source", "tonemap_mode"]:
+		if params.has(key):
+			env.set(key, _ENVIRONMENT_MODES[key][str(params[key]).to_upper()])
+	for key: String in _ENVIRONMENT_VALUES:
+		if params.has(key):
+			var one := PropertyParser.assign(env, key, params[key])
+			if not one["ok"]:
+				_restore_values(env, before)
+				return error_invalid_params("Nothing was changed. " + one["error"])
+			if not (one["note"] as String).is_empty():
+				notes.append(one["note"])
+	for effect: String in ["fog", "glow", "ssao", "ssr"]:
+		if not env.get(effect + "_enabled") and params.keys().any(func(key: String) -> bool: return key.begins_with(effect + "_") and key != effect + "_enabled"):
+			notes.append("The %s values are set but not visible: %s_enabled is false." % [effect, effect])
+	if params.has("background_color") and env.background_mode != Environment.BG_COLOR:
+		notes.append("background_color is set but not visible: it needs background_mode 'color'.")
 
-	# Ambient light
-	if params.has("ambient_light_color"):
-		env.ambient_light_color = _parse_color_param(params, "ambient_light_color", Color.WHITE)
-	env.ambient_light_energy = _optional_float(params, "ambient_light_energy", 1.0) if params.has("ambient_light_energy") else env.ambient_light_energy
-	if params.has("ambient_light_source"):
-		var src: String = str(params["ambient_light_source"])
-		match src.to_upper():
-			"BACKGROUND", "0":
-				env.ambient_light_source = Environment.AMBIENT_SOURCE_BG
-			"DISABLED", "1":
-				env.ambient_light_source = Environment.AMBIENT_SOURCE_DISABLED
-			"COLOR", "2":
-				env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-			"SKY", "3":
-				env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-
-	# Tonemap
-	if params.has("tonemap_mode"):
-		var tm: String = str(params["tonemap_mode"])
-		match tm.to_upper():
-			"LINEAR", "0":
-				env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
-			"REINHARDT", "1":
-				env.tonemap_mode = Environment.TONE_MAPPER_REINHARDT
-			"FILMIC", "2":
-				env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-			"ACES", "3":
-				env.tonemap_mode = Environment.TONE_MAPPER_ACES
-			"AGX", "4":
-				env.tonemap_mode = 4  # Environment.TONE_MAPPER_AGX (Godot 4.4+)
-	if params.has("tonemap_exposure"):
-		env.tonemap_exposure = _optional_float(params, "tonemap_exposure", 1.0)
-	if params.has("tonemap_white"):
-		env.tonemap_white = _optional_float(params, "tonemap_white", 1.0)
-
-	# Fog
-	if params.has("fog_enabled"):
-		env.fog_enabled = optional_bool(params, "fog_enabled", false)
-	if env.fog_enabled or params.has("fog_light_color"):
-		env.fog_light_color = _parse_color_param(params, "fog_light_color", Color(0.518, 0.553, 0.608))
-		env.fog_density = _optional_float(params, "fog_density", 0.01) if params.has("fog_density") else env.fog_density
-		env.fog_light_energy = _optional_float(params, "fog_light_energy", 1.0) if params.has("fog_light_energy") else env.fog_light_energy
-
-	# Glow
-	if params.has("glow_enabled"):
-		env.glow_enabled = optional_bool(params, "glow_enabled", false)
-	if env.glow_enabled:
-		env.glow_intensity = _optional_float(params, "glow_intensity", 0.8) if params.has("glow_intensity") else env.glow_intensity
-		env.glow_strength = _optional_float(params, "glow_strength", 1.0) if params.has("glow_strength") else env.glow_strength
-		env.glow_bloom = _optional_float(params, "glow_bloom", 0.0) if params.has("glow_bloom") else env.glow_bloom
-
-	# SSAO
-	if params.has("ssao_enabled"):
-		env.ssao_enabled = optional_bool(params, "ssao_enabled", false)
-	if env.ssao_enabled:
-		env.ssao_radius = _optional_float(params, "ssao_radius", 1.0) if params.has("ssao_radius") else env.ssao_radius
-		env.ssao_intensity = _optional_float(params, "ssao_intensity", 2.0) if params.has("ssao_intensity") else env.ssao_intensity
-
-	# SSR
-	if params.has("ssr_enabled"):
-		env.ssr_enabled = optional_bool(params, "ssr_enabled", false)
-	if env.ssr_enabled:
-		env.ssr_max_steps = optional_int(params, "ssr_max_steps", 64) if params.has("ssr_max_steps") else env.ssr_max_steps
-		env.ssr_fade_in = _optional_float(params, "ssr_fade_in", 0.15) if params.has("ssr_fade_in") else env.ssr_fade_in
-		env.ssr_fade_out = _optional_float(params, "ssr_fade_out", 2.0) if params.has("ssr_fade_out") else env.ssr_fade_out
-
-	# SDFGI
-	if params.has("sdfgi_enabled"):
-		env.sdfgi_enabled = optional_bool(params, "sdfgi_enabled", false)
-
-	world_env.environment = env
+	if not is_existing:
+		world_env = WorldEnvironment.new()
+		world_env.name = node_name
+		world_env.environment = env
+	elif has_own_env:
+		_record_changes(env, before, "MCP: Change environment")
+	else:
+		set_property_with_undo(world_env, "environment", env, "MCP: Set environment")
 
 	if not is_existing:
 		_add_child_with_undo(world_env, parent, root, "MCP: Add WorldEnvironment")
@@ -726,13 +775,43 @@ func _setup_environment(params: Dictionary) -> Dictionary:
 	if env.ssr_enabled: features.append("ssr")
 	if env.sdfgi_enabled: features.append("sdfgi")
 
-	return success({
+	var modes: Dictionary = _ENVIRONMENT_MODES["background_mode"]
+	var mode_name: Variant = modes.find_key(env.background_mode)
+	var out := {
 		"node_path": str(root.get_path_to(world_env)),
 		"name": str(world_env.name),
-		"background_mode": bg_mode,
+		"background_mode": str(mode_name).to_lower() if mode_name != null else str(env.background_mode),
 		"features": features,
 		"is_existing": is_existing,
-	})
+	}
+	if not notes.is_empty():
+		out["notes"] = notes
+	return success(out)
+
+
+const _ENVIRONMENT_MODES := {
+	"background_mode": {
+		"SKY": Environment.BG_SKY, "COLOR": Environment.BG_COLOR,
+		"CANVAS": Environment.BG_CANVAS, "CLEAR_COLOR": Environment.BG_CLEAR_COLOR,
+	},
+	"ambient_light_source": {
+		"BACKGROUND": Environment.AMBIENT_SOURCE_BG, "0": Environment.AMBIENT_SOURCE_BG,
+		"DISABLED": Environment.AMBIENT_SOURCE_DISABLED, "1": Environment.AMBIENT_SOURCE_DISABLED,
+		"COLOR": Environment.AMBIENT_SOURCE_COLOR, "2": Environment.AMBIENT_SOURCE_COLOR,
+		"SKY": Environment.AMBIENT_SOURCE_SKY, "3": Environment.AMBIENT_SOURCE_SKY,
+	},
+	"tonemap_mode": {
+		"LINEAR": 0, "0": 0, "REINHARD": 1, "REINHARDT": 1, "1": 1, "FILMIC": 2, "2": 2, "ACES": 3, "3": 3, "AGX": 4, "4": 4,
+	},
+}
+## The switches first: Godot shows some values only while they are on.
+const _ENVIRONMENT_VALUES: Array[String] = [
+	"background_color", "ambient_light_color", "ambient_light_energy", "tonemap_exposure", "tonemap_white",
+	"fog_enabled", "fog_light_color", "fog_density", "fog_light_energy",
+	"glow_enabled", "glow_intensity", "glow_strength", "glow_bloom",
+	"ssao_enabled", "ssao_radius", "ssao_intensity",
+	"ssr_enabled", "ssr_max_steps", "ssr_fade_in", "ssr_fade_out", "sdfgi_enabled",
+]
 
 
 ## ─── 5. setup_camera_3d ──────────────────────────────────────────────────
@@ -746,89 +825,114 @@ func _setup_camera_3d(params: Dictionary) -> Dictionary:
 	var parent := find_node_by_path(parent_path)
 	if parent == null:
 		return error_not_found("Parent node '%s'" % parent_path)
+	var unsaved := guard_saved_with_scene(parent)
+	if not unsaved.is_empty():
+		return unsaved
 
 	# Check if we're configuring an existing camera
 	var node_path: String = optional_string(params, "node_path", "")
 	var camera: Camera3D = null
-	var is_existing := false
-
 	if not node_path.is_empty():
 		var existing := find_node_by_path(node_path)
-		if existing != null and existing is Camera3D:
-			camera = existing as Camera3D
-			is_existing = true
-		elif existing != null:
+		if existing == null:
+			return error_not_found("Camera3D '%s'" % node_path, "Leave node_path out to add a new one.")
+		if not existing is Camera3D:
 			return error_invalid_params("Node '%s' is not a Camera3D (is %s)" % [node_path, existing.get_class()])
+		camera = existing as Camera3D
+		unsaved = guard_saved_with_scene(camera)
+		if not unsaved.is_empty():
+			return unsaved
+	var is_existing := camera != null
 
-	if camera == null:
+	var projection_str: String = optional_string(params, "projection", "").to_lower()
+	if not projection_str.is_empty() and not _PROJECTIONS.has(projection_str):
+		return error_invalid_params("Nothing was changed. Unknown projection '%s'. Valid: perspective, orthogonal, frustum" % projection_str)
+	_fill_in(params, "position", camera.position if is_existing else Vector3(0, 1, 3))
+	_fill_in(params, "rotation", camera.rotation_degrees if is_existing else Vector3.ZERO)
+	_fill_in(params, "look_at", Vector3.ZERO)
+	var bad := guard_values(params, {"position": TYPE_VECTOR3, "rotation": TYPE_VECTOR3, "look_at": TYPE_VECTOR3})
+	if not bad.is_empty():
+		return bad
+	var environment: Environment = null
+	if params.has("environment_path"):
+		var env_path := str(params["environment_path"])
+		if ResourceLoader.exists(env_path):
+			environment = load(env_path) as Environment
+		if environment == null:
+			return error_invalid_params("Nothing was changed. '%s' is not an Environment resource that loads" % env_path)
+
+	if not is_existing:
 		camera = Camera3D.new()
 		camera.name = optional_string(params, "name", "Camera3D")
-
-	# Projection
-	var projection_str: String = optional_string(params, "projection", "")
+	var before := _stored_values(camera)
 	if not projection_str.is_empty():
-		match projection_str.to_lower():
-			"perspective", "0":
-				camera.projection = Camera3D.PROJECTION_PERSPECTIVE
-			"orthogonal", "orthographic", "1":
-				camera.projection = Camera3D.PROJECTION_ORTHOGONAL
-			"frustum", "2":
-				camera.projection = Camera3D.PROJECTION_FRUSTUM
-
-	# Properties
-	if params.has("fov"):
-		camera.fov = _optional_float(params, "fov", 75.0)
-	if params.has("size"):
-		camera.size = _optional_float(params, "size", 1.0)
-	if params.has("near"):
-		camera.near = _optional_float(params, "near", 0.05)
-	if params.has("far"):
-		camera.far = _optional_float(params, "far", 4000.0)
-	if params.has("cull_mask"):
-		camera.cull_mask = optional_int(params, "cull_mask", 1048575)
-
-	# Make current
-	camera.current = optional_bool(params, "current", false)
+		camera.projection = _PROJECTIONS[projection_str]
+	for key: String in ["fov", "size", "near", "far", "cull_mask"]:
+		if params.has(key):
+			var one := PropertyParser.assign(camera, key, params[key])
+			if not one["ok"]:
+				return _camera_refused(camera, before if is_existing else {}, one["error"])
+	# Only when asked: the camera that is current stays so.
+	if params.has("current"):
+		camera.current = optional_bool(params, "current", false)
 
 	# Transform
 	camera.position = _parse_vector3_param(params, "position", camera.position if is_existing else Vector3(0, 1, 3))
 	if params.has("rotation"):
 		camera.rotation_degrees = _parse_vector3_param(params, "rotation", camera.rotation_degrees)
 	if params.has("look_at"):
+		# A new camera is not in the tree yet, where look_at() fails: bring the
+		# global target into the parent's space and build the basis by hand.
 		var target := _parse_vector3_param(params, "look_at", Vector3.ZERO)
-		if camera.is_inside_tree():
-			camera.look_at(target)
-		else:
-			# A new camera is not in the tree yet, where look_at() fails and
-			# leaves the camera unrotated. Aim it by hand: bring the global
-			# target into the future parent's space and build the basis.
-			var local_target := target
-			if parent is Node3D and parent.is_inside_tree():
-				local_target = (parent as Node3D).global_transform.affine_inverse() * target
-			var direction := local_target - camera.position
-			if not direction.is_zero_approx():
-				var up := Vector3.UP if absf(direction.normalized().dot(Vector3.UP)) < 0.999 else Vector3.FORWARD
-				camera.basis = Basis.looking_at(direction, up)
+		var space := parent as Node3D if not is_existing else camera.get_parent() as Node3D
+		var to_local := Transform3D.IDENTITY
+		if space != null and space.is_inside_tree() and not camera.top_level:
+			to_local = space.global_transform.affine_inverse()
+			target = to_local * target
+		var direction := target - camera.position
+		if direction.is_zero_approx():
+			return _camera_refused(camera, before if is_existing else {}, "look_at is the place of the camera itself")
+		# Up in the world, also below a parent that is tilted.
+		var up := (to_local.basis * Vector3.UP).normalized()
+		if absf(direction.normalized().dot(up)) >= 0.999:
+			up = (to_local.basis * Vector3.FORWARD).normalized()
+		var size := camera.scale
+		camera.basis = Basis.looking_at(direction, up)
+		camera.scale = size
 
-	# Environment override
-	if params.has("environment_path"):
-		var env_path: String = params["environment_path"]
-		if ResourceLoader.exists(env_path):
-			var env_res: Resource = load(env_path)
-			if env_res is Environment:
-				camera.environment = env_res as Environment
+	if environment != null:
+		camera.environment = environment
 
+	if is_existing:
+		_record_changes(camera, before, "MCP: Change Camera3D")
 	if not is_existing:
 		_add_child_with_undo(camera, parent, root, "MCP: Add Camera3D")
 
 	return success({
 		"node_path": str(root.get_path_to(camera)),
 		"name": str(camera.name),
-		"projection": "perspective" if camera.projection == Camera3D.PROJECTION_PERSPECTIVE else "orthogonal",
+		"projection": ["perspective", "orthogonal", "frustum"][camera.projection],
 		"fov": camera.fov,
+		"current": camera.current,
 		"position": str(camera.position),
 		"is_existing": is_existing,
 	})
+
+
+const _PROJECTIONS := {
+	"perspective": Camera3D.PROJECTION_PERSPECTIVE, "0": Camera3D.PROJECTION_PERSPECTIVE,
+	"orthogonal": Camera3D.PROJECTION_ORTHOGONAL, "orthographic": Camera3D.PROJECTION_ORTHOGONAL, "1": Camera3D.PROJECTION_ORTHOGONAL,
+	"frustum": Camera3D.PROJECTION_FRUSTUM, "2": Camera3D.PROJECTION_FRUSTUM,
+}
+
+
+## before: what an existing camera had; {} for a new one, which is thrown away.
+func _camera_refused(camera: Camera3D, before: Dictionary, reason: String) -> Dictionary:
+	if before.is_empty():
+		camera.free()
+	else:
+		_restore_values(camera, before)
+	return error_invalid_params("Nothing was changed. " + reason)
 
 
 ## ─── 6. add_gridmap ──────────────────────────────────────────────────────
@@ -842,6 +946,9 @@ func _add_gridmap(params: Dictionary) -> Dictionary:
 	var parent := find_node_by_path(parent_path)
 	if parent == null:
 		return error_not_found("Parent node '%s'" % parent_path)
+	var unsaved := guard_saved_with_scene(parent)
+	if not unsaved.is_empty():
+		return unsaved
 
 	var node_name: String = optional_string(params, "name", "GridMap")
 
@@ -855,27 +962,44 @@ func _add_gridmap(params: Dictionary) -> Dictionary:
 		if existing != null and existing is GridMap:
 			gridmap = existing as GridMap
 			is_existing = true
+			unsaved = guard_saved_with_scene(gridmap)
+			if not unsaved.is_empty():
+				return unsaved
 		elif existing != null:
 			return error_invalid_params("Node '%s' is not a GridMap (is %s)" % [node_path, existing.get_class()])
+		else:
+			return error_not_found("GridMap '%s'" % node_path, "Leave node_path out to add a new one.")
+
+	_fill_in(params, "cell_size", Vector3(2, 2, 2))
+	_fill_in(params, "position", gridmap.position if is_existing else Vector3.ZERO)
+	var bad := guard_values(params, {"cell_size": TYPE_VECTOR3, "position": TYPE_VECTOR3})
+	if not bad.is_empty():
+		return bad
+	var library: MeshLibrary = gridmap.mesh_library if is_existing else null
+	if params.has("mesh_library_path"):
+		var lib_path := str(params["mesh_library_path"])
+		if not ResourceLoader.exists(lib_path):
+			return error_not_found("MeshLibrary '%s'" % lib_path, "Provide a valid res:// path to a .meshlib or .tres file")
+		library = load(lib_path) as MeshLibrary
+		if library == null:
+			return error_invalid_params("'%s' is not a MeshLibrary" % lib_path)
+	var cells: Array = params.get("cells", [])
+	for cell: Variant in cells:
+		if not cell is Dictionary:
+			return error_invalid_params("Nothing was changed. A cell must be {x, y, z, item, orientation}, not %s" % JSON.stringify(cell))
+		var item := int(cell.get("item", 0))
+		if library != null and item != GridMap.INVALID_CELL_ITEM and not item in library.get_item_list():
+			return error_invalid_params("Nothing was changed. The mesh library has no item %d. Items: %s" % [item, ", ".join(Array(library.get_item_list()).slice(0, 40).map(func(id: int) -> String: return "%d (%s)" % [id, library.get_item_name(id)]))])
+		if int(cell.get("orientation", 0)) < 0 or int(cell.get("orientation", 0)) > 23:
+			return error_invalid_params("Nothing was changed. 'orientation' must be 0 to 23, not %s" % cell["orientation"])
 
 	if gridmap == null:
 		gridmap = GridMap.new()
 		gridmap.name = node_name
 
-	# Mesh library
+	var before := _stored_values(gridmap) if is_existing else {}
 	if params.has("mesh_library_path"):
-		var lib_path: String = params["mesh_library_path"]
-		if not ResourceLoader.exists(lib_path):
-			if not is_existing:
-				gridmap.queue_free()
-			return error_not_found("MeshLibrary '%s'" % lib_path, "Provide a valid res:// path to a .meshlib or .tres file")
-		var lib: Resource = load(lib_path)
-		if lib is MeshLibrary:
-			gridmap.mesh_library = lib as MeshLibrary
-		else:
-			if not is_existing:
-				gridmap.queue_free()
-			return error_invalid_params("'%s' is not a MeshLibrary" % lib_path)
+		gridmap.mesh_library = library
 
 	# Cell size
 	if params.has("cell_size"):
@@ -887,26 +1011,28 @@ func _add_gridmap(params: Dictionary) -> Dictionary:
 	if not is_existing:
 		_add_child_with_undo(gridmap, parent, root, "MCP: Add GridMap")
 
-	# Set cells
-	var cells: Array = params.get("cells", [])
+	# Set cells. Godot refuses one that is too far away.
 	var cells_set: int = 0
-	for cell in cells:
-		if cell is Dictionary:
-			var x: int = int(cell.get("x", 0))
-			var y: int = int(cell.get("y", 0))
-			var z: int = int(cell.get("z", 0))
-			var item: int = int(cell.get("item", 0))
-			var orientation: int = int(cell.get("orientation", 0))
-			gridmap.set_cell_item(Vector3i(x, y, z), item, orientation)
+	for cell: Dictionary in cells:
+		var place := Vector3i(int(cell.get("x", 0)), int(cell.get("y", 0)), int(cell.get("z", 0)))
+		gridmap.set_cell_item(place, int(cell.get("item", 0)), int(cell.get("orientation", 0)))
+		if gridmap.get_cell_item(place) == int(cell.get("item", 0)):
 			cells_set += 1
+	if is_existing:
+		_record_changes(gridmap, before, "MCP: Change GridMap")
 
-	return success({
+	var out := {
 		"node_path": str(root.get_path_to(gridmap)),
 		"name": str(gridmap.name),
 		"cells_set": cells_set,
 		"is_existing": is_existing,
 		"has_mesh_library": gridmap.mesh_library != null,
-	})
+	}
+	if cells_set < cells.size():
+		out["warning"] = "Godot did not take %d of the cells: they are too far away." % (cells.size() - cells_set)
+	elif cells_set > 0 and gridmap.mesh_library == null:
+		out["warning"] = "The cells are stored but nothing is drawn: the GridMap has no mesh library (mesh_library_path)."
+	return success(out)
 
 
 ## ─── 7. get_gridmap_info ─────────────────────────────────────────────────
@@ -1144,8 +1270,16 @@ func _add_trail_3d(params: Dictionary) -> Dictionary:
 	var parent := find_node_by_path(parent_path)
 	if parent == null:
 		return error_not_found("Parent node '%s'" % parent_path)
+	var unsaved := guard_saved_with_scene(parent)
+	if not unsaved.is_empty():
+		return unsaved
 
 	# Validate everything before the node exists, so a bad value leaves nothing behind.
+	_fill_in(params, "position", Vector3.ZERO)
+	_fill_in(params, "color", Color.WHITE)
+	var bad := guard_values(params, {"position": TYPE_VECTOR3, "color": TYPE_COLOR})
+	if not bad.is_empty():
+		return bad
 	var values := {}
 	for key: String in _TRAIL_ENUMS:
 		if not params.has(key):
@@ -1180,7 +1314,13 @@ func _add_trail_3d(params: Dictionary) -> Dictionary:
 		for stop: Variant in params["color_gradient"]:
 			if not stop is Dictionary or not stop.has("offset") or not stop.has("color"):
 				return error_invalid_params("Each color_gradient stop must be {offset, color}")
-			offsets.append(clampf(float(stop["offset"]), 0.0, 1.0))
+			_fill_in(stop, "color", Color.WHITE)
+			bad = guard_values(stop, {"color": TYPE_COLOR})
+			if not bad.is_empty():
+				return bad
+			if float(stop["offset"]) < 0.0 or float(stop["offset"]) > 1.0:
+				return error_invalid_params("Nothing was added. 'offset' goes from 0 to 1, not %s" % stop["offset"])
+			offsets.append(float(stop["offset"]))
 			colors.append(_parse_color_param(stop, "color", Color.WHITE))
 		var gradient := Gradient.new()
 		gradient.offsets = offsets

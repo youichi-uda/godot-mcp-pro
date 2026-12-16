@@ -1,6 +1,6 @@
 # Godot MCP Pro
 
-Premium MCP (Model Context Protocol) server for AI-powered Godot game development. Your AI assistant works in your open Godot editor: it builds scenes, writes scripts, plays the game, **records a bug and proves that the fix works**.
+Premium MCP (Model Context Protocol) server for AI-powered Godot game development. Your AI assistant works in your open Godot editor: it builds scenes, writes scripts, plays the game, **records a bug and plays the same input again after the fix**.
 
 ## See it in action
 
@@ -18,12 +18,12 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 ```
 
 - **Real-time**: WebSocket connection means instant feedback, no file polling
-- **Editor Integration**: Full access to Godot's editor API, UndoRedo system, and scene tree
+- **Editor Integration**: Works through Godot's editor API, scene tree and undo history
 - **JSON-RPC 2.0**: Standard protocol with proper error codes and suggestions
 
-**Platforms:** Windows 11 is tested for every version. macOS and Linux (Ubuntu 26.04, Godot 4.7.2) were last tested with v1.20. See [INSTALL.md](INSTALL.md#tested-on).
+**Platforms:** Windows 11 is tested for every version. For 1.24, only the setup was tested on macOS (Apple silicon) and Ubuntu (x64); with a Godot editor, macOS and Linux (Ubuntu 26.04, Godot 4.7.2) were last tested with v1.20. See [INSTALL.md](INSTALL.md#tested-on).
 
-**Godot versions:** 4.4 or later. Tested on 4.4, 4.5, 4.6, 4.7 and **4.8 stable** (the full 250-step live smoke test, the regression suites and C# on Godot .NET 4.8 with .NET 10). A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
+**Godot versions:** 4.4 or later. 1.24 was tested on 4.4.1, 4.5.1, 4.6.2 and **4.8 stable**, and on 4.7.2 .NET. C# was tested on Godot .NET 4.4.1 and 4.7.2; on .NET 4.8 it was last tested with v1.23. A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
 
 ## What's in this repo
 
@@ -39,21 +39,21 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 Needs Godot 4.4+. The Windows package brings Node.js; on macOS and Linux the setup fetches the official one into its folder if you have none. (Windows on Arm uses the x64 copy and has not been tried.) With the full paid package:
 
 1. Extract the zip to a place where it can stay.
-2. Windows: double-click **`setup.cmd`**. macOS / Linux: `sh setup.sh`. Choose the project and your AI clients.
+2. Windows: double-click **`setup.cmd`**. If Windows says that the publisher could not be verified, choose **Run**. macOS / Linux: `sh setup.sh`. Choose the project and your AI clients.
 3. Open the project in Godot and start your AI client in the project folder.
 
-The setup installs and enables the plugin, adds the server to the configuration of your clients (other entries stay), and checks the result. `setup.cmd doctor` finds problems, `repair` fixes them, `undo` puts every changed file back. No `npm install`, no build. Details, updating and doing it by hand: [INSTALL.md](INSTALL.md) ([日本語](INSTALL.ja.md)).
+The setup installs and enables the plugin, adds the server to the configuration of your clients (other entries stay), and checks the result. `setup.cmd doctor --project <dir>` looks for problems, `repair --project <dir>` fixes what it can, `undo` puts back the files the last run changed. No `npm install`, no build. Details, updating and doing it by hand: [INSTALL.md](INSTALL.md) ([日本語](INSTALL.ja.md)).
 
 **Claude Desktop** without the setup: double-click `godot-mcp-pro.mcpb` from the zip; the plugin still goes into the project.
 
-## Record a bug, fix it, prove it
+## Record a bug, fix it, replay it
 
 1. **Record.** "Record this bug: the player falls off the bridge." `repro_record` starts the game and keeps every key, mouse, touch and gamepad event with the frame it came in. You play, or the AI does.
 2. **Find.** `repro_finish` replays the recording once and shows where it goes wrong first: the moment, the value, the input just before, script errors with file and line, a picture.
 3. **Fix.** You or the AI change the code.
-4. **Prove.** `repro_replay` plays the same input in a separate game process and answers `passes`, `still_fails` or `inconclusive`, with before/after pictures of the moment it used to fail. What the recording never showed is not reported as fixed.
+4. **Replay.** `repro_replay` plays the same input in a separate game process and answers `passes`, `still_fails` or `inconclusive`, with before/after pictures of the moment it used to fail. What the recording never showed is not reported as fixed.
 
-A recording runs with a fixed time step and random seed, so positions come out the same to the last digit. Recordings are files in `res://.godot_mcp/repros/<name>` and can be replayed later.
+A recording runs with a fixed time step and random seed. In our tests the positions came out the same. Recordings are files in `res://.godot_mcp/repros/<name>` and can be replayed later.
 
 **What a replay cannot repeat:** `randomize()`, a `RandomNumberGenerator` with its own seed, the real time of day, threads, sound timing, saves in `user://`, and network play. A game that depends on them may take another path; the result then says so where it can tell (`divergence`, `inconclusive`).
 
@@ -73,7 +73,7 @@ Files moved or deleted outside Godot leave scenes that do not open. `find_broken
 
 `setup.cmd setup --mode <name>` switches; by hand, put the option behind the path in `args`.
 
-- **Code** gives the AI three tools instead of 203: `godot_search` finds tools and their parameters, `godot_run` runs JavaScript that calls them, `godot_inspect` does the same with tools that change nothing. All 203 tools stay available. Your AI reads 4,900 characters at the start (definitions and instructions) instead of 215,000.
+- **Code** gives the AI three tools instead of 203: `godot_search` finds tools and their parameters, `godot_run` runs JavaScript that calls them, `godot_inspect` does the same with tools that change nothing. All 203 tools stay available. Your AI reads about 4,900 characters at the start (definitions and instructions) instead of about 215,000.
 - **Lite** has the project, scene, node, script, editor, input, runtime and input map tools.
 - **3D** has the Lite tools plus physics, AnimationTree and navigation, without `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `show_editor_dock`, `clear_editor_selection`, `reload_plugin` and `build_csharp`.
 - **Minimal** has 35: project info, scenes, nodes, scripts, editor errors, input and a look into the running game.
@@ -442,13 +442,13 @@ Godot MCP Pro works in a Godot .NET editor with C# scripts (v1.22.0+):
 - Needs the .NET SDK: 8.0+ for Godot 4.4 to 4.7, 10.0+ for Godot 4.8 (its packages target `net10.0`). `dotnet` is looked up in its usual install folders and on PATH; pass `dotnet_path` otherwise.
 - GDScript-only: `lint_gdscript` (on a `.cs` file it points to `validate_script` / `build_csharp`), `run_gut_tests` (GUT), and the code of `execute_editor_script` / `execute_game_script`.
 
-**Verified:** Windows 11, headless Godot .NET editor 4.4.1 and 4.7.2 with .NET SDK 8.0/9.0, and 4.8 stable with .NET SDK 10.0 (`addon_tests/live_csharp.mjs`: create, edit, build errors, attach, `play_scene`, then reading and writing a C# property, calling a C# method and receiving a C# signal in the running game); a standard (non-.NET) 4.7.2 or 4.8 editor answers C# requests with a clear error, and an SDK too old for the Godot version (e.g. .NET 9 with Godot 4.8) is named with the version to install.
+**Verified:** Windows 11, headless Godot .NET editor 4.4.1 and 4.7.2 with .NET SDK 8.0/9.0, and 4.8 stable with .NET SDK 10.0 (last tested with v1.23) (`addon_tests/live_csharp.mjs`: create, edit, build errors, attach, `play_scene`, then reading and writing a C# property, calling a C# method and receiving a C# signal in the running game); a standard (non-.NET) 4.7.2 or 4.8 editor answers C# requests with a clear error, and an SDK too old for the Godot version (e.g. .NET 9 with Godot 4.8) is named with the version to install.
 
 **Not verified (未確認):** macOS and Linux; Godot 4.5 and 4.6 .NET; a GUI editor; exporting C# projects; Android/iOS with C#; `[GlobalClass]` C# types as `add_node` types; C# projects with several `.csproj` files.
 
 ## Key Features
 
-- **UndoRedo Integration**: All node/property operations support Ctrl+Z
+- **Undo**: Most scene edits go through Godot's UndoRedo and support Ctrl+Z. Scripts, other files and project settings do not, so keep the project in Git
 - **Smart Type Parsing**: `"Vector2(100, 200)"`, `"#ff0000"`, `"Color(1,0,0)"` auto-converted
 - **Auto-Reconnect**: Exponential backoff reconnection (1s → 2s → 4s ... → 60s max)
 - **Heartbeat**: 10s ping/pong keeps connection alive
@@ -462,12 +462,16 @@ There are good free Godot MCP servers. We ran the same job through [xo](https://
 |---|---|---|---|
 | Price | $15 once | free, open source | free, open source |
 | Install | one command | build it from source (no download on that day), then 2 commands | unzip, uv or Python, 2 clicks |
-| Text your AI gets at the start (tool definitions and instructions) | 215,000 characters, 4,900 in Code mode | 3,800 | 127,100 |
+| Text your AI gets at the start (tool definitions and instructions) | about 215,000 characters, about 4,900 in Code mode | 3,800 | 127,100 |
 | Records what a person plays | yes | no | no |
 | Finds the first failing moment, judges the fix | yes | you or your AI do | you or your AI do |
-| Random objects move the same on every replay | yes | no | no |
+| A crate moved by random numbers ended at the same place in all 5 replays | yes | no | no |
 
 **Choose a free one** when a fixed list of inputs is enough to show your bugs: both replayed it reliably. xo reads lightest and can set breakpoints; godot-ai needs no compiler, supports many clients and has many users. **Choose Godot MCP Pro** when you want to play until the bug shows and have the recording, the moment of the failure and the verdict on the fix.
+
+## Known limits of 1.24
+
+Every tool was tried with wrong names, values and files. 288 answers were not true, 212 of them are corrected. Of the 76 that are left, all but one are light or rare. The one to know: `rename_node` and `move_node` do not correct animation tracks and node paths that point to the node. They list them, so that you or the AI can correct them.
 
 ## License
 

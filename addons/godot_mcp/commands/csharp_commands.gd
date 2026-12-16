@@ -93,8 +93,9 @@ static func target_framework() -> String:
 
 ## Writes the .csproj and .sln the editor's "Create C# solution" would write,
 ## when the project has none. Returns the paths it created (empty when both
-## already existed) or {"error": message}.
-static func ensure_csharp_project() -> Dictionary:
+## already existed) or {"error": message}. command: any command object; it saves
+## the project setting.
+static func ensure_csharp_project(command: Node) -> Dictionary:
 	var created: Array = []
 	var name := assembly_name()
 	var csproj := find_csproj()
@@ -130,8 +131,13 @@ static func ensure_csharp_project() -> Dictionary:
 			return {"error": "Could not write %s" % sln}
 		created.append(sln)
 	if str(ProjectSettings.get_setting("dotnet/project/assembly_name", "")).strip_edges().is_empty():
-		ProjectSettings.set_setting("dotnet/project/assembly_name", name)
-		ProjectSettings.save()
+		var failed: Dictionary = command.prepare_project_settings_write()
+		if failed.is_empty():
+			var before := {"dotnet/project/assembly_name": ProjectSettings.get_setting("dotnet/project/assembly_name", null)}
+			ProjectSettings.set_setting("dotnet/project/assembly_name", name)
+			failed = command.save_project_settings_checked(before)
+		if not failed.is_empty():
+			return {"error": "The project setting dotnet/project/assembly_name was not saved: %s" % failed["error"]["message"]}
 	return {"created": created, "csproj": csproj}
 
 

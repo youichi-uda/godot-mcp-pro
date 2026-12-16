@@ -1,6 +1,8 @@
 @tool
 extends EditorPlugin
 
+const BaseCommand := preload("res://addons/godot_mcp/commands/base_command.gd")
+
 const _MCP_AUTOLOADS: Array[Array] = [
 	["autoload/MCPScreenshot", "res://addons/godot_mcp/mcp_screenshot_service.gd"],
 	["autoload/MCPInputService", "res://addons/godot_mcp/mcp_input_service.gd"],
@@ -40,6 +42,8 @@ var auto_dismiss_dialogs: bool = false
 # which live in the same user:// directory.
 var _inert := false
 var _was_playing := false
+## Command line arguments for the next game the editor starts (repro_record).
+var extra_run_args := PackedStringArray()
 # Track which autoloads THIS session injected (vs project-owned)
 var _session_injected_autoloads: Array[String] = []
 
@@ -50,10 +54,11 @@ func _enter_tree() -> void:
 		# an export child must not consume the live editor's.
 		set_process(false)
 		return
+	BaseCommand.remember_project_file()
 	_register_project_settings()
 	# Locks held by handlers of a previous plugin instance (disabled or
 	# reloaded mid-command) would otherwise stay held.
-	preload("res://addons/godot_mcp/commands/base_command.gd").reset_session_state()
+	BaseCommand.reset_session_state()
 	preload("res://addons/godot_mcp/commands/export_commands.gd").reset_export_session_state()
 
 	# Create command router
@@ -83,6 +88,13 @@ func _enter_tree() -> void:
 	if cfg.load("res://addons/godot_mcp/plugin.cfg") == OK:
 		ver = cfg.get_value("plugin", "version", "unknown")
 	print("[MCP] Godot MCP Pro v%s started (ports 6505-6514)" % ver)
+
+
+## Called by Godot 4.6+ for every game it starts. Older versions ignore it and
+## repro_commands.gd takes another way.
+func _run_scene(_scene: String, args: PackedStringArray) -> PackedStringArray:
+	args.append_array(extra_run_args)
+	return args
 
 
 ## The plugin has nothing to do in a command-line export (the editor is only
@@ -226,6 +238,11 @@ func _inject_autoloads() -> void:
 	_session_injected_autoloads.clear()
 	if not _manages_autoloads():
 		return
+	# Saving writes the whole file: what Git or a text editor changed stays.
+	var problem := BaseCommand.take_over_project_file()
+	if not problem.is_empty():
+		push_warning("[MCP] The MCP autoloads were not added. " + problem)
+		return
 	var previously_injected := _read_injected_marker()
 	var unmarked: Array[String] = []
 	var changed := false
@@ -268,7 +285,7 @@ func _inject_autoloads() -> void:
 		)
 	_write_injected_marker(_session_injected_autoloads)
 	if changed:
-		ProjectSettings.save()
+		BaseCommand.save_project_file()
 
 
 func _remove_autoloads() -> void:
@@ -279,6 +296,10 @@ func _remove_autoloads() -> void:
 		# belongs to the project, including what this session added.
 		_session_injected_autoloads.clear()
 		_write_injected_marker([])
+		return
+	# As above. Not possible: the file and the marker stay, the next start removes
+	# the autoloads.
+	if not BaseCommand.take_over_project_file().is_empty():
 		return
 	var changed := false
 	var wanted_by_key := {}
@@ -299,7 +320,7 @@ func _remove_autoloads() -> void:
 	_session_injected_autoloads.clear()
 	_write_injected_marker([])
 	if changed:
-		ProjectSettings.save()
+		BaseCommand.save_project_file()
 
 
 func _manages_autoloads() -> bool:

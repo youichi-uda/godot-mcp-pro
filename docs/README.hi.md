@@ -14,6 +14,8 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 - **Editor Integration**: Godot के editor API, UndoRedo system और scene tree तक पूरी access
 - **JSON-RPC 2.0**: सही error codes और suggestions के साथ standard protocol
 
+**Tested:** 1.24 को Windows 11 पर Godot 4.4.1, 4.5.1, 4.6.2, 4.8 stable और 4.7.2 .NET के साथ test किया गया। macOS (Apple silicon) और Ubuntu (x64) पर सिर्फ setup test हुआ, Godot के बिना।
+
 ## इस repo में क्या है
 
 > ⚠️ **इस public repo में सिर्फ free Godot addon/plugin है।** MCP server (Node.js, AI assistants को connect करने के लिए जरूरी) paid package के हिस्से के रूप में distribute होता है — **one-time purchase**, lifetime updates:
@@ -31,7 +33,7 @@ Godot 4.4+ चाहिए। Windows package के साथ Node.js आता
 2. Windows: **`setup.cmd`** पर double-click करें। macOS / Linux: `sh setup.sh`। Project और अपने AI clients चुनें।
 3. Project को Godot में खोलें और अपना AI client project folder में शुरू करें।
 
-Setup plugin को install और enable करता है, server को आपके clients की configuration में जोड़ता है (बाकी entries जैसी हैं वैसी रहती हैं), और नतीजा जाँचता है। `setup.cmd doctor` समस्याएँ ढूँढता है, `repair` उन्हें ठीक करता है, `undo` बदली हुई हर फ़ाइल वापस रख देता है। `npm install` नहीं, build नहीं। Details, update और हाथ से करने के लिए: [INSTALL.md](../INSTALL.md)।
+Setup plugin को install और enable करता है, server को आपके clients की configuration में जोड़ता है (बाकी entries जैसी हैं वैसी रहती हैं), और नतीजा जाँचता है। `setup.cmd doctor --project <dir>` समस्याएँ ढूँढता है, `repair --project <dir>` उन्हें ठीक करता है, `undo` पिछली बार बदली गई फ़ाइलें वापस रख देता है। `npm install` नहीं, build नहीं। Details, update और हाथ से करने के लिए: [INSTALL.md](../INSTALL.md)।
 
 **Claude Desktop** बिना setup के: zip में से `godot-mcp-pro.mcpb` पर double-click करें; plugin फिर भी project में जाता है।
 
@@ -47,7 +49,7 @@ Godot MCP Pro हर client की सीमाओं के हिसाब स
 | **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode, छोटे context वाले local LLMs |
 
-**Code** AI को 203 की जगह तीन tools देता है: `godot_search` tools और उनके parameters ढूँढता है, `godot_run` उन्हें बुलाने वाला JavaScript चलाता है, `godot_inspect` वही उन tools के साथ करता है जो कुछ बदलते नहीं। सभी 203 tools उपलब्ध रहते हैं। AI को 215,000 की जगह 4,900 characters पढ़ने पड़ते हैं।
+**Code** AI को 203 की जगह तीन tools देता है: `godot_search` tools और उनके parameters ढूँढता है, `godot_run` उन्हें बुलाने वाला JavaScript चलाता है, `godot_inspect` वही उन tools के साथ करता है जो कुछ बदलते नहीं। सभी 203 tools उपलब्ध रहते हैं। AI को करीब 215,000 की जगह करीब 4,900 characters पढ़ने पड़ते हैं।
 
 `--3d` में core tools के साथ physics, AnimationTree और navigation शामिल हैं, लेकिन 100-tool cap के अंदर रहने के लिए `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `clear_editor_selection`, `reload_plugin`, `build_csharp` और `show_editor_dock` को छोड़ दिया गया है।
 
@@ -439,99 +441,26 @@ Plugin enabled state में अपना Godot project खोलें, फ�
 
 ## मुख्य Features
 
-- **UndoRedo Integration**: सभी node/property operations Ctrl+Z support करते हैं
+- **Undo**: ज़्यादातर scene edits Godot के UndoRedo से होकर जाते हैं और Ctrl+Z support करते हैं। Scripts, दूसरी files और project settings नहीं, इसलिए project को Git में रखें
 - **Smart Type Parsing**: `"Vector2(100, 200)"`, `"#ff0000"`, `"Color(1,0,0)"` auto-convert होते हैं
 - **Auto-Reconnect**: Exponential backoff reconnection (1s → 2s → 4s ... → 60s max)
 - **Heartbeat**: 10s ping/pong connection को alive रखता है
 - **Helpful Errors**: Error responses में next steps के लिए suggestions शामिल होते हैं
 
-## Competitive Comparison
+## तुलना
 
-### Tool Count
+Godot के लिए अच्छे free MCP servers मौजूद हैं। हमने वही काम [xo](https://github.com/xibbon/xo) 0.1.0 और [godot-ai](https://github.com/hi-godot/godot-ai) 4.6.1 से भी करवाया, script से और बिना AI के, हर एक पर 5 बार (15 दिसंबर 2026, Windows 11, Godot 4.8): install, fixed input से play, failure दिखाना, code बदलना, वही input फिर से चलाना। तीनों ने हर run पूरा किया।
 
-| Category | Godot MCP Pro | GDAI MCP ($19) | tomyud1 (free) | Dokujaa (free) | Coding-Solo (free) | ee0pdt (free) | bradypp (free) |
-|----------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| Project | 10 | 5 | 4 | 0 | 2 | 2 | 2 |
-| Scene | 10 | 8 | 11 | 9 | 3 | 4 | 5 |
-| Node | **17** | 8 | 0 | 8 | 2 | 3 | 0 |
-| Script | **12** | 5 | 6 | 4 | 0 | 5 | 0 |
-| Editor | **16** | 5 | 1 | 5 | 1 | 3 | 2 |
-| Input | **7** | 2 | 0 | 0 | 0 | 0 | 0 |
-| Runtime | **20** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Animation | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| TileMap | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Theme/UI | **9** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Profiling | **2** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Batch/Refactor | **7** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Shader | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Export | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Resource | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Physics | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| 3D Scene | **9** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Particle | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Navigation | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Audio | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| AnimationTree | **9** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Analysis | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Testing/QA | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Asset/AI | 0 | 0 | 1 | 6 | 0 | 0 | 0 |
-| Material | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| Other | 0 | 0 | 9 | 5 | 5 | 2 | 1 |
-| Bug Reproduction | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
-| References | **2** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Headless | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Android Deploy | **3** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Connection | **1** | 0 | 0 | 0 | 0 | 0 | 0 |
-| **Total** | **203** | ~30 | **32** | **39** | **13** | **19** | **10** |
+| | Godot MCP Pro | xo | godot-ai |
+|---|---|---|---|
+| कीमत | $15, एक बार | free, open source | free, open source |
+| Install | एक command | source से build (उस दिन download नहीं था), फिर 2 commands | unzip, uv या Python, 2 clicks |
+| शुरू में AI को मिलने वाला text | करीब 215,000 characters; Code mode में करीब 4,900 | 3,800 | 127,100 |
+| इंसान का खेला हुआ record करता है | हाँ | नहीं | नहीं |
+| पहला failure ढूँढता है और fix को जाँचता है | हाँ | आप या आपका AI | आप या आपका AI |
+| Random से चलने वाला crate पाँचों replays में एक ही जगह रुका | हाँ | नहीं | नहीं |
 
-### Feature Matrix
-
-| Feature | Godot MCP Pro | GDAI MCP ($19) | tomyud1 (free) | Dokujaa (free) | Coding-Solo (free) |
-|---------|:---:|:---:|:---:|:---:|:---:|
-| **Connection** | WebSocket (real-time) | stdio (Python) | WebSocket | TCP Socket | Headless CLI |
-| **Undo/Redo** | हाँ | हाँ | नहीं | नहीं | नहीं |
-| **JSON-RPC 2.0** | हाँ | Custom | Custom | Custom | N/A |
-| **Auto-reconnect** | हाँ (exponential backoff) | N/A | नहीं | नहीं | N/A |
-| **Heartbeat** | हाँ (10s ping/pong) | नहीं | नहीं | नहीं | नहीं |
-| **Error suggestions** | हाँ (contextual hints) | नहीं | नहीं | नहीं | नहीं |
-| **Screenshot capture** | हाँ (editor + game) | हाँ | नहीं | नहीं | नहीं |
-| **Game input simulation** | हाँ (key/mouse/action/sequence) | हाँ (basic) | नहीं | नहीं | नहीं |
-| **Runtime inspection** | हाँ (scene tree + properties + monitor) | नहीं | नहीं | नहीं | नहीं |
-| **Signal management** | हाँ (connect/disconnect/inspect) | नहीं | नहीं | नहीं | नहीं |
-| **Browser visualizer** | नहीं | नहीं | हाँ | नहीं | नहीं |
-| **AI 3D mesh generation** | नहीं | नहीं | नहीं | हाँ (Meshy API) | नहीं |
-
-### Exclusive Categories (किसी competitor के पास ये नहीं हैं)
-
-| Category | Tools | यह क्यों मायने रखता है |
-|----------|-------|----------------|
-| **Animation** | 6 tools | Animations बनाएं, tracks add करें, keyframes set करें — सब programmatically |
-| **TileMap** | 6 tools | Cells set करें, rects fill करें, tile data query करें — 2D level design के लिए जरूरी |
-| **Theme/UI** | 9 tools | StyleBox, colors, fonts — manual editor work के बिना UI themes बनाएं |
-| **Profiling** | 2 tools | FPS, memory, draw calls, physics — performance monitoring |
-| **Batch/Refactor** | 7 tools | Type से खोजें, batch property changes, cross-scene updates, dependency analysis |
-| **Shader** | 6 tools | Shaders create/edit करें, materials assign करें, parameters set करें |
-| **Export** | 4 tools | Presets list करें, export commands पाएं, templates check करें |
-| **Physics** | 6 tools | Collision shapes, bodies, raycasts और layer management set up करें |
-| **3D Scene** | 9 tools | Meshes, cameras, lights, environment add करें, GridMap support |
-| **Particle** | 5 tools | Custom materials, presets और gradients के साथ particles बनाएं |
-| **Navigation** | 5 tools | Navigation regions, agents, pathfinding, baking configure करें |
-| **Audio** | 6 tools | Complete audio bus system, effects, players, live management |
-| **AnimationTree** | 9 tools | State machines, transitions, blend trees और IK modifiers |
-| **Testing/QA** | 6 tools | Automated testing, assertions, stress testing, screenshot comparison |
-| **Runtime** | 20 tools | Runtime पर game को inspect और control करें: inspect, record, replay, navigate |
-
-### Architecture के फायदे
-
-| Aspect | Godot MCP Pro | Typical Competitor |
-|--------|--------------|-------------------|
-| **Protocol** | JSON-RPC 2.0 (standard, extensible) | Custom JSON या CLI-based |
-| **Connection** | Heartbeat के साथ persistent WebSocket | Per-command subprocess या raw TCP |
-| **Reliability** | Exponential backoff के साथ auto-reconnect (1s→60s) | Manual reconnection जरूरी |
-| **Type Safety** | Smart type parsing (Vector2, Color, Rect2, hex colors) | सिर्फ string या limited types |
-| **Error Handling** | Codes + suggestions के साथ structured errors | Generic error messages |
-| **Undo Support** | सभी mutations UndoRedo system से होकर जाते हैं | Direct modifications (undo नहीं) |
-| **Port Management** | Ports 6505-6509 का auto-scan | Fixed port, conflicts संभव |
+**Free वाला चुनें** अगर inputs की एक fixed list आपके bugs दिखाने के लिए काफी है: दोनों ने उसे भरोसे से दोहराया। xo में AI को सबसे कम पढ़ना पड़ता है और breakpoints हैं; godot-ai को compiler नहीं चाहिए और वह कई clients support करता है। **Godot MCP Pro चुनें** अगर आप bug दिखने तक खेलना चाहते हैं और recording, failure का पल और fix के बाद का नतीजा चाहते हैं।
 
 ## License
 

@@ -6,7 +6,7 @@
 
 ## 什么是 Godot MCP Pro？
 
-你可以使用 197 个 MCP 工具直接连接 Godot 4 编辑器。你可以创建场景、编写脚本、模拟玩家输入、检查运行中的游戏等等——所有操作都无需用户离开当前对话。每次更改都通过 Godot 的 UndoRedo 系统进行，因此用户随时可以 Ctrl+Z 撤销。
+你可以使用 203 个 MCP 工具直接连接 Godot 4 编辑器。你可以创建场景、编写脚本、模拟玩家输入、检查运行中的游戏等等——所有操作都无需用户离开当前对话。每次更改都通过 Godot 的 UndoRedo 系统进行，因此用户随时可以 Ctrl+Z 撤销。
 
 ## 核心工作流
 
@@ -196,6 +196,11 @@ for i in range(some_untyped_array.size()):
 - 长持续时间（1 秒以上）会导致过冲
 - 游戏测试时，如果已定义 InputMap 动作，优先使用 `simulate_action` 而非 `simulate_key`
 
+### 按住输入
+- `simulate_key` 的 `duration` 会按住按键相应的秒数
+- 在 `run_test_scenario` 中，省略 `pressed` 的输入步骤是短按；`pressed: true` 会一直按住，直到 `pressed: false` 或场景测试结束
+- `simulate_sequence` 会立即返回；`wait_until_done: true` 会等到游戏播放完毕。其中的帧是绘制帧，不是时间
+
 ### simulate_mouse_click
 - 默认 `auto_release: true` 会同时发送按下和释放事件——UI 按钮必须如此
 - UI 按钮在释放时触发，因此两个事件都必不可少
@@ -225,6 +230,8 @@ analyze_scene_complexity   → 查找性能瓶颈
 analyze_signal_flow        → 可视化信号连接
 detect_circular_dependencies → 查找脚本/场景的循环引用
 find_unused_resources      → 清理未使用的文件
+find_broken_references     → 被移动或删除的文件：在哪里使用，以及候选文件
+repair_references          → 以 diff 显示修复；apply: true 写入，并保留备份
 get_performance_monitors   → FPS、内存、绘制调用、物理统计
 show_editor_dock           → 将编辑器停靠面板或主屏幕（2D、3D、Script、Output 等）切换到前台；不传名称则列出可用项（主屏幕以外的停靠面板需要 Godot 4.6+）
 ```
@@ -237,6 +244,9 @@ assert_node_state   → 验证节点属性是否匹配预期值
 assert_screen_text  → 验证文本是否显示在屏幕上
 compare_screenshots → 视觉回归测试（使用文件路径，不要用 base64）
 run_stress_test     → 生成大量节点以测试性能
+repro_record        → 录制 bug：按帧记录所有输入（会自行启动游戏）
+repro_finish        → 结束录制，重放一次并返回首个失败处（传入 checks）
+repro_replay        → 修复后重放相同输入：passes / still_fails / inconclusive，附前后截图
 set_game_speed      → 运行时设置 Engine.time_scale：0.25 = 慢动作（配合 capture_frames），4 = 快进较长的等待
 ```
 

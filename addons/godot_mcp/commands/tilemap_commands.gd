@@ -119,6 +119,9 @@ func _tilemap_set_cell(params: Dictionary) -> Dictionary:
 	if layer_result[1] != null:
 		return layer_result[1]
 	var layer: int = layer_result[0]
+	var unsaved := guard_saved_with_scene(tilemap)
+	if not unsaved.is_empty():
+		return unsaved
 
 	var x: int = optional_int(params, "x", 0)
 	var y: int = optional_int(params, "y", 0)
@@ -126,6 +129,10 @@ func _tilemap_set_cell(params: Dictionary) -> Dictionary:
 	var atlas_x: int = optional_int(params, "atlas_x", 0)
 	var atlas_y: int = optional_int(params, "atlas_y", 0)
 	var alternative: int = optional_int(params, "alternative", 0)
+
+	var tile_check := _check_tile(tilemap, [x, y], source_id, Vector2i(atlas_x, atlas_y), alternative)
+	if tile_check.has("error"):
+		return tile_check
 
 	var coords := Vector2i(x, y)
 	var old_cells := [_capture_cell(tilemap, layer, coords)]
@@ -137,7 +144,37 @@ func _tilemap_set_cell(params: Dictionary) -> Dictionary:
 	_add_undo_set_cells(undo_redo, tilemap, old_cells)
 	undo_redo.commit_action()
 
-	return success({"x": x, "y": y, "layer": layer, "node_class": tilemap.get_class(), "source_id": source_id, "atlas_coords": [atlas_x, atlas_y]})
+	return success({"x": x, "y": y, "layer": layer, "node_class": tilemap.get_class(), "source_id": source_id, "atlas_coords": [atlas_x, atlas_y]}.merged(tile_check))
+
+
+## Refuses a tile that does not exist, or a place that a scene file cannot hold.
+## {} or an error, or {warning} without a tile set: one may be given later.
+func _check_tile(tilemap: Node, places: Array, source_id: int, atlas: Vector2i, alternative: int) -> Dictionary:
+	for place: int in places:
+		if place < -32768 or place > 32767:
+			return error_invalid_params("Nothing was changed. A scene file holds tiles from -32768 to 32767 only, not %d" % place)
+	# Each of these erases the tile.
+	if source_id == -1 or atlas == Vector2i(-1, -1) or alternative == -1:
+		return {}
+	var tile_set: TileSet = tilemap.get("tile_set")
+	if tile_set == null:
+		return {"warning": "'%s' has no tile set yet, so the tiles are stored but not drawn." % tilemap.name}
+	if not tile_set.has_source(source_id):
+		var ids: Array = range(tile_set.get_source_count()).map(func(i: int) -> String: return str(tile_set.get_source_id(i)))
+		return error_invalid_params("Nothing was changed. The tile set has no source %d. Its sources: %s" % [source_id, ", ".join(ids) if not ids.is_empty() else "none"])
+	var source := tile_set.get_source(source_id)
+	if not source.has_tile(atlas):
+		var hint := ""
+		if source is TileSetAtlasSource and (source as TileSetAtlasSource).get_tile_at_coords(atlas) != Vector2i(-1, -1):
+			hint = " It is part of the bigger tile %s." % (source as TileSetAtlasSource).get_tile_at_coords(atlas)
+		return error_invalid_params("Nothing was changed. Source %d has no tile at atlas %s.%s" % [source_id, atlas, hint])
+	# The upper bits turn and mirror the tile.
+	var plain := alternative
+	if source is TileSetAtlasSource:
+		plain &= ~(TileSetAtlasSource.TRANSFORM_FLIP_H | TileSetAtlasSource.TRANSFORM_FLIP_V | TileSetAtlasSource.TRANSFORM_TRANSPOSE)
+	if not source.has_alternative_tile(atlas, plain):
+		return error_invalid_params("Nothing was changed. The tile %s of source %d has no alternative %d" % [atlas, source_id, alternative])
+	return {}
 
 
 func _tilemap_fill_rect(params: Dictionary) -> Dictionary:
@@ -154,6 +191,9 @@ func _tilemap_fill_rect(params: Dictionary) -> Dictionary:
 	if layer_result[1] != null:
 		return layer_result[1]
 	var layer: int = layer_result[0]
+	var unsaved := guard_saved_with_scene(tilemap)
+	if not unsaved.is_empty():
+		return unsaved
 
 	var x1: int = optional_int(params, "x1", 0)
 	var y1: int = optional_int(params, "y1", 0)
@@ -163,6 +203,10 @@ func _tilemap_fill_rect(params: Dictionary) -> Dictionary:
 	var atlas_x: int = optional_int(params, "atlas_x", 0)
 	var atlas_y: int = optional_int(params, "atlas_y", 0)
 	var alternative: int = optional_int(params, "alternative", 0)
+
+	var tile_check := _check_tile(tilemap, [x1, y1, x2, y2], source_id, Vector2i(atlas_x, atlas_y), alternative)
+	if tile_check.has("error"):
+		return tile_check
 
 	var count := 0
 	var old_cells: Array = []
@@ -180,7 +224,7 @@ func _tilemap_fill_rect(params: Dictionary) -> Dictionary:
 	_add_undo_set_cells(undo_redo, tilemap, old_cells)
 	undo_redo.commit_action()
 
-	return success({"filled": count, "rect": [x1, y1, x2, y2], "layer": layer, "node_class": tilemap.get_class()})
+	return success({"filled": count, "rect": [x1, y1, x2, y2], "layer": layer, "node_class": tilemap.get_class()}.merged(tile_check))
 
 
 func _tilemap_get_cell(params: Dictionary) -> Dictionary:
@@ -226,6 +270,9 @@ func _tilemap_clear(params: Dictionary) -> Dictionary:
 	var tilemap := _find_tilemap_node(node_path)
 	if tilemap == null:
 		return _not_found_result(node_path)
+	var unsaved := guard_saved_with_scene(tilemap)
+	if not unsaved.is_empty():
+		return unsaved
 
 	var clear_layers_result := _get_clear_layers(tilemap, params)
 	if clear_layers_result[1] != null:
@@ -340,7 +387,7 @@ func _get_layer_info(tilemap: Node) -> Array:
 		layers.append({
 			"index": 0,
 			"name": tilemap.name,
-			"enabled": true,
+			"enabled": (tilemap as TileMapLayer).enabled,
 			"used_cells": _get_used_cells(tilemap, 0).size(),
 		})
 		return layers

@@ -76,6 +76,21 @@ func _setup_collision(params: Dictionary) -> Dictionary:
 	if not is_valid_parent:
 		return error_invalid_params("Node '%s' (%s) is not a physics body or area. CollisionShape should be added to a PhysicsBody or Area node." % [node_path, node.get_class()])
 
+	var unsaved := guard_saved_with_scene(node)
+	if not unsaved.is_empty():
+		return unsaved
+	for key: String in ["width", "height", "depth", "radius"]:
+		if optional_float(params, key, 0.0) < 0.0:
+			return error_invalid_params("Nothing was added. '%s' must not be negative" % key)
+	var corners := 2 if dim == "2d" else 3
+	if shape_name in ["custom", "convex"]:
+		var points: Variant = params.get("points", [])
+		if not points is Array or points.size() < corners + 1:
+			return error_invalid_params("Nothing was added. '%s' needs at least %d points" % [shape_name, corners + 1])
+		for point: Variant in points:
+			if not point is Array or point.size() < corners:
+				return error_invalid_params("Nothing was added. Each point needs %d numbers: %s" % [corners, JSON.stringify(point)])
+
 	# Create shape resource
 	var shape: Resource = null
 	var child_name := "CollisionShape"
@@ -106,8 +121,7 @@ func _setup_collision(params: Dictionary) -> Dictionary:
 				for p: Variant in points_data:
 					if p is Array and p.size() >= 2:
 						pool.append(Vector2(float(p[0]), float(p[1])))
-				if pool.size() >= 3:
-					shape.points = pool
+				shape.points = pool
 			_:
 				return error_invalid_params("Unknown 2D shape: '%s'. Available: rectangle, circle, capsule, segment, custom" % shape_name)
 
@@ -128,11 +142,7 @@ func _setup_collision(params: Dictionary) -> Dictionary:
 		undo_redo.add_undo_method(node, "remove_child", collision_node)
 		undo_redo.commit_action()
 
-		return success({
-			"node_path": str(root.get_path_to(collision_node)),
-			"shape_type": shape.get_class(),
-			"dimension": "2D",
-		})
+		return _collision_answer(params, shape_name, shape, str(root.get_path_to(collision_node)), "2D")
 
 	else:
 		# 3D shapes
@@ -161,8 +171,7 @@ func _setup_collision(params: Dictionary) -> Dictionary:
 				for p: Variant in points_data:
 					if p is Array and p.size() >= 3:
 						pool.append(Vector3(float(p[0]), float(p[1]), float(p[2])))
-				if pool.size() >= 4:
-					shape.points = pool
+				shape.points = pool
 			_:
 				return error_invalid_params("Unknown 3D shape: '%s'. Available: box, sphere, capsule, cylinder, convex" % shape_name)
 
@@ -181,11 +190,38 @@ func _setup_collision(params: Dictionary) -> Dictionary:
 		undo_redo.add_undo_method(node, "remove_child", collision_node)
 		undo_redo.commit_action()
 
-		return success({
-			"node_path": str(root.get_path_to(collision_node)),
-			"shape_type": shape.get_class(),
-			"dimension": "3D",
-		})
+		return _collision_answer(params, shape_name, shape, str(root.get_path_to(collision_node)), "3D")
+
+
+## What was made, and which of the given values it does not have.
+func _collision_answer(params: Dictionary, shape_name: String, shape: Resource, path: String, dimension: String) -> Dictionary:
+	var out := {"node_path": path, "shape_type": shape.get_class(), "dimension": dimension}
+	var used: Array = []
+	match shape_name:
+		"rectangle", "rect", "box":
+			used = ["width", "height"] if dimension == "2D" else ["width", "height", "depth"]
+		"circle", "sphere":
+			used = ["radius"]
+		"capsule", "cylinder":
+			used = ["radius", "height"]
+		"segment":
+			used = ["ax", "ay", "bx", "by"]
+		_:
+			used = ["points"]
+	var notes: Array = []
+	for key: String in ["radius", "height"]:
+		if key in used and key in shape:
+			out[key] = shape.get(key)
+			if params.has(key) and not is_equal_approx(optional_float(params, key), shape.get(key)):
+				notes.append("%s is %s, not %s: a capsule is at least twice as high as its radius." % [key, shape.get(key), params[key]])
+	if dimension == "2D" or not optional_bool(params, "one_way_collision", false):
+		used.append("one_way_collision")
+	for key: String in ["width", "height", "depth", "radius", "ax", "ay", "bx", "by", "points", "one_way_collision"]:
+		if params.has(key) and not key in used:
+			notes.append("%s was ignored: a %s has none." % [key, shape.get_class()])
+	if not notes.is_empty():
+		out["notes"] = notes
+	return success(out)
 
 
 func _get_layer_name(dim: String, layer_index: int) -> String:
@@ -227,28 +263,25 @@ func _set_physics_layers(params: Dictionary) -> Dictionary:
 	if not "collision_layer" in node:
 		return error_invalid_params("Node '%s' (%s) does not have collision_layer property" % [node_path, node.get_class()])
 
-	var undo_redo := get_undo_redo()
-	undo_redo.create_action("MCP: Set physics layers on %s" % node.name)
+	var unsaved := guard_saved_with_scene(node)
+	if not unsaved.is_empty():
+		return unsaved
 
 	var changes: Dictionary = {}
-
-	if params.has("collision_layer"):
-		var old_layer: int = node.get("collision_layer")
-		var new_layer: int = _parse_layer_value(params["collision_layer"])
-		undo_redo.add_do_property(node, "collision_layer", new_layer)
-		undo_redo.add_undo_property(node, "collision_layer", old_layer)
-		changes["collision_layer"] = new_layer
-
-	if params.has("collision_mask"):
-		var old_mask: int = node.get("collision_mask")
-		var new_mask: int = _parse_layer_value(params["collision_mask"])
-		undo_redo.add_do_property(node, "collision_mask", new_mask)
-		undo_redo.add_undo_property(node, "collision_mask", old_mask)
-		changes["collision_mask"] = new_mask
-
+	for key: String in ["collision_layer", "collision_mask"]:
+		if params.has(key):
+			var mask := layer_mask(params[key])
+			if mask.has("error"):
+				return error_invalid_params("Nothing was changed. %s: %s" % [key, mask["error"]])
+			changes[key] = mask["mask"]
 	if changes.is_empty():
 		return error_invalid_params("Must provide collision_layer and/or collision_mask")
 
+	var undo_redo := get_undo_redo()
+	undo_redo.create_action("MCP: Set physics layers on %s" % node.name)
+	for key: String in changes:
+		undo_redo.add_do_property(node, key, changes[key])
+		undo_redo.add_undo_property(node, key, node.get(key))
 	undo_redo.commit_action()
 
 	var dim := _detect_dimension(node)
@@ -268,19 +301,21 @@ func _set_physics_layers(params: Dictionary) -> Dictionary:
 	return success(result_data)
 
 
-## Parse layer value: can be an int bitmask, or an array of layer numbers [1, 3, 5]
-func _parse_layer_value(value: Variant) -> int:
-	if value is int or value is float:
-		return int(value)
+## A bitmask, or an array of layer numbers [1, 3, 5]: {mask} or {error}.
+static func layer_mask(value: Variant) -> Dictionary:
 	if value is Array:
-		var bitmask: int = 0
-		for layer_num: Variant in value:
-			var n: int = int(layer_num)
-			if n >= 1 and n <= 32:
-				bitmask |= (1 << (n - 1))
-		return bitmask
-	# Try parsing as int
-	return int(value)
+		var mask := 0
+		for number: Variant in value:
+			if int(number) < 1 or int(number) > 32:
+				return {"error": "there is no layer %s, only 1 to 32" % str(number)}
+			mask |= 1 << (int(number) - 1)
+		return {"mask": mask}
+	var bits := int(value)
+	if bits < 0 and bits >= -0x80000000:
+		bits &= 0xFFFFFFFF
+	if bits < 0 or bits > 0xFFFFFFFF:
+		return {"error": "a bitmask has 32 layers, so at most 4294967295; not %s" % str(value)}
+	return {"mask": bits}
 
 
 func _get_physics_layers(params: Dictionary) -> Dictionary:
@@ -335,9 +370,16 @@ func _add_raycast(params: Dictionary) -> Dictionary:
 	if dim.is_empty():
 		dim = optional_string(params, "dimension", "2d")
 
+	var unsaved := guard_saved_with_scene(node)
+	if not unsaved.is_empty():
+		return unsaved
+	var mask := layer_mask(params.get("collision_mask", 1))
+	if mask.has("error"):
+		return error_invalid_params("Nothing was added. collision_mask: " + mask["error"])
+
 	var ray_name: String = optional_string(params, "name", "RayCast")
 	var enabled: bool = optional_bool(params, "enabled", true)
-	var collision_mask: int = optional_int(params, "collision_mask", 1)
+	var collision_mask: int = mask["mask"]
 	var collide_with_areas: bool = optional_bool(params, "collide_with_areas", false)
 	var collide_with_bodies: bool = optional_bool(params, "collide_with_bodies", true)
 	var hit_from_inside: bool = optional_bool(params, "hit_from_inside", false)
@@ -364,12 +406,15 @@ func _add_raycast(params: Dictionary) -> Dictionary:
 		undo_redo.add_undo_method(node, "remove_child", ray)
 		undo_redo.commit_action()
 
-		return success({
+		var out := {
 			"node_path": str(root.get_path_to(ray)),
 			"type": "RayCast2D",
 			"target_position": "Vector2(%s, %s)" % [tx, ty],
 			"collision_mask": collision_mask,
-		})
+		}
+		if params.has("target_z"):
+			out["note"] = "target_z was ignored: this ray is 2D."
+		return success(out)
 
 	else:
 		var ray := RayCast3D.new()
@@ -400,6 +445,14 @@ func _add_raycast(params: Dictionary) -> Dictionary:
 		})
 
 
+const _CHARACTER_VALUES: Array[String] = [
+	"floor_stop_on_slope", "floor_max_angle", "floor_snap_length", "wall_min_slide_angle", "motion_mode", "max_slides", "slide_on_ceiling",
+]
+const _RIGID_VALUES: Array[String] = [
+	"mass", "gravity_scale", "linear_damp", "angular_damp", "freeze", "freeze_mode", "continuous_cd", "contact_monitor", "max_contacts_reported",
+]
+
+
 func _setup_physics_body(params: Dictionary) -> Dictionary:
 	var result := require_string(params, "node_path")
 	if result[1] != null:
@@ -414,192 +467,49 @@ func _setup_physics_body(params: Dictionary) -> Dictionary:
 	if node == null:
 		return error_not_found("Node '%s'" % node_path, "Use get_scene_tree to see available nodes")
 
-	var undo_redo := get_undo_redo()
-	undo_redo.create_action("MCP: Setup physics body %s" % node.name)
-
-	var applied: Dictionary = {}
-
+	var names: Array[String] = []
 	if node is CharacterBody2D or node is CharacterBody3D:
-		# CharacterBody properties
-		if params.has("floor_stop_on_slope"):
-			var old_val: bool = node.floor_stop_on_slope
-			var new_val: bool = optional_bool(params, "floor_stop_on_slope")
-			undo_redo.add_do_property(node, "floor_stop_on_slope", new_val)
-			undo_redo.add_undo_property(node, "floor_stop_on_slope", old_val)
-			applied["floor_stop_on_slope"] = new_val
-
-		if params.has("floor_max_angle"):
-			var old_val: float = node.floor_max_angle
-			var new_val: float = optional_float(params, "floor_max_angle")
-			undo_redo.add_do_property(node, "floor_max_angle", new_val)
-			undo_redo.add_undo_property(node, "floor_max_angle", old_val)
-			applied["floor_max_angle"] = new_val
-
-		if params.has("floor_snap_length"):
-			var old_val: float = node.floor_snap_length
-			var new_val: float = optional_float(params, "floor_snap_length")
-			undo_redo.add_do_property(node, "floor_snap_length", new_val)
-			undo_redo.add_undo_property(node, "floor_snap_length", old_val)
-			applied["floor_snap_length"] = new_val
-
-		if params.has("wall_min_slide_angle"):
-			var old_val: float = node.wall_min_slide_angle
-			var new_val: float = optional_float(params, "wall_min_slide_angle")
-			undo_redo.add_do_property(node, "wall_min_slide_angle", new_val)
-			undo_redo.add_undo_property(node, "wall_min_slide_angle", old_val)
-			applied["wall_min_slide_angle"] = new_val
-
-		if params.has("motion_mode"):
-			var mode_str: String = str(params["motion_mode"])
-			var mode_val: int = 0
-			if node is CharacterBody2D:
-				match mode_str.to_lower():
-					"grounded":
-						mode_val = CharacterBody2D.MOTION_MODE_GROUNDED
-					"floating":
-						mode_val = CharacterBody2D.MOTION_MODE_FLOATING
-					_:
-						mode_val = optional_int(params, "motion_mode")
-			else:
-				match mode_str.to_lower():
-					"grounded":
-						mode_val = CharacterBody3D.MOTION_MODE_GROUNDED
-					"floating":
-						mode_val = CharacterBody3D.MOTION_MODE_FLOATING
-					_:
-						mode_val = optional_int(params, "motion_mode")
-			var old_val: int = node.motion_mode
-			undo_redo.add_do_property(node, "motion_mode", mode_val)
-			undo_redo.add_undo_property(node, "motion_mode", old_val)
-			applied["motion_mode"] = mode_str
-
-		if params.has("max_slides"):
-			var old_val: int = node.max_slides
-			var new_val: int = optional_int(params, "max_slides")
-			undo_redo.add_do_property(node, "max_slides", new_val)
-			undo_redo.add_undo_property(node, "max_slides", old_val)
-			applied["max_slides"] = new_val
-
-		if params.has("slide_on_ceiling"):
-			var old_val: bool = node.slide_on_ceiling
-			var new_val: bool = optional_bool(params, "slide_on_ceiling")
-			undo_redo.add_do_property(node, "slide_on_ceiling", new_val)
-			undo_redo.add_undo_property(node, "slide_on_ceiling", old_val)
-			applied["slide_on_ceiling"] = new_val
-
+		names = _CHARACTER_VALUES
 	elif node is RigidBody2D or node is RigidBody3D:
-		# RigidBody properties
-		if params.has("mass"):
-			var old_val: float = node.mass
-			var new_val: float = optional_float(params, "mass")
-			undo_redo.add_do_property(node, "mass", new_val)
-			undo_redo.add_undo_property(node, "mass", old_val)
-			applied["mass"] = new_val
-
-		if params.has("gravity_scale"):
-			var old_val: float = node.gravity_scale
-			var new_val: float = optional_float(params, "gravity_scale")
-			undo_redo.add_do_property(node, "gravity_scale", new_val)
-			undo_redo.add_undo_property(node, "gravity_scale", old_val)
-			applied["gravity_scale"] = new_val
-
-		if params.has("linear_damp"):
-			var old_val: float = node.linear_damp
-			var new_val: float = optional_float(params, "linear_damp")
-			undo_redo.add_do_property(node, "linear_damp", new_val)
-			undo_redo.add_undo_property(node, "linear_damp", old_val)
-			applied["linear_damp"] = new_val
-
-		if params.has("angular_damp"):
-			var old_val: float = node.angular_damp
-			var new_val: float = optional_float(params, "angular_damp")
-			undo_redo.add_do_property(node, "angular_damp", new_val)
-			undo_redo.add_undo_property(node, "angular_damp", old_val)
-			applied["angular_damp"] = new_val
-
-		if params.has("freeze"):
-			var old_val: bool = node.freeze
-			var new_val: bool = optional_bool(params, "freeze")
-			undo_redo.add_do_property(node, "freeze", new_val)
-			undo_redo.add_undo_property(node, "freeze", old_val)
-			applied["freeze"] = new_val
-
-		if params.has("freeze_mode"):
-			var mode_str: String = str(params["freeze_mode"])
-			var mode_val: int = 0
-			if node is RigidBody2D:
-				match mode_str.to_lower():
-					"static":
-						mode_val = RigidBody2D.FREEZE_MODE_STATIC
-					"kinematic":
-						mode_val = RigidBody2D.FREEZE_MODE_KINEMATIC
-					_:
-						mode_val = optional_int(params, "freeze_mode")
-			else:
-				match mode_str.to_lower():
-					"static":
-						mode_val = RigidBody3D.FREEZE_MODE_STATIC
-					"kinematic":
-						mode_val = RigidBody3D.FREEZE_MODE_KINEMATIC
-					_:
-						mode_val = optional_int(params, "freeze_mode")
-			var old_val: int = node.freeze_mode
-			undo_redo.add_do_property(node, "freeze_mode", mode_val)
-			undo_redo.add_undo_property(node, "freeze_mode", old_val)
-			applied["freeze_mode"] = mode_str
-
-		if params.has("continuous_cd"):
-			if node is RigidBody2D:
-				var ccd_str: String = str(params["continuous_cd"])
-				var ccd_val: int = 0
-				match ccd_str.to_lower():
-					"disabled":
-						ccd_val = RigidBody2D.CCD_MODE_DISABLED
-					"cast_ray":
-						ccd_val = RigidBody2D.CCD_MODE_CAST_RAY
-					"cast_shape":
-						ccd_val = RigidBody2D.CCD_MODE_CAST_SHAPE
-					_:
-						ccd_val = optional_int(params, "continuous_cd")
-				var old_val: int = node.continuous_cd
-				undo_redo.add_do_property(node, "continuous_cd", ccd_val)
-				undo_redo.add_undo_property(node, "continuous_cd", old_val)
-				applied["continuous_cd"] = ccd_str
-			else:
-				var old_val: bool = node.continuous_cd
-				var new_val: bool = optional_bool(params, "continuous_cd")
-				undo_redo.add_do_property(node, "continuous_cd", new_val)
-				undo_redo.add_undo_property(node, "continuous_cd", old_val)
-				applied["continuous_cd"] = new_val
-
-		if params.has("contact_monitor"):
-			var old_val: bool = node.contact_monitor
-			var new_val: bool = optional_bool(params, "contact_monitor")
-			undo_redo.add_do_property(node, "contact_monitor", new_val)
-			undo_redo.add_undo_property(node, "contact_monitor", old_val)
-			applied["contact_monitor"] = new_val
-
-		if params.has("max_contacts_reported"):
-			var old_val: int = node.max_contacts_reported
-			var new_val: int = optional_int(params, "max_contacts_reported")
-			undo_redo.add_do_property(node, "max_contacts_reported", new_val)
-			undo_redo.add_undo_property(node, "max_contacts_reported", old_val)
-			applied["max_contacts_reported"] = new_val
-
-	elif node is StaticBody2D or node is StaticBody3D or node is AnimatableBody2D or node is AnimatableBody3D:
-		# StaticBody / AnimatableBody shared properties
+		names = _RIGID_VALUES
+	elif node is StaticBody2D or node is StaticBody3D:
 		if params.has("physics_material_override"):
-			# We just note it — use add_resource for complex resource assignment
 			return error_invalid_params("Use add_resource to set physics_material_override")
 	else:
 		return error_invalid_params("Node '%s' (%s) is not a recognized physics body type. Supported: CharacterBody2D/3D, RigidBody2D/3D, StaticBody2D/3D, AnimatableBody2D/3D" % [node_path, node.get_class()])
+	var unsaved := guard_saved_with_scene(node)
+	if not unsaved.is_empty():
+		return unsaved
 
+	var applied: Dictionary = {}
+	var changes: Array = []
+	for key: String in names:
+		if not params.has(key):
+			continue
+		var raw: Variant = params[key]
+		if raw is bool and node.get(key) is int:
+			raw = int(raw)
+		var one := PropertyParser.assign(node, key, raw)
+		if not one["ok"]:
+			for change: Dictionary in changes:
+				node.set(change["property"], change["old"])
+			return error_invalid_params("Nothing was changed. " + one["error"])
+		changes.append({"target": node, "property": key, "old": one["old"], "value": one["value"]})
+		applied[key] = raw if raw is String and not one["value"] is bool else one["value"]
 	if applied.is_empty():
-		undo_redo.commit_action()
 		return error_invalid_params("No valid properties provided for %s" % node.get_class())
+	record_values_with_undo(changes, "MCP: Setup physics body %s" % node.name)
 
-	undo_redo.commit_action()
-
+	var out := {
+		"node_path": str(root.get_path_to(node)),
+		"type": node.get_class(),
+		"applied": applied,
+	}
+	var ignored := (_CHARACTER_VALUES + _RIGID_VALUES).filter(func(key: String) -> bool: return params.has(key) and not applied.has(key))
+	if not ignored.is_empty():
+		out["ignored"] = ignored
+		out["note"] = "A %s does not have: %s" % [node.get_class(), ", ".join(ignored)]
+	return success(out)
 	return success({
 		"node_path": str(root.get_path_to(node)),
 		"type": node.get_class(),

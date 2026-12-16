@@ -22,6 +22,9 @@ func _find_unused_resources(params: Dictionary) -> Dictionary:
 	var path: String = optional_string(params, "path", "res://")
 	var include_addons: bool = optional_bool(params, "include_addons", false)
 
+	if DirAccess.open(path) == null:
+		return error_not_found("Folder '%s'" % path)
+
 	# Step 1: Collect all resource files
 	var resource_extensions: Array = ["tres", "tscn", "png", "jpg", "jpeg", "svg",
 		"wav", "ogg", "mp3", "ttf", "otf", "gdshader", "material",
@@ -29,43 +32,47 @@ func _find_unused_resources(params: Dictionary) -> Dictionary:
 	var all_resources: Array = []
 	_collect_files_by_ext(path, resource_extensions, all_resources, include_addons)
 
-	# Step 2: Collect all referencing files (.tscn, .gd, .tres)
-	var ref_extensions: Array = ["tscn", "gd", "cs", "tres", "cfg", "godot"]
+	# Step 2: Everything that can name a resource, in the whole project and the
+	# add-ons: what another folder uses is in use.
+	var ref_extensions: Array = resource_extensions.filter(func(ext: String) -> bool: return not ext in _MEDIA) + [
+		"res", "scn", "gd", "cs", "gdshaderinc", "cfg", "godot", "json", "csv", "txt", "ini", "xml", "yaml", "yml", "toml"]
 	var ref_files: Array = []
-	_collect_files_by_ext(path, ref_extensions, ref_files, include_addons)
+	_collect_files_by_ext("res://", ref_extensions, ref_files, true)
+	ref_files = ref_files.filter(func(file: String) -> bool: return not file.begins_with("res://addons/godot_mcp/"))
 
-	# Step 3: Build a set of all referenced paths (both res:// and uid:// forms)
+	# Step 3: Build a set of all referenced paths
 	var referenced: Dictionary = {}  # path -> true
-	for ref_file in ref_files:
-		var content := _read_file_text(ref_file as String)
-		if content.is_empty():
+	var beside := RegEx.create_from_string("[\"']([^\"':\\n]+\\.(?:%s))[\"']" % "|".join(PackedStringArray(resource_extensions)))
+	for ref_file: String in ref_files:
+		if _is_binary_resource(ref_file):
+			for dependency in ResourceLoader.get_dependencies(ref_file):
+				for part in dependency.split("::"):
+					_add_reference(part, ref_file, referenced)
 			continue
+		var content := _read_file_text(ref_file)
 		for prefix: String in ["res://", "uid://"]:
-			var idx := 0
-			while idx < content.length():
-				var found := content.find(prefix, idx)
-				if found == -1:
-					break
-				# Extract the path (up to quote, space, or end of line)
+			var found := content.find(prefix)
+			while found != -1:
+				# In quotes the path ends with the quote; a space or a bracket may be
+				# part of the name. Without quotes it ends there.
+				var before := content[found - 1] if found > 0 else ""
+				if before == "*" and found > 1:
+					before = content[found - 2]  # autoloads
 				var end := found + prefix.length()
-				while end < content.length():
-					var c := content[end]
-					if c == '"' or c == "'" or c == ' ' or c == '\n' or c == '\r' or c == ')' or c == ']' or c == '}':
-						break
+				var quoted := before == "\"" or before == "'"
+				if quoted:
+					while end < content.length() and content[end] != before and content[end] != "\n":
+						end += 2 if content[end] == "\\" else 1
+					_add_reference(content.substr(found, end - found).c_unescape(), ref_file, referenced)
+				end = found + prefix.length()
+				while end < content.length() and not content[end] in _PATH_ENDS:
 					end += 1
-				var ref_path := content.substr(found, end - found)
-				if ref_path.begins_with("uid://"):
-					# Map uid:// back to its res:// path. Skip self-references:
-					# .tres/.tscn headers carry the file's OWN uid, which must
-					# not count as the file being referenced by someone else.
-					var uid := ResourceUID.text_to_id(ref_path)
-					if uid != ResourceUID.INVALID_ID and ResourceUID.has_id(uid):
-						var uid_path := ResourceUID.get_id_path(uid)
-						if uid_path != str(ref_file):
-							referenced[uid_path] = true
-				else:
-					referenced[ref_path] = true
-				idx = end
+				_add_reference(content.substr(found, end - found), ref_file, referenced)
+				found = content.find(prefix, found + prefix.length())
+		if ref_file.get_extension() in ["gd", "gdshader", "gdshaderinc"]:
+			# preload("near.png") means the file beside the script
+			for hit in beside.search_all(content):
+				_add_reference(ref_file.get_base_dir().path_join(hit.get_string(1)).simplify_path(), ref_file, referenced)
 
 	# Step 3b: Seed references held by the engine via ProjectSettings
 	# (main scene, audio bus layout, icon, autoloads…) — these may be default
@@ -95,7 +102,28 @@ func _find_unused_resources(params: Dictionary) -> Dictionary:
 		"unused_count": unused.size(),
 		"total_resources_scanned": all_resources.size(),
 		"total_files_checked": ref_files.size(),
+		"note": "Not found: paths that a script puts together at run time, and files that are read some other way. Check a file before you delete it.",
 	})
+
+
+const _MEDIA := ["png", "jpg", "jpeg", "svg", "wav", "ogg", "mp3", "ttf", "otf"]
+const _PATH_ENDS := ["\"", "'", " ", "\n", "\r", ")", "]", "}", "[", "<", ",", ";"]
+
+
+func _add_reference(written: String, from: String, referenced: Dictionary) -> void:
+	var path := written
+	if written.begins_with("uid://"):
+		# .tres/.tscn headers carry the file's OWN uid, which must not count as
+		# the file being referenced by someone else.
+		var uid := ResourceUID.text_to_id(written)
+		path = ResourceUID.get_id_path(uid) if uid != ResourceUID.INVALID_ID and ResourceUID.has_id(uid) else ""
+	if path != from and path.begins_with("res://"):
+		referenced[path] = true
+
+
+func _is_binary_resource(path: String) -> bool:
+	var file := FileAccess.open(path, FileAccess.READ)
+	return file != null and file.get_buffer(4).get_string_from_ascii() in ["RSRC", "RSCC"]
 
 
 # =============================================================================
@@ -185,16 +213,19 @@ func _analyze_scene_complexity(params: Dictionary) -> Dictionary:
 	else:
 		if not ResourceLoader.exists(scene_path):
 			return error_not_found("Scene '%s'" % scene_path)
-		var packed := ResourceLoader.load(scene_path) as PackedScene
+		# From the file: what the editor has in memory may be older.
+		var packed := ResourceLoader.load(scene_path, "", ResourceLoader.CACHE_MODE_IGNORE) as PackedScene
 		if packed == null:
 			return error_internal("Failed to load scene: %s" % scene_path)
 		root = packed.instantiate()
+		if root == null:
+			return error_internal("Failed to instantiate scene: %s" % scene_path)
 
 	var total_nodes := 0
 	var max_depth := 0
 	var types: Dictionary = {}  # class_name -> count
 	var scripts_attached: Array = []
-	var resources_used: Dictionary = {}  # resource path -> count
+	var resources_used: Dictionary = {}  # resource -> count
 	var issues: Array = []
 
 	_analyze_node(root, root, 0, total_nodes, max_depth, types, scripts_attached, resources_used)
@@ -243,6 +274,12 @@ func _analyze_node(node: Node, root: Node, depth: int,
 				"node": str(root.get_path_to(node)),
 				"script": script_path,
 			})
+
+	for info in node.get_property_list():
+		if info["type"] == TYPE_OBJECT and info["usage"] & PROPERTY_USAGE_STORAGE:
+			var resource := node.get(info["name"]) as Resource
+			if resource != null:
+				resources[resource] = resources.get(resource, 0) + 1
 
 	for child in node.get_children():
 		_analyze_node(child, root, depth + 1, total_nodes, max_depth, types, scripts, resources)

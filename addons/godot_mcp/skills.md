@@ -6,7 +6,7 @@
 
 ## What is Godot MCP Pro?
 
-You have access to 197 MCP tools that connect directly to the Godot 4 editor. You can create scenes, write scripts, simulate player input, inspect running games, and more — all without the user leaving this conversation. Every change goes through Godot's UndoRedo system, so the user can always Ctrl+Z.
+You have access to 203 MCP tools that connect directly to the Godot 4 editor. You can create scenes, write scripts, simulate player input, inspect running games, and more — all without the user leaving this conversation. Every change goes through Godot's UndoRedo system, so the user can always Ctrl+Z.
 
 ## Essential Workflows
 
@@ -200,6 +200,11 @@ After creating or significantly modifying scripts, use `reload_project` to ensur
 - Long durations (1+ seconds) cause overshooting
 - For gameplay testing, prefer `simulate_action` over `simulate_key` when InputMap actions are defined
 
+### Holding an input
+- `simulate_key` with `duration` holds a key for that many seconds
+- In `run_test_scenario`, an input step without `pressed` is a tap; `pressed: true` holds until `pressed: false` or the end of the scenario
+- `simulate_sequence` returns at once; `wait_until_done: true` waits until the game has played it. Its frames are drawn frames, not time
+
 ### simulate_mouse_click
 - Default `auto_release: true` sends both press and release — required for UI buttons
 - UI buttons fire on release, so both events are needed
@@ -229,6 +234,8 @@ analyze_scene_complexity   → find performance bottlenecks
 analyze_signal_flow        → visualize signal connections
 detect_circular_dependencies → find circular script/scene references
 find_unused_resources      → clean up unused files
+find_broken_references     → files that were moved or deleted: where they are used, and candidates
+repair_references          → show the repair as a diff; apply: true writes it, with a backup
 get_performance_monitors   → FPS, memory, draw calls, physics stats
 show_editor_dock           → bring an editor dock or main screen to the front (2D, 3D, Script, Output, …); call without a name to list them (docks other than main screens need Godot 4.6+)
 ```
@@ -241,6 +248,9 @@ assert_node_state   → verify node properties match expected values
 assert_screen_text  → verify text is displayed on screen
 compare_screenshots → visual regression testing (use file paths, not base64)
 run_stress_test     → spawn many nodes to test performance
+repro_record        → record a bug: every input by frame (starts the game itself)
+repro_finish        → end the recording, replay it once, return the first failure (pass checks)
+repro_replay        → play the same input after the fix: passes / still_fails / inconclusive, before/after pictures
 set_game_speed      → set Engine.time_scale while playing: 0.25 = slow motion for capture_frames, 4 = fast-forward long waits
 ```
 

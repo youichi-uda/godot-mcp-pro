@@ -5,7 +5,7 @@ extends Node
 const REQUEST_PATH := "user://mcp_game_request"
 const RESPONSE_PATH := "user://mcp_game_response"
 
-enum State { IDLE, CAPTURING_FRAMES, MONITORING, RECORDING, MOVING_TO, WATCHING_SIGNALS }
+enum State { IDLE, CAPTURING_FRAMES, MONITORING, MOVING_TO, WATCHING_SIGNALS }
 
 var _state := State.IDLE
 var _pending_command: bool = false  # Crash recovery flag
@@ -23,12 +23,14 @@ var _capture_frames_remaining: int = 0
 var _capture_frame_interval: int = 1
 var _capture_frame_counter: int = 0
 var _capture_half_res: bool = true
+var _capture_folder: String = ""  # record_frames: where the pictures go
 var _captured_images: Array = []  # Array of base64 strings
 var _capture_node_path: String = ""  # Optional node to track per frame
 var _capture_node_props: Array = []  # Properties to snapshot per frame
 var _capture_frame_data: Array = []  # Array of per-frame node snapshots
 
 # Recording state
+var _recording := false
 var _recording_events: Array = []
 var _recording_start_msec: int = 0
 
@@ -64,6 +66,39 @@ var _moveto_look_at: bool = true
 var _moveto_keys_held: Array = []  # Track injected keys for guaranteed release
 
 
+## The running repro_record / repro_replay session, or null. See
+## mcp_repro_session.gd.
+var repro: Node = null
+
+
+## Before the main scene exists, so a recording starts with the first frame.
+func _enter_tree() -> void:
+	if not OS.has_feature("editor"):
+		return
+	# A replay runs in its own process and is named by the environment, a
+	# recording runs in the game the editor starts and is named by a file.
+	var path := OS.get_environment("GODOT_MCP_REPRO")
+	if path.is_empty():
+		path = "user://mcp_repro_request"
+		if OS.has_environment("GODOT_MCP_HEADLESS_CHILD") or not FileAccess.file_exists(path):
+			return
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+	DirAccess.remove_absolute(path)
+	if not parsed is Dictionary or Time.get_unix_time_from_system() > float(parsed.get("expires_unix", 0.0)):
+		return
+	var session: Node = load("res://addons/godot_mcp/mcp_repro_session.gd").new()
+	if session.setup(self, parsed):
+		repro = session
+		add_child(session)
+	else:
+		session.free()
+
+
+## Game tools that change the running game. A recording notes them, because a
+## replay only repeats input.
+const _CHANGES_GAME := ["set_node_property", "execute_script", "set_game_speed"]
+
+
 func _ready() -> void:
 	# Editor-driven service only — disable it in exported builds rather than
 	# stat'ing user:// every frame in players' games.
@@ -96,9 +131,6 @@ func _process(_delta: float) -> void:
 			_process_capture()
 		State.MONITORING:
 			_process_monitor()
-		State.RECORDING:
-			if FileAccess.file_exists(REQUEST_PATH):
-				_handle_request()
 		State.MOVING_TO:
 			_process_move_to(_delta)
 		State.WATCHING_SIGNALS:
@@ -120,7 +152,8 @@ func _handle_request() -> void:
 		_write_response({"error": "Invalid request JSON"})
 		return
 
-	# Abort any in-progress operation
+	# Abort any in-progress operation (an input recording is not one: it runs
+	# until stop_recording, whatever else is called meanwhile)
 	_state = State.IDLE
 	_pending_command = true
 
@@ -141,6 +174,9 @@ func _handle_request() -> void:
 		_write_response({"error": "Request expired before the game could handle it"})
 		return
 
+	if repro != null and command in _CHANGES_GAME:
+		repro.note_tool(command)
+
 	match command:
 		"get_scene_tree":
 			_cmd_get_scene_tree(params)
@@ -150,6 +186,8 @@ func _handle_request() -> void:
 			_cmd_set_node_property(params)
 		"capture_frames":
 			_cmd_capture_frames(params)
+		"record_frames":
+			_cmd_capture_frames(params, 600)
 		"monitor_properties":
 			_cmd_monitor_properties(params)
 		"execute_script":
@@ -186,6 +224,8 @@ func _handle_request() -> void:
 			_cmd_get_performance_monitors(params)
 		"set_game_speed":
 			_cmd_set_game_speed(params)
+		"missing_actions":
+			_cmd_missing_actions(params)
 		_:
 			_write_response({"error": "Unknown command: %s" % command})
 
@@ -283,6 +323,67 @@ func _node_matches_filter(node: Node, script_filter: String, type_filter: String
 	return true
 
 
+# ── Properties ────────────────────────────────────────────────────────────────
+
+## utils/property_parser.gd. Loaded when it is needed: an exported game loads
+## this service too, and has to start without the rest of the add-on.
+func _parser() -> Variant:
+	return load("res://addons/godot_mcp/utils/property_parser.gd")
+
+
+## "material:albedo_color:r" -> [the material, "albedo_color:r"]: the last object
+## on the way, and the rest of the path.
+func _locate(node: Object, property: String) -> Array:
+	var parts := property.split(":", false)
+	var holder := node
+	while parts.size() > 1:
+		var inner: Variant = holder.get(parts[0])
+		if typeof(inner) != TYPE_OBJECT or not is_instance_valid(inner):
+			break
+		holder = inner
+		parts = parts.slice(1)
+	return [holder, ":".join(parts)]
+
+
+## A property, or a part of one such as "position:x": {found, value}.
+func _read_property(node: Object, property: String) -> Dictionary:
+	var spot := _locate(node, property)
+	var holder: Object = spot[0]
+	var path: String = spot[1]
+	if not path.get_slice(":", 0) in holder:
+		return {"found": false, "value": null}
+	if not ":" in path:
+		return {"found": true, "value": holder.get(path)}
+	var value: Variant = holder.get_indexed(NodePath(path))
+	return {"found": value != null, "value": value}
+
+
+func _no_property(node: Node, property: String) -> String:
+	return "%s (%s) has no property '%s'" % [node.get_path(), node.get_class(), property]
+
+
+## The named properties, or all that the Inspector shows: {properties}, and
+## `not_found` with the names that this node does not have.
+func _read_properties(node: Node, names: Array) -> Dictionary:
+	var props := {}
+	var not_found: Array = []
+	for prop_name: Variant in names:
+		var read := _read_property(node, str(prop_name))
+		if read["found"]:
+			props[str(prop_name)] = _serialize_value(read["value"])
+		else:
+			not_found.append(str(prop_name))
+	if names.is_empty():
+		for prop_info in node.get_property_list():
+			var prop_name: String = prop_info["name"]
+			if prop_info["usage"] & PROPERTY_USAGE_EDITOR and not prop_name.begins_with("_") and prop_name != "script":
+				props[prop_name] = _serialize_value(node.get(prop_name))
+	var result := {"properties": props}
+	if not not_found.is_empty():
+		result["not_found"] = not_found
+	return result
+
+
 # ── get_node_properties ───────────────────────────────────────────────────────
 
 func _cmd_get_node_properties(params: Dictionary) -> void:
@@ -296,35 +397,32 @@ func _cmd_get_node_properties(params: Dictionary) -> void:
 		_write_response({"error": "Node not found: %s" % node_path})
 		return
 
-	var filter: Array = params.get("properties", [])
-	var props: Dictionary = {}
-
-	if filter.is_empty():
-		for prop_info in node.get_property_list():
-			var prop_name: String = prop_info["name"]
-			var usage: int = prop_info["usage"]
-			if not (usage & PROPERTY_USAGE_EDITOR):
-				continue
-			if prop_name.begins_with("_") or prop_name == "script":
-				continue
-			props[prop_name] = _serialize_value(node.get(prop_name))
-	else:
-		for prop_name: String in filter:
-			var value: Variant = node.get(prop_name)
-			props[prop_name] = _serialize_value(value)
-
-	_write_response({
+	var result := {
 		"node_path": str(node.get_path()),
 		"type": node.get_class(),
-		"properties": props,
-	})
+	}
+	result.merge(_read_properties(node, params.get("properties", [])))
+	_write_response(result)
 
 
 # ── capture_frames ────────────────────────────────────────────────────────────
 
-func _cmd_capture_frames(params: Dictionary) -> void:
+## record_frames passes a `folder`: the pictures are saved there, not sent.
+func _cmd_capture_frames(params: Dictionary, most := 30) -> void:
 	_pending_command = false  # Async command — don't trigger crash recovery
-	var count: int = clampi(params.get("count", 5), 1, 30)
+	var count: int = clampi(params.get("count", 5), 1, most)
+	_capture_folder = str(params.get("folder", ""))
+	if not _capture_folder.is_empty():
+		# Two in the same second: each has its own folder.
+		var wanted := _capture_folder
+		var n := 1
+		while DirAccess.dir_exists_absolute(_capture_folder):
+			n += 1
+			_capture_folder = "%s-%d" % [wanted, n]
+		var err := DirAccess.make_dir_recursive_absolute(_capture_folder)
+		if err != OK:
+			_write_response({"error": "Cannot create %s: %s" % [_capture_folder, error_string(err)]})
+			return
 	var interval: int = maxi(params.get("frame_interval", 10), 1)
 	_capture_half_res = params.get("half_resolution", true)
 
@@ -372,17 +470,24 @@ func _capture_one_frame() -> void:
 		var new_size := image.get_size() / 2
 		image.resize(new_size.x, new_size.y, Image.INTERPOLATE_BILINEAR)
 
-	var png_buffer := image.save_png_to_buffer()
-	_captured_images.append(Marshalls.raw_to_base64(png_buffer))
+	if _capture_folder.is_empty():
+		_captured_images.append(Marshalls.raw_to_base64(image.save_png_to_buffer()))
+	else:
+		var path := _capture_folder.path_join("frame_%04d.png" % (_captured_images.size() + 1))
+		var err := image.save_png(path)
+		if err != OK:
+			_state = State.IDLE
+			_write_response({"error": "Cannot write %s: %s. %d pictures were saved before it." % [path, error_string(err), _captured_images.size()]})
+			_captured_images.clear()
+			return
+		_captured_images.append(ProjectSettings.globalize_path(path))
 
 	# Snapshot node properties if tracking
 	if not _capture_node_path.is_empty() and not _capture_node_props.is_empty():
 		var snap := {}
 		var node := get_tree().root.get_node_or_null(_capture_node_path)
 		if node:
-			for prop_name in _capture_node_props:
-				var val = node.get(prop_name)
-				snap[prop_name] = _serialize_value(val)
+			snap = _read_properties(node, _capture_node_props)["properties"]
 		_capture_frame_data.append(snap)
 
 	_capture_frames_remaining -= 1
@@ -392,6 +497,9 @@ func _capture_one_frame() -> void:
 
 func _finish_capture() -> void:
 	_state = State.IDLE
+	if _captured_images.is_empty():
+		_write_response({"error": "No picture could be taken: the game has no window (started with --headless), or it has not drawn anything yet"})
+		return
 	var viewport := get_viewport()
 	var w := 0
 	var h := 0
@@ -403,12 +511,14 @@ func _finish_capture() -> void:
 		h = int(size.y)
 
 	var response := {
-		"frames": _captured_images,
+		"files" if not _capture_folder.is_empty() else "frames": _captured_images,
 		"count": _captured_images.size(),
 		"width": w,
 		"height": h,
 		"half_resolution": _capture_half_res,
 	}
+	if not _capture_folder.is_empty():
+		response["directory"] = ProjectSettings.globalize_path(_capture_folder)
 	if not _capture_frame_data.is_empty():
 		response["frame_data"] = _capture_frame_data
 	_write_response(response)
@@ -425,6 +535,15 @@ func _cmd_monitor_properties(params: Dictionary) -> void:
 	if _monitor_node_path.is_empty() or _monitor_properties.is_empty():
 		_write_response({"error": "node_path and properties are required"})
 		return
+
+	var node := get_node_or_null(NodePath(_monitor_node_path))
+	if node == null:
+		_write_response({"error": "Node not found: %s" % _monitor_node_path})
+		return
+	for prop_name: Variant in _monitor_properties:
+		if not _read_property(node, str(prop_name))["found"]:
+			_write_response({"error": _no_property(node, str(prop_name))})
+			return
 
 	var frame_count: int = clampi(params.get("frame_count", 60), 1, 600)
 	var interval: int = maxi(params.get("frame_interval", 1), 1)
@@ -458,7 +577,7 @@ func _sample_one_frame() -> void:
 			sample[prop_name] = null
 	else:
 		for prop_name: String in _monitor_properties:
-			sample[prop_name] = _serialize_value(node.get(prop_name))
+			sample[prop_name] = _serialize_value(_read_property(node, prop_name)["value"])
 
 	_monitor_timeline.append(sample)
 
@@ -627,21 +746,59 @@ func _cmd_set_node_property(params: Dictionary) -> void:
 		_write_response({"error": "Node not found: %s" % node_path})
 		return
 
-	var old_value: Variant = node.get(property)
-	var raw_value: Variant = params.get("value")
-	var parsed_value: Variant = _parse_value_for_type(raw_value, typeof(old_value))
-
-	node.set(property, parsed_value)
-	var new_value: Variant = node.get(property)
-
-	_write_response({
+	var done := _assign_property(node, property, params["value"])
+	if not done["ok"]:
+		_write_response({"error": "%s. Nothing was changed." % done["error"]})
+		return
+	var result := {
 		"node_path": str(node.get_path()),
 		"property": property,
-		"old_value": _serialize_value(old_value),
-		"new_value": _serialize_value(new_value),
-	})
+		"old_value": _serialize_value(done["old"]),
+		"new_value": _serialize_value(done["value"]),
+	}
+	if not done["note"].is_empty():
+		result["note"] = done["note"]
+	_write_response(result)
 
 
+## Sets a property, or a part of one ("position:x"), as assign() of
+## property_parser.gd does: {ok, error, old, value, note}.
+func _assign_property(node: Node, property: String, raw: Variant) -> Dictionary:
+	var parser: Variant = _parser()
+	var read := _read_property(node, property)
+	if not read["found"]:
+		return {"ok": false, "error": _no_property(node, property)}
+	# "Vector2(8, 8) * 2" and "PI / 2" are expressions; the parser does not read them.
+	var type := typeof(read["value"])
+	# JSON only knows decimals: 5 arrives as 5.0, and a label would show that.
+	if raw is float and type == TYPE_STRING and raw == floorf(raw):
+		raw = "%d" % raw
+	if raw is String and type != TYPE_NIL and not parser.convert_value(raw, type)["ok"]:
+		var expression := Expression.new()
+		if expression.parse(raw) == OK:
+			var result: Variant = expression.execute([], null, false)
+			if not expression.has_execute_failed() and result != null:
+				raw = result
+	var spot := _locate(node, property)
+	var holder: Object = spot[0]
+	var path: String = spot[1]
+	if not ":" in path:
+		return parser.assign(holder, path, raw, get_tree().root)
+	var wanted: Dictionary = parser.convert_value(raw, type)
+	if not wanted["ok"]:
+		return {"ok": false, "error": "%s: %s" % [property, wanted["error"]]}
+	holder.set_indexed(NodePath(path), wanted["value"])
+	var now: Variant = holder.get_indexed(NodePath(path))
+	var done := {"ok": true, "error": "", "old": read["value"], "value": now, "note": ""}
+	if not parser.is_same_value(wanted["value"], now):
+		done["ok"] = not parser.is_same_value(read["value"], now)
+		done["error"] = "'%s' did not take the value %s; it is still %s" % [property, wanted["value"], now]
+		done["note"] = "'%s' was set to %s, but it is now %s" % [property, wanted["value"], now]
+	return done
+
+
+## Only for the checks of mcp_repro_session.gd; what is set goes through
+## _assign_property().
 func _parse_value_for_type(raw: Variant, target_type: int) -> Variant:
 	if typeof(raw) == target_type:
 		return raw
@@ -854,20 +1011,7 @@ func _find_nodes_by_script_recursive(node: Node, script_filter: String, prop_fil
 			"type": node.get_class(),
 			"script": script.resource_path,
 		}
-		var props: Dictionary = {}
-		if prop_filter.is_empty():
-			for prop_info in node.get_property_list():
-				var prop_name: String = prop_info["name"]
-				var usage: int = prop_info["usage"]
-				if not (usage & PROPERTY_USAGE_EDITOR):
-					continue
-				if prop_name.begins_with("_") or prop_name == "script":
-					continue
-				props[prop_name] = _serialize_value(node.get(prop_name))
-		else:
-			for prop_name: String in prop_filter:
-				props[prop_name] = _serialize_value(node.get(prop_name))
-		entry["properties"] = props
+		entry.merge(_read_properties(node, prop_filter))
 		results.append(entry)
 
 	for child in node.get_children():
@@ -887,28 +1031,12 @@ func _cmd_get_autoload(params: Dictionary) -> void:
 		_write_response({"error": "Autoload not found: %s" % autoload_name})
 		return
 
-	var prop_filter: Array = params.get("properties", [])
-	var props: Dictionary = {}
-
-	if prop_filter.is_empty():
-		for prop_info in node.get_property_list():
-			var prop_name: String = prop_info["name"]
-			var usage: int = prop_info["usage"]
-			if not (usage & PROPERTY_USAGE_EDITOR):
-				continue
-			if prop_name.begins_with("_") or prop_name == "script":
-				continue
-			props[prop_name] = _serialize_value(node.get(prop_name))
-	else:
-		for prop_name: String in prop_filter:
-			props[prop_name] = _serialize_value(node.get(prop_name))
-
 	var result := {
 		"name": autoload_name,
 		"path": str(node.get_path()),
 		"type": node.get_class(),
-		"properties": props,
 	}
+	result.merge(_read_properties(node, params.get("properties", [])))
 	var script: Script = node.get_script()
 	if script:
 		result["script"] = script.resource_path
@@ -938,21 +1066,9 @@ func _cmd_batch_get_properties(params: Dictionary) -> void:
 			results.append({"path": node_path, "properties": {}, "error": "Node not found"})
 			continue
 
-		var props: Dictionary = {}
-		if prop_filter.is_empty():
-			for prop_info in node.get_property_list():
-				var prop_name: String = prop_info["name"]
-				var usage: int = prop_info["usage"]
-				if not (usage & PROPERTY_USAGE_EDITOR):
-					continue
-				if prop_name.begins_with("_") or prop_name == "script":
-					continue
-				props[prop_name] = _serialize_value(node.get(prop_name))
-		else:
-			for prop_name: String in prop_filter:
-				props[prop_name] = _serialize_value(node.get(prop_name))
-
-		results.append({"path": node_path, "properties": props})
+		var result := {"path": node_path}
+		result.merge(_read_properties(node, prop_filter))
+		results.append(result)
 
 	_write_response({"nodes": results, "count": results.size()})
 
@@ -960,24 +1076,34 @@ func _cmd_batch_get_properties(params: Dictionary) -> void:
 # ── find_ui_elements ─────────────────────────────────────────────────────────
 
 func _cmd_find_ui_elements(params: Dictionary) -> void:
-	var root := get_tree().current_scene
-	if root == null:
-		_write_response({"error": "No current scene"})
-		return
-
+	# From the root: an autoload can have an interface as well.
 	var type_filter: String = params.get("type_filter", "")
 	var elements: Array = []
-	_find_ui_recursive(root, type_filter, elements)
+	_find_ui_recursive(get_tree().root, type_filter, elements)
 	_write_response({"elements": elements, "count": elements.size()})
 
 
 func _find_ui_recursive(node: Node, type_filter: String, results: Array) -> void:
-	if node is Control and node.visible:
+	if node is Control and node.is_visible_in_tree():
 		var ctrl: Control = node
 		var entry: Dictionary = {}
 		var include := false
 
-		if ctrl is Button:
+		if ctrl is OptionButton:
+			var ob: OptionButton = ctrl
+			entry["type"] = "OptionButton"
+			entry["text"] = ob.text
+			entry["disabled"] = ob.disabled
+			entry["selected"] = ob.selected
+			include = true
+		elif ctrl is CheckBox:
+			var cb: CheckBox = ctrl
+			entry["type"] = "CheckBox"
+			entry["text"] = cb.text
+			entry["disabled"] = cb.disabled
+			entry["checked"] = cb.button_pressed
+			include = true
+		elif ctrl is Button:
 			var btn: Button = ctrl
 			entry["type"] = "Button"
 			entry["text"] = btn.text
@@ -987,6 +1113,10 @@ func _find_ui_recursive(node: Node, type_filter: String, results: Array) -> void
 			var lbl: Label = ctrl
 			entry["type"] = "Label"
 			entry["text"] = lbl.text
+			include = true
+		elif ctrl is RichTextLabel:
+			entry["type"] = "RichTextLabel"
+			entry["text"] = (ctrl as RichTextLabel).get_parsed_text().left(4000)
 			include = true
 		elif ctrl is LineEdit:
 			var le: LineEdit = ctrl
@@ -999,18 +1129,6 @@ func _find_ui_recursive(node: Node, type_filter: String, results: Array) -> void
 			entry["type"] = "TextEdit"
 			entry["text"] = te.text.left(200)
 			include = true
-		elif ctrl is OptionButton:
-			var ob: OptionButton = ctrl
-			entry["type"] = "OptionButton"
-			entry["text"] = ob.text
-			entry["selected"] = ob.selected
-			include = true
-		elif ctrl is CheckBox:
-			var cb: CheckBox = ctrl
-			entry["type"] = "CheckBox"
-			entry["text"] = cb.text
-			entry["checked"] = cb.button_pressed
-			include = true
 		elif ctrl is HSlider or ctrl is VSlider:
 			var sl: Range = ctrl
 			entry["type"] = "HSlider" if ctrl is HSlider else "VSlider"
@@ -1020,10 +1138,13 @@ func _find_ui_recursive(node: Node, type_filter: String, results: Array) -> void
 			include = true
 
 		if include:
-			if not type_filter.is_empty() and entry.get("type", "") != type_filter:
+			if not type_filter.is_empty() and not ctrl.is_class(type_filter):
 				pass  # Skip non-matching types
 			else:
-				var rect := ctrl.get_global_rect()
+				# Where it is on the screen, also with a camera or a moved layer.
+				var rect := ctrl.get_global_transform_with_canvas() * Rect2(Vector2.ZERO, ctrl.size)
+				if not _is_tiny_headless(ctrl.get_viewport()) and not ctrl.get_viewport().get_visible_rect().intersects(rect):
+					entry["on_screen"] = false
 				entry["name"] = str(ctrl.name)
 				entry["path"] = str(ctrl.get_path())
 				entry["rect"] = {
@@ -1051,27 +1172,61 @@ func _cmd_click_button_by_text(params: Dictionary) -> void:
 		_write_response({"error": "'text' is required"})
 		return
 
-	var root := get_tree().current_scene
-	if root == null:
-		_write_response({"error": "No current scene"})
+	var hidden: Array[Button] = []
+	var shown: Array[Button] = []
+	_find_buttons(get_tree().root, text.to_lower().strip_edges(), partial, shown, hidden)
+	if shown.is_empty():
+		if hidden.is_empty():
+			_write_response({"error": "No visible button found with text: '%s'" % text})
+		else:
+			_write_response({"error": "No visible button found with text: '%s'. %s is hidden." % [text, hidden[0].get_path()]})
+		return
+	# "Start" is the button Start, not Restart.
+	var exact := shown.filter(func(b: Button) -> bool: return b.text.to_lower().strip_edges() == text.to_lower().strip_edges())
+	if not exact.is_empty():
+		shown.assign(exact)
+
+	var usable: Array[Button] = []
+	var problems: PackedStringArray = []
+	for one in shown:
+		var problem := _why_not_clickable(one)
+		if problem.is_empty():
+			usable.append(one)
+		else:
+			problems.append("'%s' (%s) %s" % [one.text, one.get_path(), problem])
+	if usable.is_empty():
+		_write_response({"error": "Not clicked, a player could not press it: %s" % "; ".join(problems)})
+		return
+	if usable.size() > 1:
+		var list := usable.map(func(b: Button) -> String: return "'%s' (%s) at %s" % [b.text, b.get_path(), _click_point(b)])
+		_write_response({"error": "%d buttons fit '%s': %s. None was clicked. Give the whole text of one, or use simulate_mouse_click at its place." % [usable.size(), text, "; ".join(PackedStringArray(list))]})
 		return
 
-	var btn: Button = _find_button_by_text(root, text, partial)
-	if btn == null:
-		_write_response({"error": "No visible button found with text: '%s'" % text})
-		return
-
-	var rect := btn.get_global_rect()
-	var center := rect.get_center()
+	var btn := usable[0]
+	var center := _click_point(btn)
 	var btn_text_value := btn.text
+	var viewport := btn.get_viewport()
 
 	# Capture button path before clicking — the click may trigger a scene
 	# transition that removes the node from the tree.
-	var btn_path := str(btn.get_path()) if btn.is_inside_tree() else ""
+	var btn_path := str(btn.get_path())
+	if repro != null and _mouse_entry(viewport, center)[0] != get_tree().root:
+		# A replay can only play input into the main window.
+		repro.note_press(btn_path)
 
-	# Emit the pressed signal directly — more reliable than Input.parse_input_event
-	# which doesn't always reach GUI Controls.
-	btn.emit_signal("pressed")
+	# A real press and release, straight into the button's viewport: it arrives
+	# at once, and check boxes and lists do what they do for a player.
+	var reacted := [false]
+	var watch := func() -> void: reacted[0] = true
+	btn.pressed.connect(watch)
+	_push_mouse(viewport, center, true)
+	if is_instance_valid(viewport):
+		_push_mouse(viewport, center, false)
+	if is_instance_valid(btn):
+		btn.pressed.disconnect(watch)
+		if not reacted[0]:
+			_write_response({"error": "'%s' (%s) did not react to the click. The game may be paused (see its process_mode), a window may be open in front of it, or the game took the click in _input()." % [btn_text_value, btn_path]})
+			return
 
 	# After the click, the node may have been freed due to scene transition.
 	# Re-check before accessing any node properties.
@@ -1093,21 +1248,95 @@ func _cmd_click_button_by_text(params: Dictionary) -> void:
 	})
 
 
-func _find_button_by_text(node: Node, text: String, partial: bool) -> Button:
-	if node is Button and node.visible:
+func _find_buttons(node: Node, text: String, partial: bool, shown: Array[Button], hidden: Array[Button]) -> void:
+	if node is Button:
 		var btn: Button = node
 		var btn_text := btn.text.to_lower().strip_edges()
-		var search_text := text.to_lower().strip_edges()
-		if partial and btn_text.contains(search_text):
-			return btn
-		elif not partial and btn_text == search_text:
-			return btn
-
+		if btn_text == text or (partial and btn_text.contains(text)):
+			(shown if btn.is_visible_in_tree() else hidden).append(btn)
 	for child in node.get_children():
-		var found := _find_button_by_text(child, text, partial)
-		if found != null:
-			return found
-	return null
+		_find_buttons(child, text, partial, shown, hidden)
+
+
+## The middle of a control, in the coordinates of its viewport.
+func _click_point(control: Control) -> Vector2:
+	return control.get_global_transform_with_canvas() * (control.size / 2.0)
+
+
+## Without a display a window has 64x64 pixels or less unless the game sets its
+## size. Nothing can be said about the edges of the screen then.
+func _is_tiny_headless(viewport: Viewport) -> bool:
+	return DisplayServer.get_name() == "headless" and viewport is Window and (viewport as Window).size <= Vector2i(64, 64)
+
+
+## "" when a click in the middle of the button would reach it.
+func _why_not_clickable(btn: Button) -> String:
+	if btn.disabled:
+		return "is disabled"
+	var viewport := btn.get_viewport()
+	var at := _click_point(btn)
+	if not _is_tiny_headless(viewport) and not viewport.get_visible_rect().has_point(at):
+		return "is outside the screen, at %s" % at
+	# Move the mouse there and ask Godot which control is under it.
+	_push_mouse(viewport, at)
+	var top := viewport.gui_get_hovered_control()
+	var over: Node = top
+	while over != null and over != btn:
+		# Only a child passes the click on to the button.
+		if not over is Control or (over as Control).mouse_filter == Control.MOUSE_FILTER_STOP:
+			over = null
+		else:
+			over = over.get_parent()
+	if over == btn:
+		return ""
+	if top == null and _mouse_entry(viewport, at)[0] != get_tree().root:
+		# Godot does not say it here. The click itself will show it.
+		return ""
+	if top == null:
+		return "cannot be reached by the mouse at %s (cut off by its container, or behind a window)" % at
+	return "is covered by %s" % top.get_path()
+
+
+## Where a player's mouse input comes in: [viewport, position]. A SubViewport in
+## a container gets it from the container, a window inside the game's window from
+## the viewport that shows it.
+func _mouse_entry(viewport: Viewport, at: Vector2) -> Array:
+	while true:
+		if viewport is SubViewport and viewport.get_parent() is SubViewportContainer:
+			var container: SubViewportContainer = viewport.get_parent()
+			var shrink := container.stretch_shrink if container.stretch else 1
+			at = container.get_global_transform_with_canvas() * (viewport.get_final_transform() * at * shrink)
+			viewport = container.get_viewport()
+		elif viewport is Window and viewport.get_parent() != null and (viewport as Window).is_embedded():
+			at = Vector2((viewport as Window).position) + viewport.get_final_transform() * at
+			viewport = viewport.get_parent().get_viewport()
+			while not viewport.gui_embed_subwindows and viewport.get_parent() != null:
+				viewport = viewport.get_parent().get_viewport()
+		else:
+			break
+	return [viewport, at]
+
+
+## Mouse input for one viewport, in its own coordinates. Without `pressed` the
+## mouse only moves there.
+func _push_mouse(viewport: Viewport, at: Vector2, pressed: Variant = null) -> void:
+	var entry := _mouse_entry(viewport, at)
+	viewport = entry[0]
+	at = entry[1]
+	var event: InputEventMouse
+	if pressed == null:
+		event = InputEventMouseMotion.new()
+	else:
+		event = InputEventMouseButton.new()
+		event.set("button_index", MOUSE_BUTTON_LEFT)
+		event.set("pressed", pressed)
+		event.button_mask = MOUSE_BUTTON_MASK_LEFT if pressed else 0
+	event.device = _input_device_id("DEVICE_ID_MOUSE")
+	event.position = at
+	event.global_position = at
+	if repro != null and viewport == get_tree().root:
+		repro.note_injected(event, "push")
+	viewport.push_input(event, true)
 
 
 # ── wait_for_node ────────────────────────────────────────────────────────────
@@ -1122,10 +1351,11 @@ func _cmd_wait_for_node(params: Dictionary) -> void:
 	var timeout_sec: float = params.get("timeout", 5.0)
 	var poll_interval: int = maxi(int(params.get("poll_frames", 5)), 1)
 
-	var attempts := int(timeout_sec / (poll_interval / 60.0))
-	var frame_counter := 0
+	# By the clock: frames are not always 60 per second.
+	var deadline_ms := Time.get_ticks_msec() + int(timeout_sec * 1000.0)
+	var request_id := _request_id
 
-	for i in attempts:
+	while true:
 		var node := get_node_or_null(NodePath(node_path))
 		if node != null:
 			var result := {
@@ -1139,10 +1369,15 @@ func _cmd_wait_for_node(params: Dictionary) -> void:
 				result["script"] = script.resource_path
 			_write_response(result)
 			return
+		if Time.get_ticks_msec() >= deadline_ms:
+			break
 
 		# Wait poll_interval frames
 		for _f in poll_interval:
 			await get_tree().process_frame
+		# The editor has given up on this request and sent another one.
+		if _request_id != request_id:
+			return
 
 	_write_response({
 		"found": false,
@@ -1311,7 +1546,7 @@ func _cmd_navigate_to(params: Dictionary) -> void:
 		# Camera forward (XZ plane)
 		camera_forward = -camera.global_basis.z
 		var cam_flat := Vector3(camera_forward.x, 0, camera_forward.z).normalized()
-		var cam_right := Vector3(camera_forward.z, 0, -camera_forward.x).normalized()
+		var cam_right := Vector3(-camera_forward.z, 0, camera_forward.x).normalized()
 
 		if flat_dir.length() > 0.01:
 			# Project target direction onto camera axes
@@ -1540,12 +1775,19 @@ func _inject_key(keycode: int, pressed: bool) -> void:
 	var event := InputEventKey.new()
 	event.device = _input_device_id("DEVICE_ID_KEYBOARD")
 	event.keycode = keycode
+	event.physical_keycode = keycode  # actions mapped to a physical key
 	event.pressed = pressed
-	Input.parse_input_event(event)
+	_inject_event(event)
 	if pressed:
 		_moveto_keys_held.append(keycode)
 	else:
 		_moveto_keys_held.erase(keycode)
+
+
+func _inject_event(event: InputEvent) -> void:
+	if repro != null:
+		repro.note_injected(event)
+	Input.parse_input_event(event)
 
 
 func _release_all_keys() -> void:
@@ -1553,8 +1795,9 @@ func _release_all_keys() -> void:
 		var event := InputEventKey.new()
 		event.device = _input_device_id("DEVICE_ID_KEYBOARD")
 		event.keycode = keycode
+		event.physical_keycode = keycode
 		event.pressed = false
-		Input.parse_input_event(event)
+		_inject_event(event)
 	_moveto_keys_held.clear()
 
 
@@ -1563,14 +1806,14 @@ func _release_all_keys() -> void:
 func _cmd_start_recording(_params: Dictionary) -> void:
 	_recording_events.clear()
 	_recording_start_msec = Time.get_ticks_msec()
-	_state = State.RECORDING
+	_recording = true
 	set_process_input(true)
 	_write_response({"recording": true, "message": "Recording started"})
 
 
 func _cmd_stop_recording(_params: Dictionary) -> void:
 	set_process_input(false)
-	_state = State.IDLE
+	_recording = false
 	var events := _recording_events.duplicate()
 	var duration_ms := Time.get_ticks_msec() - _recording_start_msec
 	_write_response({
@@ -1600,7 +1843,7 @@ func _cmd_replay_recording(params: Dictionary) -> void:
 
 		var event := _reconstruct_event(event_data)
 		if event != null:
-			Input.parse_input_event(event)
+			_inject_event(event)
 
 	_write_response({
 		"replayed": true,
@@ -1610,7 +1853,7 @@ func _cmd_replay_recording(params: Dictionary) -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if _state != State.RECORDING:
+	if not _recording:
 		return
 
 	var time_ms := Time.get_ticks_msec() - _recording_start_msec
@@ -1649,6 +1892,17 @@ func _input(event: InputEvent) -> void:
 	_recording_events.append(data)
 
 
+## _input() gets mouse events in the coordinates of the view, parse_input_event()
+## takes those of the window. They differ when the game scales its picture.
+func _recorded_view() -> Transform2D:
+	return get_viewport().get_final_transform() if is_inside_tree() else Transform2D.IDENTITY
+
+
+func _recorded_point(data: Dictionary, key: String) -> Vector2:
+	var point: Dictionary = data.get(key, {})
+	return Vector2(point.get("x", 0.0), point.get("y", 0.0))
+
+
 func _reconstruct_event(data: Dictionary) -> InputEvent:
 	var type: String = data.get("type", "")
 	match type:
@@ -1658,6 +1912,13 @@ func _reconstruct_event(data: Dictionary) -> InputEvent:
 			var keycode_str: String = data.get("keycode", "")
 			if not keycode_str.is_empty():
 				event.keycode = OS.find_keycode_from_string(keycode_str)
+			# Recorded separately; without it, actions mapped to a physical key
+			# (the Input Map default) did not fire in a replay.
+			var physical_str: String = data.get("physical_keycode", "")
+			if not physical_str.is_empty():
+				event.physical_keycode = OS.find_keycode_from_string(physical_str)
+			else:
+				event.physical_keycode = event.keycode
 			event.pressed = data.get("pressed", true)
 			event.shift_pressed = data.get("shift", false)
 			event.ctrl_pressed = data.get("ctrl", false)
@@ -1669,18 +1930,15 @@ func _reconstruct_event(data: Dictionary) -> InputEvent:
 			event.button_index = data.get("button", MOUSE_BUTTON_LEFT)
 			event.pressed = data.get("pressed", true)
 			event.double_click = data.get("double_click", false)
-			var pos: Dictionary = data.get("position", {})
-			event.position = Vector2(pos.get("x", 0.0), pos.get("y", 0.0))
+			event.position = _recorded_view() * _recorded_point(data, "position")
 			event.global_position = event.position
 			return event
 		"mouse_motion":
 			var event := InputEventMouseMotion.new()
 			event.device = _input_device_id("DEVICE_ID_MOUSE")
-			var pos: Dictionary = data.get("position", {})
-			event.position = Vector2(pos.get("x", 0.0), pos.get("y", 0.0))
+			event.position = _recorded_view() * _recorded_point(data, "position")
 			event.global_position = event.position
-			var rel: Dictionary = data.get("relative", {})
-			event.relative = Vector2(rel.get("x", 0.0), rel.get("y", 0.0))
+			event.relative = _recorded_view().basis_xform(_recorded_point(data, "relative"))
 			return event
 		"action":
 			var event := InputEventAction.new()
@@ -1747,32 +2005,39 @@ func _cmd_assert_node_state(params: Dictionary) -> void:
 		_write_response({"error": "Node not found: %s" % node_path})
 		return
 
-	var actual: Variant
-	if ":" in property:
-		actual = node.get_indexed(NodePath(property))
-	else:
-		actual = node.get(property)
+	var read := _read_property(node, property)
+	if not read["found"]:
+		_write_response({"error": _no_property(node, property)})
+		return
+	var actual: Variant = read["value"]
 	var expected: Variant = params.get("expected", null)
 	var operator: String = params.get("operator", "eq")
 	var passed: bool = false
 
 	match operator:
 		"eq":
-			passed = (str(actual) == str(expected)) or (actual == expected)
+			passed = _equals(actual, expected)
 		"neq":
-			passed = (actual != expected) and (str(actual) != str(expected))
-		"gt":
-			passed = float(actual) > float(expected)
-		"lt":
-			passed = float(actual) < float(expected)
-		"gte":
-			passed = float(actual) >= float(expected)
-		"lte":
-			passed = float(actual) <= float(expected)
+			passed = not _equals(actual, expected)
+		"gt", "lt", "gte", "lte":
+			var a: Dictionary = _parser().convert_value(actual, TYPE_FLOAT)
+			var b: Dictionary = _parser().convert_value(expected, TYPE_FLOAT)
+			if not a["ok"] or not b["ok"]:
+				_write_response({"error": "'%s' needs two numbers, but '%s' is %s and expected is %s" % [operator, property, actual, expected]})
+				return
+			match operator:
+				"gt": passed = a["value"] > b["value"]
+				"lt": passed = a["value"] < b["value"]
+				"gte": passed = a["value"] >= b["value"]
+				"lte": passed = a["value"] <= b["value"]
 		"contains":
-			passed = str(actual).contains(str(expected))
+			passed = _contains(actual, expected)
 		"type_is":
-			passed = typeof(actual) == int(expected) or type_string(typeof(actual)) == str(expected)
+			var type := typeof(actual)
+			if expected is int or expected is float or str(expected).is_valid_int():
+				passed = type == int(expected)
+			else:
+				passed = type_string(type) == str(expected) or (type == TYPE_OBJECT and is_instance_valid(actual) and actual.is_class(str(expected)))
 		_:
 			_write_response({"error": "Unknown operator: %s" % operator})
 			return
@@ -1788,6 +2053,47 @@ func _cmd_assert_node_state(params: Dictionary) -> void:
 			"passed": passed,
 		}
 	})
+
+
+## `expected` comes from JSON: "Vector2(3, 4)" or {x, y} is a position there.
+func _equals(actual: Variant, expected: Variant) -> bool:
+	if str(actual) == str(expected):
+		return true
+	if (actual is int or actual is float) and (expected is int or expected is float):
+		return actual == expected
+	if typeof(actual) >= TYPE_ARRAY and expected is Array:
+		if actual.size() != expected.size():
+			return false
+		for i in actual.size():
+			if not _equals(actual[i], expected[i]):
+				return false
+		return true
+	var wanted: Dictionary = _parser().convert_value(expected, typeof(actual))
+	return wanted["ok"] and _parser().is_same_value(actual, wanted["value"])
+
+
+## A list contains one of its items; everything else is searched as text, also a
+## list of lists or objects.
+func _contains(actual: Variant, expected: Variant) -> bool:
+	if typeof(actual) < TYPE_ARRAY:
+		return str(actual).contains(str(expected))
+	for item: Variant in actual:
+		if typeof(item) in [TYPE_OBJECT, TYPE_DICTIONARY] or typeof(item) >= TYPE_ARRAY:
+			return str(actual).contains(str(expected))
+		if _equals(item, expected):
+			return true
+	return false
+
+
+# ── missing_actions ───────────────────────────────────────────────────────────
+
+## Which of these actions the Input Map of the game does not have.
+func _cmd_missing_actions(params: Dictionary) -> void:
+	var missing: Array = []
+	for action: Variant in params.get("actions", []):
+		if not InputMap.has_action(str(action)):
+			missing.append(str(action))
+	_write_response({"missing": missing})
 
 
 # ── get_performance_monitors ──────────────────────────────────────────────────

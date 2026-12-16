@@ -4,6 +4,10 @@ extends "res://addons/godot_mcp/commands/base_command.gd"
 ## Test automation framework tools.
 ## Editor-side orchestration + runtime assertions via file-based IPC.
 
+const InputService := preload("res://addons/godot_mcp/mcp_input_service.gd")
+const InputCommands := preload("res://addons/godot_mcp/commands/input_commands.gd")
+const RuntimeCommands := preload("res://addons/godot_mcp/commands/runtime_commands.gd")
+
 
 func get_commands() -> Dictionary:
 	return {
@@ -28,7 +32,7 @@ func _run_test_scenario(params: Dictionary) -> Dictionary:
 	## (input simulation, waits, assertions, screenshots), return pass/fail results.
 	##
 	## Steps array: [{type: "input"|"wait"|"assert"|"screenshot", ...params}]
-	##   - input: {type:"input", action:str, pressed:bool} or {type:"input", keycode:str}
+	##   - input: {type:"input", action:str} or {type:"input", keycode:str}, see _execute_input_step
 	##   - wait: {type:"wait", seconds:float} or {type:"wait", node_path:str, timeout:float}
 	##   - assert: {type:"assert", node_path:str, property:str, expected:val, operator:str}
 	##   - screenshot: {type:"screenshot"} — captures a frame for visual inspection
@@ -83,9 +87,13 @@ func _run_test_scenario(params: Dictionary) -> Dictionary:
 	var pass_count: int = 0
 	var fail_count: int = 0
 	var error_count: int = 0
+	var held := {} # releases still owed
+	var completed := 0
+	var session := _play_session_gen
 
 	for i in steps.size():
 		var step: Dictionary = steps[i]
+		completed = i + 1
 		if not step.has("type"):
 			results.append({"step": i, "error": "Missing 'type' field"})
 			error_count += 1
@@ -96,7 +104,7 @@ func _run_test_scenario(params: Dictionary) -> Dictionary:
 
 		match step_type:
 			"input":
-				var input_result := await _execute_input_step(step)
+				var input_result := await _execute_input_step(step, held)
 				step_result.merge(input_result)
 				# An input step that could not be sent is an error; the
 				# scenario must not report all_passed without its input.
@@ -106,6 +114,8 @@ func _run_test_scenario(params: Dictionary) -> Dictionary:
 			"wait":
 				var wait_result := await _execute_wait_step(step)
 				step_result.merge(wait_result)
+				if wait_result.has("error"):
+					error_count += 1
 
 			"assert":
 				var assert_result := await _execute_assert_step(step)
@@ -128,7 +138,7 @@ func _run_test_scenario(params: Dictionary) -> Dictionary:
 					step_result["captured"] = true
 				else:
 					step_result["captured"] = false
-					step_result["error"] = "Screenshot capture failed"
+					step_result["error"] = "Screenshot capture failed: %s" % screenshot_result["error"]["message"]
 					error_count += 1
 
 			_:
@@ -142,16 +152,42 @@ func _run_test_scenario(params: Dictionary) -> Dictionary:
 			results.append({"step": i + 1, "error": "Game stopped unexpectedly"})
 			error_count += 1
 			break
+		# The rest is not meant for another game.
+		if session != _play_session_gen:
+			results.append({"step": i + 1, "error": "The game was started again during the scenario"})
+			error_count += 1
+			break
+		# Nor can it mean anything once the game no longer takes the input, and
+		# every further step would wait as long again.
+		if step_result.has("unconfirmed"):
+			break
+
+	# Input still down here must not reach the next test.
+	var released: Array = []
+	var release_error := ""
+	if not held.is_empty() and session == _play_session_gen and ei.is_playing_scene():
+		release_error = (await _send_input(held.values(), 1, RELEASE_PATIENCE_SEC))["error"]
+		if release_error.is_empty():
+			released = held.values().map(func(e: Dictionary) -> String: return str(e.get("action", e.get("keycode"))))
+		else:
+			error_count += 1
 
 	var summary := {
 		"total_steps": steps.size(),
-		"completed_steps": results.size(),
+		"completed_steps": completed,
 		"assertions_passed": pass_count,
 		"assertions_failed": fail_count,
 		"errors": error_count,
-		"all_passed": fail_count == 0 and error_count == 0,
+		"all_passed": fail_count == 0 and error_count == 0 and pass_count > 0,
 		"results": results,
 	}
+	if pass_count + fail_count == 0:
+		summary["no_checks"] = true
+		summary["note"] = "There was no 'assert' step, so nothing was checked. 'errors' tells whether the steps could be carried out."
+	if not released.is_empty():
+		summary["released_at_end"] = released
+	if not release_error.is_empty():
+		summary["release_error"] = "Input may still be held: %s" % release_error
 
 	return success(summary)
 
@@ -185,6 +221,8 @@ func _assert_node_state(params: Dictionary) -> Dictionary:
 	}, 5.0)
 
 	if result.has("error"):
+		# A check that could not be made has not passed, also in the report.
+		_test_results.append({"assertion": "node_state", "node_path": path_result[0], "property": prop_result[0], "passed": false, "error": result["error"]["message"]})
 		return result
 
 	# The game reply is wrapped twice ({"result": {"result": {...}}}) — unwrap
@@ -222,7 +260,7 @@ func _assert_screen_text(params: Dictionary) -> Dictionary:
 
 	for element: Dictionary in elements:
 		var element_text: String = str(element.get("text", ""))
-		if element_text.is_empty():
+		if element_text.is_empty() or element.get("on_screen") == false:
 			continue
 		all_texts.append(element_text)
 
@@ -279,8 +317,7 @@ func _run_stress_test(params: Dictionary) -> Dictionary:
 			"suggestion": "Use play_scene first"
 		})
 
-	# Record initial error count from log
-	var initial_errors := _count_log_errors()
+	var initial_errors := _count_game_errors()
 
 	# Generate random input events
 	var actions := ["ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel"]
@@ -288,6 +325,9 @@ func _run_stress_test(params: Dictionary) -> Dictionary:
 	var custom_actions: Array = params.get("actions", [])
 	for action in custom_actions:
 		actions.append(str(action))
+	var problem: String = await InputCommands.find_problem(self, actions.map(func(a: String) -> Dictionary: return {"type": "action", "action": a}))
+	if not problem.is_empty():
+		return error_invalid_params("Nothing was sent: " + problem)
 
 	var events_sent: int = 0
 	var last_ack := ""
@@ -366,13 +406,18 @@ func _run_stress_test(params: Dictionary) -> Dictionary:
 		# so nothing keeps firing into whatever runs next.
 		input_cancelled = await _cancel_game_input_queue(stress_group)
 	var elapsed := (Time.get_ticks_msec() - start_time) / 1000.0
-	var final_errors := _count_log_errors()
-	var new_errors := final_errors - initial_errors
+	# What the game has just reported is still on its way to the debugger.
+	await get_tree().create_timer(0.3).timeout
+	var final_errors := _count_game_errors()
+	var new_errors: Variant = maxi(final_errors - initial_errors, 0)
+	if final_errors < 0 or initial_errors < 0:
+		new_errors = null
 
 	# Check if game is still running
 	var still_running := ei.is_playing_scene()
+	var stop := RuntimeCommands.read_stop(_find_script_editor_debugger())
 
-	return success({
+	var report := {
 		"completed": true,
 		"crashed": not still_running,
 		"duration_seconds": elapsed,
@@ -382,7 +427,14 @@ func _run_stress_test(params: Dictionary) -> Dictionary:
 		"batches_unconfirmed": batches_unconfirmed,
 		"stopped_early": stopped_early,
 		"input_cancelled": input_cancelled,
-	})
+	}
+	if not stop.is_empty():
+		report["stopped_at_error"] = "%s (%s:%d). The debugger has halted the game." % [stop["reason"], stop["file"], stop["line"]]
+		if new_errors != null:
+			report["new_errors"] = maxi(new_errors, 1)
+	if new_errors == null:
+		report["errors_unknown"] = "The debugger's list of errors could not be read. See get_editor_errors."
+	return success(report)
 
 
 ## Asks the game to drop this run's queued input (cancel_group) and deliver
@@ -449,59 +501,96 @@ func _get_test_report(params: Dictionary) -> Dictionary:
 
 # ── Step Executors (for run_test_scenario) ────────────────────────────────────
 
-func _execute_input_step(step: Dictionary) -> Dictionary:
+func _execute_input_step(step: Dictionary, held: Dictionary) -> Dictionary:
 	## Execute an input step: simulate action or key press.
-	var events: Array = []
-
+	##   no "pressed"         a tap: press and release
+	##   "pressed": true      stays down until a step with "pressed": false, or
+	##                        the end of the scenario
+	##   "pressed": false     release
+	## "auto_release" overrules it: true makes a tap, false leaves the input
+	## down even after the scenario.
+	var event: Dictionary
 	if step.has("action"):
-		var pressed: bool = step.get("pressed", true) as bool
-		events.append({
+		event = {
 			"type": "action",
 			"action": str(step["action"]),
-			"pressed": pressed,
 			"strength": float(step.get("strength", 1.0)),
-		})
-		# Auto-release if pressed
-		if pressed and step.get("auto_release", true):
-			events.append({
-				"type": "action",
-				"action": str(step["action"]),
-				"pressed": false,
-				"strength": 0.0,
-			})
+		}
 	elif step.has("keycode"):
-		var pressed: bool = step.get("pressed", true) as bool
-		events.append({
+		event = {
 			"type": "key",
 			"keycode": str(step["keycode"]),
-			"pressed": pressed,
 			"shift": step.get("shift", false),
 			"ctrl": step.get("ctrl", false),
 			"alt": step.get("alt", false),
-		})
-		# Auto-release if pressed, mirroring the action branch — otherwise the
-		# key stays held for the rest of the session and corrupts later steps
-		if pressed and step.get("auto_release", true):
-			events.append({
-				"type": "key",
-				"keycode": str(step["keycode"]),
-				"pressed": false,
-				"shift": step.get("shift", false),
-				"ctrl": step.get("ctrl", false),
-				"alt": step.get("alt", false),
-			})
+		}
 	else:
 		return {"error": "Input step requires 'action' or 'keycode'"}
 
+	var problem: String = await InputCommands.find_problem(self, [event])
+	if not problem.is_empty():
+		return {"error": problem}
+
+	var pressed: bool = optional_bool(step, "pressed", true)
+	var tap: bool = pressed and optional_bool(step, "auto_release", step.get("pressed") == null)
+	event["pressed"] = pressed
+	var release := event.duplicate()
+	release["pressed"] = false
+	if release.has("strength"):
+		release["strength"] = 0.0
+	var events: Array = [event]
+	if tap:
+		events.append(release)
+
+	# The step is over when the game has the input: it may be queued behind a
+	# sequence that still plays, and a wait after this step must not start
+	# before the key is down.
+	var sent := await _send_input(events, int(step.get("frame_delay", 1)), INPUT_PATIENCE_SEC)
+	var failed: String = sent["error"]
+
+	# The game accepts several spellings of a key.
+	var key := "action:%s" % event.get("action", "")
+	if event["type"] == "key":
+		key = "key:%d" % InputService.keycode_from_name(event["keycode"])
+	# "auto_release": false was always the caller's own business. A press the
+	# game has not confirmed may still arrive, so it is noted as well; one that
+	# was never sent is not.
+	if not sent["published"]:
+		return {"error": failed}
+	if pressed and not tap and step.get("auto_release") == null:
+		held[key] = release
+	elif failed.is_empty():
+		held.erase(key)
+	if not failed.is_empty():
+		return {"error": failed, "unconfirmed": true}
+	var result := {"sent": true, "event_count": events.size()}
+	if pressed and not tap:
+		result["held"] = true
+	return result
+
+
+## For a game that is busy with other input. The MCP server waits longer than
+## both together (test-tools.ts).
+const INPUT_PATIENCE_SEC := 10.0
+const RELEASE_PATIENCE_SEC := 5.0
+
+
+## Sends input and waits until the game has it. "error" is empty when it has;
+## "published" tells whether the game can still get it when it is not.
+func _send_input(events: Array, frame_delay: int, patience_sec: float) -> Dictionary:
+	var ack_id := new_input_ack_id()
 	var sent: Dictionary = await write_input_payload({
 		"sequence_events": events,
-		"frame_delay": int(step.get("frame_delay", 1)),
+		"frame_delay": frame_delay,
+		"ack_id": ack_id,
 	})
 	if not sent.is_empty():
-		var err_info: Variant = sent.get("error")
-		return {"error": str((err_info as Dictionary).get("message", "Failed to write input commands")) if err_info is Dictionary else "Failed to write input commands"}
-
-	return {"sent": true, "event_count": events.size()}
+		var info: Variant = sent.get("error")
+		return {"published": false, "error": str((info as Dictionary).get("message", "Failed to write input commands")) if info is Dictionary else "Failed to write input commands"}
+	var limit := patience_sec + maxi(frame_delay, 0) * events.size() / 10.0
+	if not await await_input_ack(ack_id, limit):
+		return {"published": true, "error": "The game did not confirm the input within %.1f s (stopped, stalled, or busy with earlier input)" % limit}
+	return {"published": true, "error": ""}
 
 
 func _execute_wait_step(step: Dictionary) -> Dictionary:
@@ -514,9 +603,11 @@ func _execute_wait_step(step: Dictionary) -> Dictionary:
 			"poll_frames": int(step.get("poll_frames", 5)),
 		}, timeout + 2.0)
 		if result.has("error"):
-			return {"error": "Wait for node failed: %s" % str(result["error"])}
+			return {"error": "Wait for node failed: %s" % result["error"]["message"]}
 		return {"waited_for": str(step["node_path"]), "found": true}
 	else:
+		if not str(step.get("seconds", 1.0)).is_valid_float():
+			return {"error": "'seconds' is not a number: %s" % step["seconds"]}
 		var seconds: float = float(step.get("seconds", 1.0))
 		await get_tree().create_timer(seconds).timeout
 		return {"waited_seconds": seconds}
@@ -540,6 +631,8 @@ func _execute_assert_step(step: Dictionary) -> Dictionary:
 		# collide with the step's own "type": "assert" key
 		for element: Dictionary in elements:
 			var element_text: String = str(element.get("text", ""))
+			if element.get("on_screen") == false:
+				continue
 			if partial and element_text.contains(expected_text):
 				return {"passed": true, "assert_type": "screen_text", "expected": expected_text, "found_in": element_text}
 			elif not partial and element_text == expected_text:
@@ -547,16 +640,19 @@ func _execute_assert_step(step: Dictionary) -> Dictionary:
 
 		return {"passed": false, "assert_type": "screen_text", "expected": expected_text, "error": "Text not found on screen"}
 
+	elif step.has("node_path") and step.has("property") and not step.has("expected"):
+		return {"passed": false, "error": "Assert step requires 'expected'"}
+
 	elif step.has("node_path") and step.has("property"):
 		# Node state assertion
 		var result := await _send_game_command("assert_node_state", {
 			"node_path": str(step["node_path"]),
 			"property": str(step["property"]),
-			"expected": step.get("expected", null),
+			"expected": step["expected"],
 			"operator": str(step.get("operator", "eq")),
 		}, 5.0)
 		if result.has("error"):
-			return {"passed": false, "error": str(result["error"])}
+			return {"passed": false, "error": result["error"]["message"]}
 		# Game replies are double-wrapped — unwrap until "passed" surfaces
 		var payload := unwrap_game_result(result)
 		if payload.has("passed"):
@@ -599,16 +695,16 @@ func _set_game_speed(params: Dictionary) -> Dictionary:
 
 # ── Utility ───────────────────────────────────────────────────────────────────
 
-func _count_log_errors() -> int:
-	var count: int = 0
-	var log_path := "user://logs/godot.log"
-	if FileAccess.file_exists(log_path):
-		var file := FileAccess.open(log_path, FileAccess.READ)
-		if file:
-			var content := file.get_as_text()
-			file.close()
-			var lines := content.split("\n")
-			for line: String in lines:
-				if line.contains("ERROR") or line.contains("SCRIPT ERROR"):
-					count += 1
+## Errors that the running game has sent to the debugger, without the warnings;
+## -1 when the list cannot be found. The log file is no help: on Windows it reads
+## as empty while the game has it open.
+func _count_game_errors() -> int:
+	var tree := RuntimeCommands.debugger_error_tree(_find_script_editor_debugger())
+	if tree == null:
+		return -1
+	var count := 0
+	var root := tree.get_root()
+	for item: TreeItem in (root.get_children() if root != null else []):
+		if item.get_icon(0) != _get_editor_icon("Warning"):
+			count += 1
 	return count

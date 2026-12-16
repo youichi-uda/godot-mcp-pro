@@ -45,6 +45,8 @@ func _register_commands() -> void:
 		preload("res://addons/godot_mcp/commands/class_reference_commands.gd"),
 		preload("res://addons/godot_mcp/commands/gdscript_lint_commands.gd"),
 		preload("res://addons/godot_mcp/commands/csharp_commands.gd"),
+		preload("res://addons/godot_mcp/commands/repro_commands.gd"),
+		preload("res://addons/godot_mcp/commands/reference_commands.gd"),
 	]
 
 	for cmd_class in command_classes:
@@ -89,6 +91,16 @@ func execute(method: String, params: Dictionary) -> Dictionary:
 				"message": "Handler for '%s' returned %s instead of a result dictionary" % [
 					method, type_string(typeof(result))
 				],
+			}
+		}
+	# A script error ends the handler, and Godot then returns an empty
+	# Dictionary: passed on, that would read as success.
+	if not result.has("result") and not result.has("error"):
+		return {
+			"error": {
+				"code": -32603,
+				"message": "'%s' stopped with an internal error, so it may have done only a part, or nothing." % method,
+				"data": {"suggestion": "See get_editor_errors for the script error, and check the state before trying again."},
 			}
 		}
 	return result

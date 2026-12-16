@@ -461,44 +461,56 @@ func _editorconfig_section_matches(section: String, fname: String) -> bool:
 
 # ── style ────────────────────────────────────────────────────────────────────
 
-## Lines inside a multi-line string must keep their whitespace. Returns one
-## bool per line: true when the line starts inside a triple-quoted string.
-func _string_continuation_lines(lines: PackedStringArray) -> Array:
-	var out: Array = []
-	var open := ""
-	for line in lines:
-		out.append(open != "")
-		var i := 0
-		while i < line.length():
-			if open != "":
-				if line.substr(i, 3) == open:
-					open = ""
-					i += 3
-					continue
-				if line[i] == "\\":
-					i += 2
-					continue
-				i += 1
-				continue
-			var c := line[i]
-			if c == "#":
+## One byte per character: 1 when it belongs to a string, its quotes included.
+## Strings in one pair of quotes may run over several lines as well. In raw
+## strings (r"...") a backslash keeps the next quote in the string too.
+func _string_mask(code: String) -> PackedByteArray:
+	var mask := PackedByteArray()
+	mask.resize(code.length())
+	var i := 0
+	while i < code.length():
+		var c := code[i]
+		if c == "#":
+			i = code.find("\n", i)
+			if i < 0:
 				break
-			if line.substr(i, 3) == "\"\"\"" or line.substr(i, 3) == "'''":
-				open = line.substr(i, 3)
-				i += 3
-				continue
-			if c == "\"" or c == "'":
-				# skip a one-line string
-				var q := c
-				i += 1
-				while i < line.length() and line[i] != q:
-					if line[i] == "\\":
-						i += 1
-					i += 1
-				i += 1
-				continue
+		if c != "\"" and c != "'":
 			i += 1
-	return out
+			continue
+		var quote := c.repeat(3) if code.substr(i, 3) == c.repeat(3) else c
+		var start := i
+		i += quote.length()
+		while i < code.length() and code.substr(i, quote.length()) != quote:
+			i += 2 if code[i] == "\\" else 1
+		i = mini(i + quote.length(), code.length())
+		for at in range(start, i):
+			mask[at] = 1
+	return mask
+
+
+## The lines of a text, for checks and fixes that leave strings alone:
+## begins[i] / ends[i]: the line begins / its line break is inside a string.
+## The "\r" of Windows line ends is taken off, except inside strings, where it
+## is part of the value.
+func _split_lines(code: String) -> Dictionary:
+	var mask := _string_mask(code)
+	var lines := code.split("\n")
+	var begins: Array[bool] = []
+	var ends: Array[bool] = []
+	var crlf := false
+	var inside := false
+	var at := 0
+	for i in lines.size():
+		begins.append(inside)
+		at += lines[i].length()
+		# The end of the text: inside only when a string was never closed.
+		inside = mask[at] == 1 if at < mask.size() else false
+		ends.append(inside)
+		if not inside and lines[i].ends_with("\r") and at < mask.size():
+			lines[i] = lines[i].left(-1)
+			crlf = true
+		at += 1
+	return {"lines": lines, "begins": begins, "ends": ends, "crlf": crlf}
 
 
 func _leading_ws(line: String) -> String:
@@ -510,10 +522,11 @@ func _leading_ws(line: String) -> String:
 
 func _style_issues(code: String, cfg: Dictionary) -> Dictionary:
 	var issues: Array = []
-	var crlf := code.contains("\r\n")
-	var text := code.replace("\r\n", "\n")
-	var lines := text.split("\n")
-	var in_string := _string_continuation_lines(lines)
+	var split := _split_lines(code)
+	var lines: PackedStringArray = split["lines"]
+	var text := "\n".join(lines)
+	var in_string: Array[bool] = split["begins"]
+	var ends_in_string: Array[bool] = split["ends"]
 	var tab_lines := 0
 	var space_lines := 0
 	var smallest := 0
@@ -537,7 +550,7 @@ func _style_issues(code: String, cfg: Dictionary) -> Dictionary:
 			space_lines += 1
 			if smallest == 0 or ws.length() < smallest:
 				smallest = ws.length()
-		if line != line.strip_edges(false, true):
+		if not ends_in_string[i] and line != line.strip_edges(false, true):
 			issues.append({"line": i + 1, "rule": "trailing_whitespace", "message": "Trailing whitespace.", "fixable": true})
 		if line.replace("\t", "    ").length() > _MAX_LINE_LENGTH:
 			issues.append({"line": i + 1, "rule": "line_length", "message": "Line is longer than %d characters (GDScript style guide)." % _MAX_LINE_LENGTH, "fixable": false})
@@ -565,7 +578,7 @@ func _style_issues(code: String, cfg: Dictionary) -> Dictionary:
 			"message": "The code is indented with %s but the project uses %s (%s)." % [file_style, expected, cfg["source"]],
 			"fixable": true,
 		})
-	if crlf:
+	if split["crlf"]:
 		issues.append({"line": 0, "rule": "line_endings", "message": "CRLF line endings; Godot writes LF.", "fixable": true})
 	if not text.is_empty() and not text.ends_with("\n"):
 		issues.append({"line": lines.size(), "rule": "final_newline", "message": "No newline at the end of the file.", "fixable": true})
@@ -576,11 +589,12 @@ func _style_issues(code: String, cfg: Dictionary) -> Dictionary:
 
 func _apply_whitespace_fixes(code: String, cfg: Dictionary, indentation: Dictionary) -> Dictionary:
 	var fixes: Array = []
-	var text := code.replace("\r\n", "\n")
-	if text != code:
-		fixes.append("Converted CRLF line endings to LF.")
-	var lines := text.split("\n")
-	var in_string := _string_continuation_lines(lines)
+	var split := _split_lines(code)
+	var lines: PackedStringArray = split["lines"]
+	if split["crlf"]:
+		fixes.append("Converted CRLF line endings to LF (not inside strings, where they are part of the value).")
+	var in_string: Array[bool] = split["begins"]
+	var ends_in_string: Array[bool] = split["ends"]
 	var unit: int = int(indentation.get("space_unit", 0))
 	var want_tabs: bool = cfg["style"] == "tabs"
 	var size: int = maxi(1, int(cfg["size"]))
@@ -595,7 +609,7 @@ func _apply_whitespace_fixes(code: String, cfg: Dictionary, indentation: Diction
 				lines[i] = ""
 				trimmed += 1
 			continue
-		var stripped := line.strip_edges(false, true)
+		var stripped := line if ends_in_string[i] else line.strip_edges(false, true)
 		if stripped != line:
 			trimmed += 1
 			line = stripped
@@ -617,12 +631,12 @@ func _apply_whitespace_fixes(code: String, cfg: Dictionary, indentation: Diction
 				line = new_ws + line.substr(ws.length())
 				reindented += 1
 		lines[i] = line
-	text = "\n".join(lines)
+	var text := "\n".join(lines)
 	if reindented > 0:
 		fixes.append("Re-indented %d line(s) to %s." % [reindented, "tabs" if want_tabs else "%d spaces" % size])
 	if trimmed > 0:
 		fixes.append("Removed trailing whitespace on %d line(s)." % trimmed)
-	if not text.is_empty():
+	if not text.is_empty() and not ends_in_string[-1]:
 		var before := text
 		text = text.rstrip("\n") + "\n"
 		if text != before:
@@ -636,6 +650,10 @@ func _apply_whitespace_fixes(code: String, cfg: Dictionary, indentation: Diction
 func _apply_warning_fixes(text: String, warnings: Array) -> Dictionary:
 	var lines := text.split("\n")
 	var fixes: Array = []
+	var mask := _string_mask(text) if not warnings.is_empty() else PackedByteArray()
+	var starts := PackedInt32Array([0])
+	for line in lines:
+		starts.append(starts[-1] + line.length() + 1)
 	for w: Dictionary in warnings:
 		var code := str(w.get("code", ""))
 		if code not in _UNDERSCORE_FIXABLE:
@@ -660,7 +678,7 @@ func _apply_warning_fixes(text: String, warnings: Array) -> Dictionary:
 			replacement = "$1$2_" + name
 		var re := RegEx.create_from_string(pattern)
 		var hits := re.search_all(line)
-		if hits.size() != 1:
+		if hits.size() != 1 or mask[starts[idx] + hits[0].get_start()] == 1:
 			continue
 		lines[idx] = re.sub(line, replacement)
 		fixes.append("Line %d: renamed unused %s '%s' to '_%s' (%s)." % [idx + 1, "parameter" if code == "UNUSED_PARAMETER" else "declaration", name, name, code])

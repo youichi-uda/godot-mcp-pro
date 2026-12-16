@@ -55,6 +55,9 @@ func _add_node(params: Dictionary) -> Dictionary:
 	var parent := find_node_by_path(parent_path)
 	if parent == null:
 		return error_not_found("Parent node '%s'" % parent_path, "Use get_scene_tree to see available nodes")
+	var blocked := guard_saved_with_scene(parent)
+	if not blocked.is_empty():
+		return blocked
 
 	var node: Node
 	var custom_script: Script = null
@@ -82,34 +85,122 @@ func _add_node(params: Dictionary) -> Dictionary:
 		node.set_script(custom_script)
 	if node == null:
 		return error_internal("Could not instantiate '%s'" % type)
-	if not node_name.is_empty():
-		node.name = node_name
+	node.name = node_name if not node_name.is_empty() else type
 
-	# Apply properties
-	for prop_name: String in properties:
-		var prop_exists := false
-		for prop in node.get_property_list():
-			if prop["name"] == prop_name:
-				prop_exists = true
-				break
-		if prop_exists:
-			var current: Variant = node.get(prop_name)
-			var target_type := typeof(current)
-			node.set(prop_name, PropertyParser.parse_value(properties[prop_name], target_type))
+	# global_position and the like mean something only below the parent.
+	var in_world := {}
+	for key: String in properties:
+		if key.begins_with("global_"):
+			in_world[key] = properties[key]
+	var local := properties.duplicate()
+	for key: String in in_world:
+		local.erase(key)
+	var set_all := PropertyParser.assign_all(node, local, root)
+	if set_all["ok"]:
+		parent.add_child(node, true)
+		node.owner = root
+		var set_world := PropertyParser.assign_all(node, in_world, root)
+		set_world["notes"] = set_all["notes"] + set_world["notes"]
+		set_all = set_world
+	if not set_all["ok"]:
+		if node.get_parent() != null:
+			parent.remove_child(node)
+		node.free()
+		return error_invalid_params("The node was not added. " + set_all["error"])
 
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action("MCP: Add %s" % type)
-	undo_redo.add_do_method(parent, "add_child", node)
+	undo_redo.add_do_method(parent, "add_child", node, true)
 	undo_redo.add_do_method(node, "set_owner", root)
 	undo_redo.add_do_reference(node)
 	undo_redo.add_undo_method(parent, "remove_child", node)
-	undo_redo.commit_action()
+	undo_redo.commit_action(false)
 
-	return success({
+	var payload := {
 		"node_path": str(root.get_path_to(node)),
 		"type": type,
 		"name": str(node.name),
+	}
+	if not set_all["notes"].is_empty():
+		payload["notes"] = set_all["notes"]
+	return success(payload)
+
+
+## The nodes of this branch that belong to the scene (and the node itself): they
+## lose their owner when the branch is taken out, and a node without an owner is
+## not saved.
+func _owned_by_scene(node: Node, root: Node) -> Array[Node]:
+	var out: Array[Node] = [node]
+	for child in node.find_children("*", "", true, false):
+		if child.owner == root:
+			out.append(child)
+	return out
+
+
+## Refuses to delete, move or rename a node that comes from another scene: it
+## would be there again, under its old name, when this scene is opened.
+func _guard_own_node(node: Node, root: Node) -> Dictionary:
+	if node == root:
+		return {}
+	var blocked := guard_saved_with_scene(node)
+	if not blocked.is_empty():
+		return blocked
+	var from := ""
+	if node.owner != root:
+		from = node.owner.scene_file_path
+	elif ResourceLoader.exists(root.scene_file_path):
+		# Scenes that this one inherits from: the root of each is an instance of the next.
+		var path := str(root.get_path_to(node))
+		var packed := load(root.scene_file_path) as PackedScene
+		while packed != null and packed.get_state().get_node_count() > 0 and from.is_empty():
+			packed = packed.get_state().get_node_instance(0)
+			if packed != null:
+				var state := packed.get_state()
+				for i in state.get_node_count():
+					if str(state.get_node_path(i)).trim_prefix("./") == path:
+						from = packed.resource_path
+	if from.is_empty():
+		return {}
+	return error_conflict("Node '%s' comes from the scene '%s'. Here its properties can be changed, but it cannot be deleted, moved or renamed: it would be back when this scene is opened. Nothing was changed." % [root.get_path_to(node), from], {
+		"suggestion": "Open '%s' and change it there, or hide the node here." % from,
 	})
+
+
+## Every NodePath in the scene that leads to a node: properties (RemoteTransform2D,
+## exported paths) and animation tracks. [{holder, track, what, path, target}]
+func _node_paths(root: Node) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for holder in _owned_by_scene(root, root):
+		for info in holder.get_property_list():
+			if info["type"] == TYPE_NODE_PATH and info["usage"] & PROPERTY_USAGE_STORAGE:
+				out.append({"holder": holder, "track": false, "what": info["name"], "path": str(holder.get(info["name"]))})
+		if holder is AnimationPlayer:
+			for animation_name: String in holder.get_animation_list():
+				var animation: Animation = holder.get_animation(animation_name)
+				for i in animation.get_track_count():
+					out.append({"holder": holder, "track": true, "what": "animation '%s', track %d" % [animation_name, i], "path": str(animation.track_get_path(i))})
+	for entry in out:
+		entry["target"] = _follow(entry)
+	return out.filter(func(entry: Dictionary) -> bool: return entry["target"] != null)
+
+
+func _follow(entry: Dictionary) -> Node:
+	var start: Node = entry["holder"]
+	if entry["track"]:
+		start = start.get_node_or_null((start as AnimationPlayer).root_node)
+	var path: String = (entry["path"] as String).get_slice(":", 0)
+	return null if start == null or path.is_empty() else start.get_node_or_null(path)
+
+
+## Adds to an answer which of these paths do not lead to their node any more.
+func _name_lost_paths(payload: Dictionary, paths: Array[Dictionary], root: Node) -> void:
+	var lost: Array = []
+	for entry in paths:
+		if _follow(entry) != entry["target"]:
+			lost.append({"node": str(root.get_path_to(entry["holder"])), "where": entry["what"], "path": entry["path"], "target_is_now": str(root.get_path_to(entry["target"]))})
+	if not lost.is_empty():
+		payload["warning"] = "%d node paths in this scene led to a node that has another path now. They were NOT changed and lead nowhere, see lost_paths. Correct them, or undo. Paths in scripts ($Name) were not looked at." % lost.size()
+		payload["lost_paths"] = lost.slice(0, 50)
 
 
 func _delete_node(params: Dictionary) -> Dictionary:
@@ -128,15 +219,24 @@ func _delete_node(params: Dictionary) -> Dictionary:
 
 	if node == root:
 		return error_invalid_params("Cannot delete the root node")
+	# A node without an owner is not in the file: deleting it loses nothing.
+	if node.owner != null:
+		var blocked := _guard_own_node(node, root)
+		if not blocked.is_empty():
+			return blocked
 
 	var parent := node.get_parent()
 	var node_name := str(node.name)
+	var index := node.get_index()
+	var owned := _owned_by_scene(node, root)
 
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action("MCP: Delete %s" % node_name)
 	undo_redo.add_do_method(parent, "remove_child", node)
 	undo_redo.add_undo_method(parent, "add_child", node)
-	undo_redo.add_undo_method(node, "set_owner", root)
+	undo_redo.add_undo_method(parent, "move_child", node, index)
+	for one in owned:
+		undo_redo.add_undo_method(one, "set_owner", one.owner)
 	undo_redo.add_undo_reference(node)
 	undo_redo.commit_action()
 
@@ -175,25 +275,39 @@ func _duplicate_node(params: Dictionary) -> Dictionary:
 		return error_invalid_params(
 			"Node '%s' has no parent to attach the copy to." % node.name
 		)
+	var blocked := guard_saved_with_scene(parent)
+	if not blocked.is_empty():
+		return blocked
 
 	var dup := node.duplicate()
 	dup.name = new_name
+	var copies: Array[Node] = [dup]
+	_collect_copies(dup, copies)
 
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action("MCP: Duplicate %s" % node.name)
-	undo_redo.add_do_method(parent, "add_child", dup)
-	undo_redo.add_do_method(dup, "set_owner", root)
+	undo_redo.add_do_method(parent, "add_child", dup, true)
+	for copy in copies:
+		undo_redo.add_do_method(copy, "set_owner", root)
 	undo_redo.add_do_reference(dup)
 	undo_redo.add_undo_method(parent, "remove_child", dup)
 	undo_redo.commit_action()
-
-	NodeUtils.set_owner_recursive(dup, root)
 
 	return success({
 		"original": str(root.get_path_to(node)),
 		"duplicate": str(root.get_path_to(dup)),
 		"name": str(dup.name),
 	})
+
+
+## The nodes below a copy that the scene has to own. Not those of an instanced
+## scene, see NodeUtils.set_owner_recursive().
+func _collect_copies(node: Node, out: Array[Node]) -> void:
+	if not node.scene_file_path.is_empty():
+		return
+	for child in node.get_children():
+		out.append(child)
+		_collect_copies(child, out)
 
 
 func _move_node(params: Dictionary) -> Dictionary:
@@ -226,26 +340,39 @@ func _move_node(params: Dictionary) -> Dictionary:
 	if new_parent == node or node.is_ancestor_of(new_parent):
 		return error_invalid_params("Cannot move a node into its own subtree")
 
+	var blocked := guard_saved_with_scene(new_parent)
+	if blocked.is_empty() and node.owner != null:
+		blocked = _guard_own_node(node, root)
+	if not blocked.is_empty():
+		return blocked
+
 	var old_parent := node.get_parent()
+	var old_name := node.name
+	var index := node.get_index()
+	var owned := _owned_by_scene(node, root)
+	var paths := _node_paths(root)
 
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action("MCP: Move %s" % node.name)
 	undo_redo.add_do_method(old_parent, "remove_child", node)
-	undo_redo.add_do_method(new_parent, "add_child", node)
-	undo_redo.add_do_method(node, "set_owner", root)
+	undo_redo.add_do_method(new_parent, "add_child", node, true)
 	undo_redo.add_undo_method(new_parent, "remove_child", node)
 	undo_redo.add_undo_method(old_parent, "add_child", node)
-	undo_redo.add_undo_method(node, "set_owner", root)
+	undo_redo.add_undo_method(old_parent, "move_child", node, index)
+	undo_redo.add_undo_property(node, "name", old_name)
+	for one in owned:
+		undo_redo.add_do_method(one, "set_owner", root)
+		undo_redo.add_undo_method(one, "set_owner", one.owner)
 	undo_redo.commit_action()
 
-	NodeUtils.set_owner_recursive(node, root)
-
-	return success({
+	var payload := {
 		"node": str(node.name),
 		"old_parent": str(root.get_path_to(old_parent)),
 		"new_parent": str(root.get_path_to(new_parent)),
 		"new_path": str(root.get_path_to(node)),
-	})
+	}
+	_name_lost_paths(payload, paths, root)
+	return success(payload)
 
 
 func _update_property(params: Dictionary) -> Dictionary:
@@ -271,55 +398,22 @@ func _update_property(params: Dictionary) -> Dictionary:
 	if node == null:
 		return error_not_found("Node '%s'" % node_path, "Use get_scene_tree to see available nodes")
 
-	# Check property exists
-	if not property in node:
-		var available: Array = []
-		for prop in node.get_property_list():
-			if prop["usage"] & PROPERTY_USAGE_EDITOR:
-				available.append(prop["name"])
-		return error_not_found("Property '%s' on %s" % [property, node.get_class()],
-			"Available: %s" % str(available.slice(0, 20)))
+	var blocked := guard_saved_with_scene(node)
+	if not blocked.is_empty():
+		return blocked
 
-	var old_value: Variant = node.get(property)
-	var target_type := typeof(old_value)
-	var parsed_value: Variant = PropertyParser.parse_value(value, target_type)
-
-	# Handle @export node references (e.g. @export var hud: HUD)
-	# typeof() returns TYPE_NIL when unset or TYPE_OBJECT when set,
-	# neither resolves a string path to a node — check the property hint instead
-	if value is String:
-		for prop in node.get_property_list():
-			if prop["name"] == property and prop["hint"] == PROPERTY_HINT_NODE_TYPE:
-				var target_node: Node = node.get_node_or_null(NodePath(value))
-				if target_node == null:
-					target_node = root.get_node_or_null(NodePath(value))
-				if target_node == null:
-					return error_not_found("Node '%s'" % value, "Could not resolve node path for property '%s'" % property)
-				parsed_value = target_node
-				break
-
-	# Fail loudly instead of committing a String into an Object-typed property —
-	# the engine would coerce it to null and silently destroy the existing value.
-	if value is String and typeof(old_value) == TYPE_OBJECT and parsed_value == null:
-		return error_invalid_params(
-			"Could not resolve '%s' to a Resource for property '%s'" % [str(value), property])
-	if value is String and parsed_value is String and typeof(old_value) in [TYPE_NIL, TYPE_OBJECT] \
-			and (str(value).begins_with("res://") or str(value).begins_with("uid://")):
-		return error_not_found("Resource '%s'" % str(value),
-			"The path could not be loaded for property '%s'" % property)
-
-	var undo_redo := get_undo_redo()
-	undo_redo.create_action("MCP: Set %s.%s" % [node.name, property])
-	undo_redo.add_do_property(node, property, parsed_value)
-	undo_redo.add_undo_property(node, property, old_value)
-	undo_redo.commit_action()
-
-	return success({
+	var done := set_value_with_undo(node, property, value, "MCP: Set %s.%s" % [node.name, property])
+	if done.has("error") and done["error"] is Dictionary:
+		return done["error"]
+	var payload := {
 		"node": str(root.get_path_to(node)),
 		"property": property,
-		"old_value": PropertyParser.serialize_value(old_value),
-		"new_value": PropertyParser.serialize_value(node.get(property)),
-	})
+		"old_value": PropertyParser.serialize_value(done["old"]),
+		"new_value": PropertyParser.serialize_value(done["value"]),
+	}
+	if not done["note"].is_empty():
+		payload["note"] = done["note"]
+	return success(payload)
 
 
 func _get_node_properties(params: Dictionary) -> Dictionary:
@@ -361,7 +455,12 @@ func _get_editor_selection(params: Dictionary) -> Dictionary:
 
 	var selection := EditorInterface.get_selection()
 	var include_top_only: bool = optional_bool(params, "top_only", false)
-	var selected_nodes: Array = selection.get_top_selected_nodes() if include_top_only else selection.get_selected_nodes()
+	var selected_nodes: Array = selection.get_selected_nodes()
+	if include_top_only:
+		# EditorSelection.get_top_selected_nodes() exists only from Godot 4.5 on.
+		var all := selected_nodes
+		selected_nodes = all.filter(func(node: Node) -> bool:
+			return not all.any(func(other: Node) -> bool: return other.is_ancestor_of(node)))
 
 	return success({
 		"nodes": _serialize_selection_nodes(root, selected_nodes),
@@ -411,8 +510,8 @@ func _select_nodes(params: Dictionary) -> Dictionary:
 
 	# edit_node() and inspect_object() both reset EditorSelection to a single
 	# node, which would collapse a multi-node selection down to the last node.
-	# Only focus/inspect when exactly one node was selected.
-	if mode != "remove" and resolved_nodes.size() == 1:
+	# Only focus/inspect when exactly one node is selected now.
+	if mode != "remove" and resolved_nodes.size() == 1 and selection.get_selected_nodes().size() == 1:
 		var edited_node: Node = resolved_nodes[0]
 		if focus:
 			EditorInterface.edit_node(edited_node)
@@ -494,36 +593,40 @@ func _add_resource(params: Dictionary) -> Dictionary:
 	if node == null:
 		return error_not_found("Node '%s'" % node_path, "Use get_scene_tree to see available nodes")
 
+	var blocked := guard_saved_with_scene(node)
+	if not blocked.is_empty():
+		return blocked
+
 	if not ClassDB.class_exists(resource_type):
 		return error_invalid_params("Unknown resource type: %s" % resource_type)
 
 	if not ClassDB.is_parent_class(resource_type, "Resource"):
 		return error_invalid_params("'%s' is not a Resource type" % resource_type)
 
+	if not ClassDB.can_instantiate(resource_type):
+		return error_invalid_params("'%s' is abstract and cannot be instantiated" % resource_type)
 	var resource: Resource = ClassDB.instantiate(resource_type)
 	if resource == null:
 		return error_internal("Failed to create resource: %s" % resource_type)
 
 	# Apply resource properties if provided
 	var resource_props: Dictionary = params.get("resource_properties", {})
-	for prop_name: String in resource_props:
-		if prop_name in resource:
-			var current: Variant = resource.get(prop_name)
-			resource.set(prop_name, PropertyParser.parse_value(resource_props[prop_name], typeof(current)))
+	var set_all := PropertyParser.assign_all(resource, resource_props)
+	if not set_all["ok"]:
+		return error_invalid_params("Nothing was changed. " + set_all["error"])
 
-	var old_value: Variant = node.get(property) if property in node else null
+	var done := set_value_with_undo(node, property, resource, "MCP: Add %s to %s" % [resource_type, node.name])
+	if done.has("error") and done["error"] is Dictionary:
+		return done["error"]
 
-	var undo_redo := get_undo_redo()
-	undo_redo.create_action("MCP: Add %s to %s" % [resource_type, node.name])
-	undo_redo.add_do_property(node, property, resource)
-	undo_redo.add_undo_property(node, property, old_value)
-	undo_redo.commit_action()
-
-	return success({
+	var payload := {
 		"node_path": str(root.get_path_to(node)),
 		"property": property,
 		"resource_type": resource_type,
-	})
+	}
+	if not set_all["notes"].is_empty():
+		payload["notes"] = set_all["notes"]
+	return success(payload)
 
 
 func _set_anchor_preset(params: Dictionary) -> Dictionary:
@@ -547,6 +650,9 @@ func _set_anchor_preset(params: Dictionary) -> Dictionary:
 
 	if not node is Control:
 		return error_invalid_params("Node '%s' is not a Control (is %s)" % [node_path, node.get_class()])
+	var blocked := guard_saved_with_scene(node)
+	if not blocked.is_empty():
+		return blocked
 
 	var control: Control = node
 	var presets := {
@@ -627,14 +733,21 @@ func _rename_node(params: Dictionary) -> Dictionary:
 	if node == null:
 		return error_not_found("Node '%s'" % node_path, "Use get_scene_tree to see available nodes")
 
+	var blocked := _guard_own_node(node, root)
+	if not blocked.is_empty():
+		return blocked
+
 	var old_name: String = node.name
+	var paths := _node_paths(root)
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action("MCP: Rename %s to %s" % [old_name, new_name])
 	undo_redo.add_do_property(node, "name", new_name)
 	undo_redo.add_undo_property(node, "name", old_name)
 	undo_redo.commit_action()
 
-	return success({"old_name": old_name, "new_name": str(node.name), "node_path": str(root.get_path_to(node))})
+	var payload := {"old_name": old_name, "new_name": str(node.name), "node_path": str(root.get_path_to(node))}
+	_name_lost_paths(payload, paths, root)
+	return success(payload)
 
 
 func _connect_signal(params: Dictionary) -> Dictionary:
@@ -670,6 +783,11 @@ func _connect_signal(params: Dictionary) -> Dictionary:
 	if target == null:
 		return error_not_found("Target node '%s'" % target_path)
 
+	# The connection is saved with the node that sends.
+	var blocked := guard_saved_with_scene(source)
+	if not blocked.is_empty():
+		return blocked
+
 	if not source.has_signal(signal_name):
 		return error_invalid_params("Signal '%s' not found on %s" % [signal_name, source.get_class()])
 
@@ -691,7 +809,7 @@ func _connect_signal(params: Dictionary) -> Dictionary:
 	undo_redo.add_undo_method(source, "disconnect", signal_name, callable)
 	undo_redo.commit_action()
 
-	return success({
+	var payload := {
 		"source": str(root.get_path_to(source)),
 		"signal": signal_name,
 		"target": str(root.get_path_to(target)),
@@ -699,7 +817,24 @@ func _connect_signal(params: Dictionary) -> Dictionary:
 		"connected": true,
 		"flags": flags,
 		"persistent": true,
-	})
+	}
+	if not _has_method(target, method_name):
+		payload["warning"] = "'%s' has no method '%s' yet. The signal calls nothing, and the game reports an error, until its script has one." % [payload["target"], method_name]
+	return success(payload)
+
+
+## Of the class or the script; a script in the editor is often a placeholder that
+## does not know its methods, so the script itself is asked.
+func _has_method(target: Node, method_name: String) -> bool:
+	if target.has_method(method_name):
+		return true
+	var script: Script = target.get_script()
+	while script != null:
+		for info in script.get_script_method_list():
+			if info["name"] == method_name:
+				return true
+		script = script.get_base_script()
+	return false
 
 
 func _disconnect_signal(params: Dictionary) -> Dictionary:
@@ -737,12 +872,23 @@ func _disconnect_signal(params: Dictionary) -> Dictionary:
 
 	if not source.is_connected(signal_name, Callable(target, method_name)):
 		return success({"was_connected": false})
+	var blocked := guard_saved_with_scene(source)
+	if not blocked.is_empty():
+		return blocked
 
+	# As it was made: undo has to give back its flags (without CONNECT_PERSIST it
+	# would not be saved) and the arguments bound to it.
 	var callable := Callable(target, method_name)
+	var flags: int = Object.CONNECT_PERSIST
+	for connection in source.get_signal_connection_list(signal_name):
+		var one: Callable = connection["callable"]
+		if one.get_object() == target and one.get_method() == method_name:
+			callable = one
+			flags = connection["flags"]
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action("MCP: Disconnect signal")
 	undo_redo.add_do_method(source, "disconnect", signal_name, callable)
-	undo_redo.add_undo_method(source, "connect", signal_name, callable)
+	undo_redo.add_undo_method(source, "connect", signal_name, callable, flags)
 	undo_redo.commit_action()
 
 	return success({
@@ -800,6 +946,10 @@ func _set_node_groups(params: Dictionary) -> Dictionary:
 	if node == null:
 		return error_not_found("Node '%s'" % node_path, "Use get_scene_tree to see available nodes")
 
+	var blocked := guard_saved_with_scene(node)
+	if not blocked.is_empty():
+		return blocked
+
 	# Get current non-internal groups
 	var current_groups: Array = []
 	for group: StringName in node.get_groups():
@@ -819,6 +969,12 @@ func _set_node_groups(params: Dictionary) -> Dictionary:
 		if g not in current_groups:
 			added.append(g)
 
+	for group: String in _groups_from_scene(node, root):
+		if group in removed:
+			return error_conflict("The group '%s' of '%s' comes from the instanced scene. It cannot be removed here: it would be back when this scene is opened. Nothing was changed." % [group, root.get_path_to(node)], {
+				"suggestion": "Keep '%s' in groups, or remove it in the scene where the node comes from." % group,
+			})
+
 	if not added.is_empty() or not removed.is_empty():
 		var undo_redo := get_undo_redo()
 		undo_redo.create_action("MCP: Set node groups")
@@ -836,6 +992,22 @@ func _set_node_groups(params: Dictionary) -> Dictionary:
 		"added": added,
 		"removed": removed,
 	})
+
+
+## Groups that a node of an instanced scene has in that scene.
+func _groups_from_scene(node: Node, root: Node) -> PackedStringArray:
+	var instance := node if not node.scene_file_path.is_empty() else node.owner
+	if node == root or instance == null or instance == root:
+		return []
+	var packed := load(instance.scene_file_path) as PackedScene
+	if packed == null:
+		return []
+	var path := str(instance.get_path_to(node))
+	var state := packed.get_state()
+	for i in state.get_node_count():
+		if str(state.get_node_path(i)).trim_prefix("./") == path:
+			return state.get_node_groups(i)
+	return []
 
 
 func _find_nodes_in_group(params: Dictionary) -> Dictionary:

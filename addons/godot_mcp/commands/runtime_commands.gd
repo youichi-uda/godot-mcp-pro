@@ -4,6 +4,8 @@ extends "res://addons/godot_mcp/commands/base_command.gd"
 ## Editor-side commands for runtime game inspection.
 ## Communicates with MCPGameInspector autoload via file-based IPC.
 
+const Inspector := preload("res://addons/godot_mcp/mcp_game_inspector_service.gd")
+
 
 func get_commands() -> Dictionary:
 	return {
@@ -11,6 +13,7 @@ func get_commands() -> Dictionary:
 		"get_game_node_properties": _get_game_node_properties,
 		"set_game_node_property": _set_game_node_property,
 		"capture_frames": _capture_frames,
+		"record_frames": _record_frames,
 		"monitor_properties": _monitor_properties,
 		"execute_game_script": _execute_game_script,
 		"start_recording": _start_recording,
@@ -88,9 +91,114 @@ func _execute_game_script(params: Dictionary) -> Dictionary:
 	# Code with `await` (timers, signals, frames) runs as a coroutine and is
 	# waited for, so it may need longer than the default.
 	var timeout_sec: float = clampf(optional_float(params, "timeout_sec", 10.0), 1.0, 120.0)
-	return await _send_game_command("execute_script", {
+	var watch := {"running": true, "stops": []}
+	_watch_for_errors(watch)
+	var answer := await _send_game_command("execute_script", {
 		"code": result[0],
 	}, timeout_sec)
+	watch["running"] = false
+	return _with_script_errors(answer, watch["stops"], result[0])
+
+
+## The debugger's "Stack Trace" and "Errors" pages. Found by what is in them:
+## their names are translated, and the Errors page has the count in its name.
+static func debugger_page(debugger: Node, columns: int) -> Control:
+	if debugger == null:
+		return null
+	for tabs in debugger.get_children():
+		if not tabs is TabContainer:
+			continue
+		for page in tabs.get_children():
+			if page.get_class() != "VBoxContainer":
+				continue
+			for tree in page.find_children("*", "Tree", true, false):
+				if (tree as Tree).columns == columns:
+					return page
+	return null
+
+
+## The list of errors and warnings that the running game has sent, or null.
+static func debugger_error_tree(debugger: Node) -> Tree:
+	var page := debugger_page(debugger, 2)
+	return page.find_children("*", "Tree", true, false)[0] if page != null else null
+
+
+## Where the debugger holds the game: {reason, file, function, line, frames},
+## or {} when the game runs.
+static func read_stop(debugger: Node) -> Dictionary:
+	var page := debugger_page(debugger, 1)
+	if page == null:
+		return {}
+	var frames: Array = []
+	var root := (page.find_children("*", "Tree", true, false)[0] as Tree).get_root()
+	for item: TreeItem in (root.get_children() if root != null else []):
+		var frame: Variant = item.get_metadata(0)
+		if frame is Dictionary and frame.has("file"):
+			frames.append(frame)
+	if frames.is_empty():
+		return {}
+	var reason := ""
+	for label in page.get_child(0).get_children():
+		if label is Label or label is RichTextLabel:
+			reason = str(label.get("text"))
+			break
+	return {"reason": reason, "file": str(frames[0]["file"]), "function": str(frames[0].get("function", "")), "line": int(frames[0].get("line", 0)), "frames": frames}
+
+
+## A script error halts a game that runs under the debugger. Notes what went
+## wrong in the code of execute_game_script and lets the game go on, instead of
+## leaving it halted until the time is up. A breakpoint is left to its owner.
+func _watch_for_errors(watch: Dictionary) -> void:
+	var debugger := _find_script_editor_debugger()
+	var seen := {}
+	var seen_ms := 0
+	while watch["running"] and is_instance_valid(debugger):
+		await get_tree().create_timer(0.1).timeout
+		var stop := read_stop(debugger)
+		if stop.is_empty():
+			seen = {}
+			continue
+		var ours: bool = stop["frames"].any(func(frame: Dictionary) -> bool: return str(frame["file"]).begins_with("gdscript://"))
+		# The page needs a moment to change after Continue.
+		if not watch["running"] or not ours or (stop == seen and Time.get_ticks_msec() - seen_ms < 500):
+			continue
+		seen = stop
+		seen_ms = Time.get_ticks_msec()
+		watch["stops"].append(stop)
+		if not stop["reason"].begins_with("Breakpoint"):
+			try_debugger_continue()
+
+
+## The answer of the game, with the script errors that were seen meanwhile.
+func _with_script_errors(answer: Dictionary, stops: Array, code: String) -> Dictionary:
+	var lines := Inspector.build_execute_script_source(code).split("\n")
+	var told: PackedStringArray = []
+	var fatal := ""
+	for stop: Dictionary in stops:
+		var line: int = stop["line"]
+		var ours: bool = stop["file"].begins_with("gdscript://")
+		var where := "%s:%d" % [stop["file"], line]
+		if ours and line >= 1 and line <= lines.size():
+			where = "the line '%s'" % lines[line - 1].strip_edges()
+		var text := "%s, at %s" % [stop["reason"].trim_suffix("."), where]
+		if not text in told:
+			told.append(text)
+		if ours and stop["function"] == "run" and not stop["reason"].begins_with("Breakpoint"):
+			fatal = text
+	if answer.has("error"):
+		if not told.is_empty():
+			answer["error"]["message"] = "%s. %s" % [str(answer["error"]["message"]).trim_suffix("."), "; ".join(told)]
+		return answer
+	var result: Dictionary = answer["result"]
+	# Code that gets to its end returns its output, so null comes from a
+	# `return`, or from an error that did not halt the game.
+	if fatal.is_empty() and result.get("return_value") == null and not code.contains("return"):
+		fatal = "a script error, see get_editor_errors"
+	if not fatal.is_empty():
+		return error(-32000, "The code stopped before its end: %s. What it did until then stays done. Output until then: %s" % [fatal, result.get("output", [])])
+	if not told.is_empty():
+		result["script_errors"] = Array(told)
+	return answer
 
 
 func _capture_frames(params: Dictionary) -> Dictionary:
@@ -103,11 +211,33 @@ func _capture_frames(params: Dictionary) -> Dictionary:
 	var estimated_seconds: float = (count * frame_interval) / 60.0 + 2.0
 	var timeout := minf(estimated_seconds, 25.0)
 
-	return await _send_game_command("capture_frames", {
+	var cmd_params := {
 		"count": count,
 		"frame_interval": frame_interval,
 		"half_resolution": half_resolution,
-	}, timeout)
+	}
+	if params.get("node_data") is Dictionary:
+		cmd_params["node_data"] = params["node_data"]
+	return await _send_game_command("capture_frames", cmd_params, timeout)
+
+
+## As capture_frames, but the pictures stay on the disk: more and for longer.
+func _record_frames(params: Dictionary) -> Dictionary:
+	var cmd_params := {
+		"count": optional_int(params, "count", 30),
+		"frame_interval": optional_int(params, "frame_interval", 10),
+		"half_resolution": optional_bool(params, "half_resolution", true),
+		"folder": "user://mcp_recorded_frames/%s" % Time.get_datetime_string_from_system().replace(":", "-"),
+	}
+	if cmd_params["count"] < 1 or cmd_params["count"] > 600 or cmd_params["frame_interval"] < 1:
+		return error_invalid_params("count is 1 to 600, and frame_interval 1 or more")
+	if params.get("node_data") is Dictionary:
+		cmd_params["node_data"] = params["node_data"]
+	# 30 pictures per second, and time to write each of them.
+	var timeout: float = cmd_params["count"] * (cmd_params["frame_interval"] / 30.0 + 0.2) + 5.0
+	if timeout > 600.0:
+		return error_invalid_params("%d pictures, one every %d frames, would take too long. Nothing was recorded. Ask for fewer, or record in parts." % [cmd_params["count"], cmd_params["frame_interval"]])
+	return await _send_game_command("record_frames", cmd_params, timeout)
 
 
 func _monitor_properties(params: Dictionary) -> Dictionary:

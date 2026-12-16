@@ -57,13 +57,14 @@ func _create_theme(params: Dictionary) -> Dictionary:
 	if not scene_guard.is_empty():
 		return scene_guard
 
-	var dir_guard := ensure_parent_dir(path)
-	if not dir_guard.is_empty():
-		return dir_guard
+	if FileAccess.file_exists(path) and not optional_bool(params, "force", false):
+		return error_conflict("'%s' exists already. Nothing was changed." % path, {
+			"suggestion": "Use another path, or pass force=true to replace the theme with an empty one.",
+		})
 
-	var err := ResourceSaver.save(theme, path)
-	if err != OK:
-		return error_internal("Failed to save theme: %s" % error_string(err))
+	var failed := save_resource_checked(theme, path)
+	if not failed.is_empty():
+		return failed
 
 	EditorInterface.get_resource_filesystem().scan()
 	return success({"path": path, "created": true})
@@ -90,11 +91,13 @@ func _set_theme_color(params: Dictionary) -> Dictionary:
 		return error_not_found("Control node at '%s'" % node_path)
 
 	var control: Control = node
-	var color := Color(color_str)
-
-	var theme_type: String = optional_string(params, "theme_type", "")
-	if theme_type.is_empty():
-		theme_type = control.get_class()
+	var blocked := guard_saved_with_scene(control)
+	if not blocked.is_empty():
+		return blocked
+	blocked = guard_values(params, {"color": TYPE_COLOR})
+	if not blocked.is_empty():
+		return blocked
+	var color: Color = optional_value(params, "color", TYPE_COLOR, Color.WHITE)
 
 	var had_old := control.has_theme_color_override(color_name)
 	var old_value: Variant = control.get("theme_override_colors/" + color_name) if had_old else null
@@ -104,7 +107,24 @@ func _set_theme_color(params: Dictionary) -> Dictionary:
 	undo_redo.add_undo_method(self, "_restore_theme_override", control, "color", color_name, had_old, old_value)
 	undo_redo.commit_action()
 
-	return success({"node_path": node_path, "name": color_name, "color": color_str})
+	var out := _override_answer(control, "theme_override_colors/", color_name, {"node_path": node_path, "name": color_name, "color": "#" + color.to_html()})
+	var theme_type: String = optional_string(params, "theme_type", "")
+	if not theme_type.is_empty() and not control.is_class(theme_type) and control.theme_type_variation != theme_type:
+		out["result"]["warning"] = "theme_type has no effect: the color was set for this node, not for all nodes of type '%s'." % theme_type
+	return out
+
+
+## The answer for an override, with a warning when Godot's own drawing of this
+## control never asks for an item of that name.
+func _override_answer(control: Control, prefix: String, item: String, payload: Dictionary) -> Dictionary:
+	var items: PackedStringArray = []
+	for prop: Dictionary in control.get_property_list():
+		if str(prop["name"]).begins_with(prefix):
+			items.append(str(prop["name"]).trim_prefix(prefix))
+	if not items.has(item):
+		payload["warning"] = "%s does not use an item called '%s', so this changes nothing unless a script of yours reads it. It uses: %s" % [
+			control.get_class(), item, ", ".join(items) if not items.is_empty() else "(none of this kind)"]
+	return success(payload)
 
 
 func _set_theme_constant(params: Dictionary) -> Dictionary:
@@ -123,6 +143,9 @@ func _set_theme_constant(params: Dictionary) -> Dictionary:
 		return error_not_found("Control node at '%s'" % node_path)
 
 	var control: Control = node
+	var blocked := guard_saved_with_scene(control)
+	if not blocked.is_empty():
+		return blocked
 	var value: int = optional_int(params, "value", 0)
 
 	var had_old := control.has_theme_constant_override(const_name)
@@ -133,7 +156,7 @@ func _set_theme_constant(params: Dictionary) -> Dictionary:
 	undo_redo.add_undo_method(self, "_restore_theme_override", control, "constant", const_name, had_old, old_value)
 	undo_redo.commit_action()
 
-	return success({"node_path": node_path, "name": const_name, "value": value})
+	return _override_answer(control, "theme_override_constants/", const_name, {"node_path": node_path, "name": const_name, "value": value})
 
 
 func _set_theme_font_size(params: Dictionary) -> Dictionary:
@@ -152,6 +175,9 @@ func _set_theme_font_size(params: Dictionary) -> Dictionary:
 		return error_not_found("Control node at '%s'" % node_path)
 
 	var control: Control = node
+	var blocked := guard_saved_with_scene(control)
+	if not blocked.is_empty():
+		return blocked
 	var size: int = optional_int(params, "size", 16)
 
 	var had_old := control.has_theme_font_size_override(font_name)
@@ -162,7 +188,7 @@ func _set_theme_font_size(params: Dictionary) -> Dictionary:
 	undo_redo.add_undo_method(self, "_restore_theme_override", control, "font_size", font_name, had_old, old_value)
 	undo_redo.commit_action()
 
-	return success({"node_path": node_path, "name": font_name, "size": size})
+	return _override_answer(control, "theme_override_font_sizes/", font_name, {"node_path": node_path, "name": font_name, "size": size})
 
 
 func _set_theme_stylebox(params: Dictionary) -> Dictionary:
@@ -182,15 +208,18 @@ func _set_theme_stylebox(params: Dictionary) -> Dictionary:
 
 	var control: Control = node
 
+	var blocked := guard_saved_with_scene(control)
+	if not blocked.is_empty():
+		return blocked
+
 	var stylebox := StyleBoxFlat.new()
 
-	var bg_color: String = optional_string(params, "bg_color", "")
-	if not bg_color.is_empty():
-		stylebox.bg_color = Color(bg_color)
-
-	var border_color: String = optional_string(params, "border_color", "")
-	if not border_color.is_empty():
-		stylebox.border_color = Color(border_color)
+	for key: String in ["bg_color", "border_color"]:
+		if not optional_string(params, key, "").is_empty():
+			blocked = guard_values(params, {key: TYPE_COLOR})
+			if not blocked.is_empty():
+				return blocked
+			stylebox.set(key, optional_value(params, key, TYPE_COLOR, Color.WHITE))
 
 	var border_width: int = optional_int(params, "border_width", 0)
 	if border_width > 0:
@@ -224,7 +253,7 @@ func _set_theme_stylebox(params: Dictionary) -> Dictionary:
 		undo_redo.add_undo_reference(old_value)
 	undo_redo.commit_action()
 
-	return success({"node_path": node_path, "name": style_name, "type": "StyleBoxFlat"})
+	return _override_answer(control, "theme_override_styles/", style_name, {"node_path": node_path, "name": style_name, "type": "StyleBoxFlat"})
 
 
 func _setup_control(params: Dictionary) -> Dictionary:
@@ -246,98 +275,76 @@ func _setup_control(params: Dictionary) -> Dictionary:
 	if extra.has("error"):
 		return extra
 
+	# Everything is checked before anything is changed.
+	var blocked := guard_saved_with_scene(control)
+	if not blocked.is_empty():
+		return blocked
+	for spec: Array in [
+		["anchor_preset", _ANCHOR_PRESETS], ["size_flags_h", _SIZE_FLAGS], ["size_flags_v", _SIZE_FLAGS],
+		["grow_h", _GROW_DIRECTIONS], ["grow_v", _GROW_DIRECTIONS],
+	]:
+		var word: String = optional_string(params, spec[0], "")
+		if not word.is_empty() and not spec[1].has(word):
+			return error_invalid_params("Nothing was changed. Unknown %s '%s'. Valid: %s" % [spec[0], word, ", ".join(spec[1].keys())])
+	var min_size_str: String = optional_string(params, "min_size", "")
+	var min_size := {}
+	if not min_size_str.is_empty():
+		min_size = ValueParser.convert_value(min_size_str, TYPE_VECTOR2)
+		var expression := Expression.new()
+		if not min_size["ok"] and expression.parse(min_size_str) == OK:
+			var worked_out: Variant = expression.execute([], null, false)
+			if not expression.has_execute_failed() and worked_out is Vector2:
+				min_size = {"ok": true, "value": worked_out}
+		if not min_size["ok"]:
+			return error_invalid_params("Nothing was changed. min_size: %s" % min_size["error"])
+	var margins: Dictionary = params["margins"] if params.get("margins") is Dictionary else {}
+	if not margins.is_empty() and not control is MarginContainer:
+		return error_invalid_params("Nothing was changed. margins are for a MarginContainer; '%s' is a %s." % [node_path, control.get_class()])
+	var separations: Array = []
+	if params.has("separation"):
+		if control is BoxContainer:
+			separations = ["separation"]
+		elif control is GridContainer or control is FlowContainer:
+			separations = ["h_separation", "v_separation"]
+		else:
+			return error_invalid_params("Nothing was changed. separation is for a VBoxContainer, HBoxContainer, GridContainer or FlowContainer; '%s' is a %s." % [node_path, control.get_class()])
+
 	var old_state := _capture_control_setup_state(control)
 	var target: Control = control.duplicate() as Control
+
+	# Min size, before the preset: that places the node by its size
+	if not min_size.is_empty():
+		target.custom_minimum_size = min_size["value"]
+		applied.append("min_size=%s" % min_size_str)
 
 	# Anchor preset
 	var anchor_preset: String = optional_string(params, "anchor_preset", "")
 	if not anchor_preset.is_empty():
-		if _ANCHOR_PRESETS.has(anchor_preset):
-			target.set_anchors_and_offsets_preset(_ANCHOR_PRESETS[anchor_preset])
-			applied.append("anchor_preset=%s" % anchor_preset)
+		_apply_anchor_preset(control, target, _ANCHOR_PRESETS[anchor_preset], old_state["properties"])
+		applied.append("anchor_preset=%s" % anchor_preset)
 
-	# Min size
-	var min_size_str: String = optional_string(params, "min_size", "")
-	if not min_size_str.is_empty():
-		var expr := Expression.new()
-		if expr.parse(min_size_str) == OK:
-			var val = expr.execute()
-			if val is Vector2:
-				target.custom_minimum_size = val
-				applied.append("min_size=%s" % min_size_str)
-
-	# Size flags horizontal
-	var sf_h: String = optional_string(params, "size_flags_h", "")
-	if not sf_h.is_empty():
-		var flags_map := {
-			"fill": Control.SIZE_FILL,
-			"expand": Control.SIZE_EXPAND,
-			"fill_expand": Control.SIZE_EXPAND_FILL,
-			"shrink_center": Control.SIZE_SHRINK_CENTER,
-			"shrink_end": Control.SIZE_SHRINK_END,
-		}
-		if flags_map.has(sf_h):
-			target.size_flags_horizontal = flags_map[sf_h]
-			applied.append("size_flags_h=%s" % sf_h)
-
-	# Size flags vertical
-	var sf_v: String = optional_string(params, "size_flags_v", "")
-	if not sf_v.is_empty():
-		var flags_map := {
-			"fill": Control.SIZE_FILL,
-			"expand": Control.SIZE_EXPAND,
-			"fill_expand": Control.SIZE_EXPAND_FILL,
-			"shrink_center": Control.SIZE_SHRINK_CENTER,
-			"shrink_end": Control.SIZE_SHRINK_END,
-		}
-		if flags_map.has(sf_v):
-			target.size_flags_vertical = flags_map[sf_v]
-			applied.append("size_flags_v=%s" % sf_v)
+	# Size flags and grow directions
+	for spec: Array in [
+		["size_flags_h", "size_flags_horizontal", _SIZE_FLAGS], ["size_flags_v", "size_flags_vertical", _SIZE_FLAGS],
+		["grow_h", "grow_horizontal", _GROW_DIRECTIONS], ["grow_v", "grow_vertical", _GROW_DIRECTIONS],
+	]:
+		var word: String = optional_string(params, spec[0], "")
+		if not word.is_empty():
+			target.set(spec[1], spec[2][word])
+			applied.append("%s=%s" % [spec[0], word])
 
 	# Margins (for MarginContainer)
-	if params.has("margins") and params["margins"] is Dictionary:
-		var margins: Dictionary = params["margins"]
-		if target is MarginContainer:
-			if margins.has("left"):
-				target.add_theme_constant_override("margin_left", int(margins["left"]))
-			if margins.has("top"):
-				target.add_theme_constant_override("margin_top", int(margins["top"]))
-			if margins.has("right"):
-				target.add_theme_constant_override("margin_right", int(margins["right"]))
-			if margins.has("bottom"):
-				target.add_theme_constant_override("margin_bottom", int(margins["bottom"]))
-			applied.append("margins=%s" % str(margins))
+	for side: String in ["left", "top", "right", "bottom"]:
+		if margins.has(side):
+			target.add_theme_constant_override("margin_" + side, int(margins[side]))
+	if not margins.is_empty():
+		applied.append("margins=%s" % str(margins))
 
-	# Separation (for VBox/HBoxContainer)
-	if params.has("separation"):
+	# Separation
+	for constant_name: String in separations:
 		var sep: int = optional_int(params, "separation")
-		if target is BoxContainer:
-			target.add_theme_constant_override("separation", sep)
-			applied.append("separation=%d" % sep)
-
-	# Grow direction horizontal
-	var grow_h: String = optional_string(params, "grow_h", "")
-	if not grow_h.is_empty():
-		var grow_map := {
-			"begin": Control.GROW_DIRECTION_BEGIN,
-			"end": Control.GROW_DIRECTION_END,
-			"both": Control.GROW_DIRECTION_BOTH,
-		}
-		if grow_map.has(grow_h):
-			target.grow_horizontal = grow_map[grow_h]
-			applied.append("grow_h=%s" % grow_h)
-
-	# Grow direction vertical
-	var grow_v: String = optional_string(params, "grow_v", "")
-	if not grow_v.is_empty():
-		var grow_map := {
-			"begin": Control.GROW_DIRECTION_BEGIN,
-			"end": Control.GROW_DIRECTION_END,
-			"both": Control.GROW_DIRECTION_BOTH,
-		}
-		if grow_map.has(grow_v):
-			target.grow_vertical = grow_map[grow_v]
-			applied.append("grow_v=%s" % grow_v)
+		target.add_theme_constant_override(constant_name, sep)
+		applied.append("%s=%d" % [constant_name, sep])
 
 	var extra_props: Dictionary = extra["properties"]
 	for property: String in extra_props:
@@ -349,6 +356,37 @@ func _setup_control(params: Dictionary) -> Dictionary:
 		_register_control_setup_undo(control, old_state, new_state)
 	target.free()
 	return success({"node_path": node_path, "applied": applied, "count": applied.size()})
+
+
+const _SIZE_FLAGS := {
+	"fill": Control.SIZE_FILL,
+	"expand": Control.SIZE_EXPAND,
+	"fill_expand": Control.SIZE_EXPAND_FILL,
+	"shrink_center": Control.SIZE_SHRINK_CENTER,
+	"shrink_end": Control.SIZE_SHRINK_END,
+}
+const _GROW_DIRECTIONS := {
+	"begin": Control.GROW_DIRECTION_BEGIN,
+	"end": Control.GROW_DIRECTION_END,
+	"both": Control.GROW_DIRECTION_BOTH,
+}
+
+
+## Works out a preset for `target`, a copy that is not in the scene tree. There a
+## text has no size on Godot 4.8, so the node itself does it, and gets its own
+## place back (the change is made later, as one undo step).
+func _apply_anchor_preset(control: Control, target: Control, preset: int, old: Dictionary) -> void:
+	control.custom_minimum_size = target.custom_minimum_size
+	# With the size set like this, because Godot 4.4 forgets the minimum size.
+	control.size = control.get_combined_minimum_size()
+	control.set_anchors_and_offsets_preset(preset, Control.PRESET_MODE_KEEP_SIZE)
+	for group: String in ["anchor_", "offset_"]:
+		for side: String in ["left", "top", "right", "bottom"]:
+			target.set(group + side, control.get(group + side))
+	control.custom_minimum_size = old["custom_minimum_size"]
+	for group: String in ["anchor_", "offset_"]:
+		for side: String in ["left", "top", "right", "bottom"]:
+			control.set(group + side, old[group + side])
 
 
 func _restore_theme_override(control: Control, kind: String, override_name: String, had_old: bool, old_value: Variant) -> void:
@@ -549,7 +587,7 @@ func _capture_control_setup_state(control: Control) -> Dictionary:
 			properties.append(property)
 	for property: String in properties:
 		state["properties"][property] = control.get(property)
-	for constant_name: String in ["margin_left", "margin_top", "margin_right", "margin_bottom", "separation"]:
+	for constant_name: String in ["margin_left", "margin_top", "margin_right", "margin_bottom", "separation", "h_separation", "v_separation"]:
 		var had_override := control.has_theme_constant_override(constant_name)
 		state["theme_constants"][constant_name] = {
 			"had": had_override,
@@ -599,6 +637,9 @@ func _add_virtual_joystick(params: Dictionary) -> Dictionary:
 	var parent := find_node_by_path(parent_path)
 	if parent == null:
 		return error_not_found("Parent node '%s'" % parent_path, "Use get_scene_tree to see available nodes")
+	var blocked := guard_saved_with_scene(parent)
+	if not blocked.is_empty():
+		return blocked
 
 	var node_name: String = optional_string(params, "name", "VirtualJoystick")
 	if node_name.is_empty() or node_name.validate_node_name() != node_name:
@@ -743,6 +784,9 @@ func _set_theme_sound(params: Dictionary) -> Dictionary:
 	if node == null or not (node is Control):
 		return error_not_found("Control node at '%s'" % node_path)
 	var control: Control = node
+	var blocked := guard_saved_with_scene(control)
+	if not blocked.is_empty():
+		return blocked
 
 	if not control.has_method("add_theme_sound_override"):
 		return error_requires_godot("set_theme_sound", "4.8")
@@ -830,15 +874,21 @@ func _set_theme_resource_sound(theme_path: String, theme_type: String, sound_nam
 			return error_invalid_params("'%s' is not an AudioStream" % stream_path)
 
 	var had_old: bool = theme.call("has_sound", sound_name, theme_type)
+	var old_stream: Variant = theme.call("get_sound", sound_name, theme_type) if had_old else null
 	if stream != null:
 		theme.call("set_sound", sound_name, theme_type, stream)
 	elif had_old:
 		theme.call("clear_sound", sound_name, theme_type)
-	var err := ResourceSaver.save(theme, theme_path)
-	if err != OK:
-		return error_internal("Failed to save theme: %s" % error_string(err))
+	var failed := save_resource_checked(theme, theme_path)
+	if not failed.is_empty():
+		# The theme is shared: do not leave it changed in the editor.
+		if old_stream != null:
+			theme.call("set_sound", sound_name, theme_type, old_stream)
+		elif theme.call("has_sound", sound_name, theme_type):
+			theme.call("clear_sound", sound_name, theme_type)
+		return failed
 
-	var project_theme := str(ProjectSettings.get_setting("gui/theme/custom", ""))
+	var project_theme := file_of_setting("gui/theme/custom")
 	var res := {
 		"theme_path": theme_path,
 		"theme_type": theme_type,

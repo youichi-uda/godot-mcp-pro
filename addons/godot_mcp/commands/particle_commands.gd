@@ -1,6 +1,8 @@
 @tool
 extends "res://addons/godot_mcp/commands/base_command.gd"
 
+const PropertyParser := preload("res://addons/godot_mcp/utils/property_parser.gd")
+
 
 func get_commands() -> Dictionary:
 	return {
@@ -27,30 +29,30 @@ func _get_particles_node_any(node_path: String) -> Node:
 	return null
 
 
-func _parse_color(color_str: String) -> Color:
-	# Support hex "#RRGGBB", "#RRGGBBAA", or named colors
-	if color_str.begins_with("#"):
-		return Color.html(color_str)
-	# Try named color
-	match color_str.to_lower():
-		"red": return Color.RED
-		"green": return Color.GREEN
-		"blue": return Color.BLUE
-		"white": return Color.WHITE
-		"black": return Color.BLACK
-		"yellow": return Color.YELLOW
-		"orange": return Color(1.0, 0.5, 0.0)
-		"gray", "grey": return Color.GRAY
-		"cyan": return Color.CYAN
-		"magenta": return Color.MAGENTA
-		"transparent": return Color(0, 0, 0, 0)
-	# Try Expression parser for Color(r,g,b,a)
-	var expr := Expression.new()
-	if expr.parse(color_str) == OK:
-		var parsed = expr.execute()
-		if parsed is Color:
-			return parsed
-	return Color.WHITE
+## Names that mean something else here than in Godot's own list, or are not in it.
+const _OWN_COLORS := {"orange": Color(1.0, 0.5, 0.0), "grey": Color.GRAY, "transparent": Color(0, 0, 0, 0)}
+
+
+## {ok, value, error}. Hex, a name, {r, g, b, a}, [r, g, b, a] or Color(...).
+func _read_color(raw: Variant) -> Dictionary:
+	if raw is String and _OWN_COLORS.has((raw as String).to_lower()):
+		return {"ok": true, "value": _OWN_COLORS[(raw as String).to_lower()], "error": ""}
+	var one := PropertyParser.convert_value(raw, TYPE_COLOR)
+	if not one["ok"] and raw is String and "(" in raw:
+		var expr := Expression.new()
+		if expr.parse(raw) == OK:
+			var parsed: Variant = expr.execute([], null, false)
+			if parsed is Color:
+				return {"ok": true, "value": parsed, "error": ""}
+	return one
+
+
+## A copy of the particles' material to change, or a new one: {material} or {error}.
+func _own_material(node: Node, node_path: String) -> Dictionary:
+	var current: Variant = node.get("process_material")
+	if current != null and not current is ParticleProcessMaterial:
+		return error_conflict("Nothing was changed. '%s' uses a %s as its process material, which has no such values. Change its shader instead, or set process_material to null first." % [node_path, current.get_class()])
+	return {"material": current.duplicate(true) if current != null else ParticleProcessMaterial.new()}
 
 
 func _create_particles(params: Dictionary) -> Dictionary:
@@ -66,6 +68,9 @@ func _create_particles(params: Dictionary) -> Dictionary:
 	var parent := find_node_by_path(parent_path)
 	if parent == null:
 		return error_not_found("Node at '%s'" % parent_path)
+	var unsaved := guard_saved_with_scene(parent)
+	if not unsaved.is_empty():
+		return unsaved
 
 	var node_name: String = optional_string(params, "name", "Particles")
 	var is_3d: bool = optional_bool(params, "is_3d", false)
@@ -75,6 +80,8 @@ func _create_particles(params: Dictionary) -> Dictionary:
 	var explosiveness: float = optional_float(params, "explosiveness", 0.0)
 	var randomness: float = optional_float(params, "randomness", 0.0)
 	var emitting: bool = optional_bool(params, "emitting", true)
+	if amount < 1 or lifetime <= 0.0:
+		return error_invalid_params("Nothing was added. 'amount' must be at least 1 and 'lifetime' greater than 0")
 
 	var particles_node: Node
 	if is_3d:
@@ -125,28 +132,24 @@ func _set_particle_material(params: Dictionary) -> Dictionary:
 	if node == null:
 		return error_not_found("GPUParticles2D/3D at '%s'" % node_path)
 
-	var old_mat: ParticleProcessMaterial = node.get("process_material")
-	var mat: ParticleProcessMaterial
-	if old_mat != null:
-		mat = old_mat.duplicate(true) as ParticleProcessMaterial
-	else:
-		mat = ParticleProcessMaterial.new()
+	var unsaved := guard_saved_with_scene(node)
+	if not unsaved.is_empty():
+		return unsaved
+	var own := _own_material(node, node_path)
+	if own.has("error"):
+		return own
+	var mat: ParticleProcessMaterial = own["material"]
 
 	var changes: Array = []
-
-	# Direction
-	if params.has("direction"):
-		var dir = params["direction"]
-		if dir is Dictionary:
-			mat.direction = Vector3(float(dir.get("x", 0)), float(dir.get("y", 0)), float(dir.get("z", 0)))
-			changes.append("direction")
-		elif dir is String:
-			var expr := Expression.new()
-			if expr.parse(dir) == OK:
-				var parsed = expr.execute()
-				if parsed is Vector3:
-					mat.direction = parsed
-					changes.append("direction")
+	var notes: Array = []
+	for key: String in _VECTOR_VALUES:
+		if params.has(key):
+			if params[key] is Dictionary and (params[key].has("x") or params[key].has("y") or params[key].has("z")):
+				params[key] = (_VECTOR_VALUES[key] as Dictionary).merged(params[key], true)
+			var one := PropertyParser.assign(mat, key, params[key])
+			if not one["ok"]:
+				return error_invalid_params("Nothing was changed. " + one["error"])
+			changes.append(key)
 
 	# Spread
 	if params.has("spread"):
@@ -161,20 +164,6 @@ func _set_particle_material(params: Dictionary) -> Dictionary:
 		mat.initial_velocity_max = optional_float(params, "initial_velocity_max")
 		changes.append("initial_velocity_max")
 
-	# Gravity
-	if params.has("gravity"):
-		var grav = params["gravity"]
-		if grav is Dictionary:
-			mat.gravity = Vector3(float(grav.get("x", 0)), float(grav.get("y", 0)), float(grav.get("z", 0)))
-			changes.append("gravity")
-		elif grav is String:
-			var expr := Expression.new()
-			if expr.parse(grav) == OK:
-				var parsed = expr.execute()
-				if parsed is Vector3:
-					mat.gravity = parsed
-					changes.append("gravity")
-
 	# Scale
 	if params.has("scale_min"):
 		mat.scale_min = optional_float(params, "scale_min")
@@ -185,44 +174,26 @@ func _set_particle_material(params: Dictionary) -> Dictionary:
 
 	# Color
 	if params.has("color"):
-		mat.color = _parse_color(str(params["color"]))
+		var color := _read_color(params["color"])
+		if not color["ok"]:
+			return error_invalid_params("Nothing was changed. color: " + color["error"])
+		mat.color = color["value"]
 		changes.append("color")
 
 	# Emission shape
 	if params.has("emission_shape"):
-		var shape_str: String = str(params["emission_shape"]).to_lower()
-		match shape_str:
-			"point":
-				mat.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_POINT
-			"sphere":
-				mat.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
-				if params.has("emission_sphere_radius"):
-					mat.emission_sphere_radius = optional_float(params, "emission_sphere_radius")
-					changes.append("emission_sphere_radius")
-			"sphere_surface":
-				mat.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE_SURFACE
-				if params.has("emission_sphere_radius"):
-					mat.emission_sphere_radius = optional_float(params, "emission_sphere_radius")
-					changes.append("emission_sphere_radius")
-			"box":
-				mat.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
-				if params.has("emission_box_extents"):
-					var ext = params["emission_box_extents"]
-					if ext is Dictionary:
-						mat.emission_box_extents = Vector3(float(ext.get("x", 1)), float(ext.get("y", 1)), float(ext.get("z", 1)))
-						changes.append("emission_box_extents")
-			"ring":
-				mat.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_RING
-				if params.has("emission_ring_radius"):
-					mat.emission_ring_radius = optional_float(params, "emission_ring_radius")
-					changes.append("emission_ring_radius")
-				if params.has("emission_ring_inner_radius"):
-					mat.emission_ring_inner_radius = optional_float(params, "emission_ring_inner_radius")
-					changes.append("emission_ring_inner_radius")
-				if params.has("emission_ring_height"):
-					mat.emission_ring_height = optional_float(params, "emission_ring_height")
-					changes.append("emission_ring_height")
+		var shape_str := str(params["emission_shape"]).to_lower()
+		if not _EMISSION_SHAPES.has(shape_str):
+			return error_invalid_params("Nothing was changed. Unknown emission_shape '%s'. Valid: %s" % [params["emission_shape"], ", ".join(_EMISSION_SHAPES.keys())])
+		mat.emission_shape = _EMISSION_SHAPES[shape_str]
 		changes.append("emission_shape")
+	for key: String in _EMISSION_VALUES:
+		if params.has(key):
+			if key != "emission_box_extents":
+				mat.set(key, optional_float(params, key))
+				changes.append(key)
+			if not _EMISSION_SHAPES.find_key(mat.emission_shape) in _EMISSION_VALUES[key]:
+				notes.append("%s is set but not used: it is for emission_shape %s." % [key, " or ".join(_EMISSION_VALUES[key])])
 
 	# Angular velocity
 	if params.has("angular_velocity_min"):
@@ -272,9 +243,36 @@ func _set_particle_material(params: Dictionary) -> Dictionary:
 		mat.set("particle_flag_preserve_color", optional_bool(params, "preserve_color"))
 		changes.append("preserve_color")
 
-	if not changes.is_empty():
-		set_property_with_undo(node, "process_material", mat, "MCP: Set particle material")
-	return success({"node_path": node_path, "changes": changes})
+	if changes.is_empty():
+		return error_invalid_params("Nothing to change: no value of the material was given")
+	set_property_with_undo(node, "process_material", mat, "MCP: Set particle material")
+	var out := {"node_path": node_path, "changes": changes}
+	if not notes.is_empty():
+		out["notes"] = notes
+	return success(out)
+
+
+## What an object {x, y} without all three numbers is completed with.
+const _VECTOR_VALUES := {
+	"direction": {"x": 0.0, "y": 0.0, "z": 0.0},
+	"gravity": {"x": 0.0, "y": 0.0, "z": 0.0},
+	"emission_box_extents": {"x": 1.0, "y": 1.0, "z": 1.0},
+}
+const _EMISSION_SHAPES := {
+	"point": ParticleProcessMaterial.EMISSION_SHAPE_POINT,
+	"sphere": ParticleProcessMaterial.EMISSION_SHAPE_SPHERE,
+	"sphere_surface": ParticleProcessMaterial.EMISSION_SHAPE_SPHERE_SURFACE,
+	"box": ParticleProcessMaterial.EMISSION_SHAPE_BOX,
+	"ring": ParticleProcessMaterial.EMISSION_SHAPE_RING,
+}
+## Value -> the shapes that use it.
+const _EMISSION_VALUES := {
+	"emission_sphere_radius": ["sphere", "sphere_surface"],
+	"emission_box_extents": ["box"],
+	"emission_ring_radius": ["ring"],
+	"emission_ring_inner_radius": ["ring"],
+	"emission_ring_height": ["ring"],
+}
 
 
 ## Request key -> the use_* switch it belongs to, for the ParticleProcessMaterial
@@ -358,12 +356,13 @@ func _set_particle_color_gradient(params: Dictionary) -> Dictionary:
 	if node == null:
 		return error_not_found("GPUParticles2D/3D at '%s'" % node_path)
 
-	var old_mat: ParticleProcessMaterial = node.get("process_material")
-	var mat: ParticleProcessMaterial
-	if old_mat != null:
-		mat = old_mat.duplicate(true) as ParticleProcessMaterial
-	else:
-		mat = ParticleProcessMaterial.new()
+	var unsaved := guard_saved_with_scene(node)
+	if not unsaved.is_empty():
+		return unsaved
+	var own := _own_material(node, node_path)
+	if own.has("error"):
+		return own
+	var mat: ParticleProcessMaterial = own["material"]
 
 	if not params.has("stops") or not params["stops"] is Array:
 		return error_invalid_params("Missing required parameter: stops (array of {offset, color})")
@@ -377,11 +376,16 @@ func _set_particle_color_gradient(params: Dictionary) -> Dictionary:
 	var offsets := PackedFloat32Array()
 	var colors := PackedColorArray()
 	for stop in stops:
-		if stop is Dictionary:
-			offsets.append(float(stop.get("offset", 0.0)))
-			colors.append(_parse_color(str(stop.get("color", "#ffffff"))))
-	if offsets.is_empty():
-		return error_invalid_params("stops array must contain {offset, color} dictionaries")
+		if not stop is Dictionary:
+			return error_invalid_params("Nothing was changed. Each stop must be {offset, color}, not %s" % JSON.stringify(stop))
+		var offset := float(stop.get("offset", 0.0))
+		if offset < 0.0 or offset > 1.0:
+			return error_invalid_params("Nothing was changed. 'offset' goes from 0 to 1, not %s" % offset)
+		var color := _read_color(stop.get("color", "#ffffff"))
+		if not color["ok"]:
+			return error_invalid_params("Nothing was changed. color: " + color["error"])
+		offsets.append(offset)
+		colors.append(color["value"])
 
 	var gradient := Gradient.new()
 	gradient.offsets = offsets
@@ -410,14 +414,17 @@ func _apply_particle_preset(params: Dictionary) -> Dictionary:
 	if node == null:
 		return error_not_found("GPUParticles2D/3D at '%s'" % node_path)
 
+	var unsaved := guard_saved_with_scene(node)
+	if not unsaved.is_empty():
+		return unsaved
+
 	var old_state := _capture_particle_state(node)
 	var preset_state := {}
 	var mat := ParticleProcessMaterial.new()
 	var is_2d: bool = node is GPUParticles2D
 
-	# Default gravity for 2D (Y-down) vs 3D (Y-down)
-	var gravity_down := Vector3(0, 98.0 if is_2d else 9.8, 0)
-	var _gravity_up := Vector3(0, -98.0 if is_2d else -9.8, 0)
+	# Down is +Y in 2D and -Y in 3D.
+	var gravity_down := Vector3(0, 98.0 if is_2d else -9.8, 0)
 	var gravity_none := Vector3.ZERO
 
 	match preset:
@@ -654,8 +661,9 @@ func _get_particle_info(params: Dictionary) -> Dictionary:
 		"emitting": node.get("emitting"),
 	}
 
-	var mat: ParticleProcessMaterial = node.get("process_material")
-	if mat != null and mat is ParticleProcessMaterial:
+	var any_material: Material = node.get("process_material")
+	var mat := any_material as ParticleProcessMaterial
+	if mat != null:
 		var mat_info: Dictionary = {
 			"direction": str(mat.direction),
 			"spread": mat.spread,
@@ -710,6 +718,9 @@ func _get_particle_info(params: Dictionary) -> Dictionary:
 				mat_info["color_ramp"] = gradient_stops
 
 		info["material"] = mat_info
+	elif any_material is ShaderMaterial:
+		var shader: Shader = (any_material as ShaderMaterial).shader
+		info["material"] = {"type": "ShaderMaterial", "shader": shader.resource_path if shader != null else ""}
 	else:
 		info["material"] = null
 

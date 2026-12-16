@@ -1,6 +1,8 @@
 @tool
 extends "res://addons/godot_mcp/commands/base_command.gd"
 
+const PropertyParser := preload("res://addons/godot_mcp/utils/property_parser.gd")
+
 
 func get_commands() -> Dictionary:
 	return {
@@ -72,7 +74,103 @@ func _get_effect_params(effect: AudioEffect) -> Dictionary:
 	elif effect is AudioEffectAmplify:
 		var a := effect as AudioEffectAmplify
 		params = {"volume_db": a.volume_db}
+	else:
+		for entry: Dictionary in effect.get_property_list():
+			if entry["usage"] & PROPERTY_USAGE_EDITOR and entry["usage"] & PROPERTY_USAGE_STORAGE and not entry["name"].begins_with("resource_"):
+				params[entry["name"]] = effect.get(entry["name"])
 	return params
+
+
+func _bus_names() -> Array:
+	return range(AudioServer.bus_count).map(func(i: int) -> String: return AudioServer.get_bus_name(i))
+
+
+## The layout file when its content and the editor's buses were last the same.
+var _layout_md5 := ""
+
+
+func _ready() -> void:
+	_remember_layout.call_deferred()
+
+
+func _remember_layout() -> void:
+	var path := _layout_path()
+	if not path.is_empty() and FileAccess.file_exists(path):
+		_holds_our_buses(path, _load_layout(path))
+
+
+## null when the file is no bus layout, or is damaged.
+func _load_layout(path: String) -> AudioBusLayout:
+	return ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as AudioBusLayout
+
+
+## Does saving lose nothing? The file is what the editor has, or has not changed
+## since it was.
+func _holds_our_buses(path: String, layout: AudioBusLayout) -> bool:
+	var md5 := FileAccess.get_md5(path)
+	if layout != null and same_content(AudioServer.generate_bus_layout(), layout):
+		_layout_md5 = md5
+	return md5 == _layout_md5
+
+
+func _layout_path() -> String:
+	return file_of_setting("audio/buses/default_bus_layout", "res://default_bus_layout.tres")
+
+
+## Call before a bus is changed. The game gets the buses only through the layout
+## file, which is written as a whole: refuse when it cannot be written, or has
+## buses that this editor does not know (Git brought them, for example).
+func _guard_layout() -> Dictionary:
+	var path := _layout_path()
+	if path.is_empty():
+		return error_not_found("The bus layout file '%s' (project setting audio/buses/default_bus_layout)" % ProjectSettings.get_setting("audio/buses/default_bus_layout", ""), "Set it to a file, for example res://default_bus_layout.tres, with set_project_setting.")
+	var blocked := guard_writable(path)
+	if not blocked.is_empty() or not FileAccess.file_exists(path):
+		return blocked
+	var layout := _load_layout(path)
+	if layout == null:
+		return error_conflict("Nothing was changed. '%s' cannot be read as an audio bus layout, and saving would replace it." % path, {
+			"suggestion": "Repair the file or get it back from version control. If it is not wanted, delete it, or set audio/buses/default_bus_layout to another file with set_project_setting.",
+		})
+	var known := _bus_names()
+	var unknown := _names_in_layout(layout).filter(func(bus: String) -> bool: return not bus in known)
+	if unknown.is_empty() and _holds_our_buses(path, layout):
+		return {}
+	var what := "has other values than the buses in the editor (another program changed the file, or a script the buses)" if unknown.is_empty() else "has buses that the editor does not: %s" % ", ".join(unknown)
+	return error_conflict("Nothing was changed. '%s' %s. Saving would drop them." % [path, what], {
+		"suggestion": "To take them over, run in execute_editor_script: AudioServer.set_bus_layout(ResourceLoader.load(\"%s\", \"\", ResourceLoader.CACHE_MODE_IGNORE)). If they are not wanted, delete the file." % path,
+	})
+
+
+func _names_in_layout(layout: AudioBusLayout) -> Array:
+	var names: Array = ["Master"]
+	for i in range(1, 1000):
+		var bus_name: Variant = layout.get("bus/%d/name" % i)
+		if bus_name == null:
+			break
+		names.append(str(bus_name))
+	return names
+
+
+## Writes the buses to the layout file, as Godot's Audio panel does: {} or an error.
+func _save_layout() -> Dictionary:
+	var path := _layout_path()
+	var failed := save_resource_checked(AudioServer.generate_bus_layout(), path)
+	if failed.is_empty():
+		var saved := _load_layout(path)
+		if saved == null or _names_in_layout(saved) != _bus_names():
+			failed = error_internal("'%s' does not hold the buses after saving" % path)
+		else:
+			_layout_md5 = FileAccess.get_md5(path)
+	if not failed.is_empty():
+		failed["error"]["message"] = "The change is in the editor only, the game will not have it. " + failed["error"]["message"]
+		return failed
+	EditorInterface.get_resource_filesystem().update_file(path)
+	return {}
+
+
+func _missing_bus_warning(bus: String) -> String:
+	return "There is no bus '%s' yet: the sound goes to Master until one with this name exists. Buses: %s" % [bus, ", ".join(_bus_names())]
 
 
 func _add_audio_bus(params: Dictionary) -> Dictionary:
@@ -87,6 +185,11 @@ func _add_audio_bus(params: Dictionary) -> Dictionary:
 			return error_invalid_params("Audio bus '%s' already exists at index %d" % [bus_name, i])
 
 	var at_position: int = optional_int(params, "at_position", -1)
+	if at_position == 0 or at_position > AudioServer.bus_count:
+		return error_invalid_params("Nothing was added. 'at_position' must be 1 to %d (0 is always Master), or -1 for the end" % AudioServer.bus_count)
+	var blocked := _guard_layout()
+	if not blocked.is_empty():
+		return blocked
 	AudioServer.add_bus(at_position)
 
 	var idx: int = AudioServer.bus_count - 1 if at_position < 0 else at_position
@@ -105,7 +208,13 @@ func _add_audio_bus(params: Dictionary) -> Dictionary:
 	if params.has("mute"):
 		AudioServer.set_bus_mute(idx, optional_bool(params, "mute"))
 
-	return success({"name": bus_name, "index": idx, "bus_count": AudioServer.bus_count})
+	var failed := _save_layout()
+	if not failed.is_empty():
+		return failed
+	var out := {"name": bus_name, "index": idx, "bus_count": AudioServer.bus_count, "saved_to": _layout_path()}
+	if not send.is_empty() and not send in _bus_names():
+		out["warning"] = _missing_bus_warning(send)
+	return success(out)
 
 
 func _set_audio_bus(params: Dictionary) -> Dictionary:
@@ -117,6 +226,20 @@ func _set_audio_bus(params: Dictionary) -> Dictionary:
 	var idx := AudioServer.get_bus_index(bus_name)
 	if idx < 0:
 		return error_not_found("Audio bus '%s'" % bus_name)
+
+	if params.has("rename"):
+		var wanted := str(params["rename"])
+		if wanted.strip_edges().is_empty():
+			return error_invalid_params("Nothing was changed. 'rename' is empty")
+		if wanted != bus_name and idx == 0:
+			return error_invalid_params("Nothing was changed. Godot does not let Master have another name")
+		if wanted != bus_name and wanted in _bus_names():
+			return error_invalid_params("Nothing was changed. Another bus is called '%s'" % wanted)
+	if not ["volume_db", "solo", "mute", "bypass_effects", "rename"].any(func(key: String) -> bool: return params.has(key)) and optional_string(params, "send", "").is_empty():
+		return error_invalid_params("Nothing to change: give volume_db, solo, mute, bypass_effects, send or rename")
+	var blocked := _guard_layout()
+	if not blocked.is_empty():
+		return blocked
 
 	var changes := 0
 
@@ -144,10 +267,20 @@ func _set_audio_bus(params: Dictionary) -> Dictionary:
 	if params.has("rename"):
 		var new_name: String = str(params["rename"])
 		AudioServer.set_bus_name(idx, new_name)
+		# The buses that send here go on doing so, as in Godot's Audio panel.
+		for i in range(AudioServer.bus_count):
+			if AudioServer.get_bus_send(i) == bus_name:
+				AudioServer.set_bus_send(i, new_name)
 		bus_name = new_name
 		changes += 1
 
-	return success({"name": bus_name, "index": idx, "changes": changes})
+	var failed := _save_layout()
+	if not failed.is_empty():
+		return failed
+	var out := {"name": bus_name, "index": idx, "changes": changes, "saved_to": _layout_path()}
+	if not send.is_empty() and not send in _bus_names():
+		out["warning"] = _missing_bus_warning(send)
+	return success(out)
 
 
 func _add_audio_bus_effect(params: Dictionary) -> Dictionary:
@@ -169,132 +302,43 @@ func _add_audio_bus_effect(params: Dictionary) -> Dictionary:
 	var effect_params: Dictionary = params.get("params", {}) if params.has("params") else {}
 
 	match effect_type.to_lower():
-		"reverb":
-			var e := AudioEffectReverb.new()
-			if effect_params.has("room_size"):
-				e.room_size = float(effect_params["room_size"])
-			if effect_params.has("damping"):
-				e.damping = float(effect_params["damping"])
-			if effect_params.has("wet"):
-				e.wet = float(effect_params["wet"])
-			if effect_params.has("dry"):
-				e.dry = float(effect_params["dry"])
-			if effect_params.has("spread"):
-				e.spread = float(effect_params["spread"])
-			effect = e
-		"chorus":
-			var e := AudioEffectChorus.new()
-			if effect_params.has("voice_count"):
-				e.voice_count = int(effect_params["voice_count"])
-			if effect_params.has("dry"):
-				e.dry = float(effect_params["dry"])
-			if effect_params.has("wet"):
-				e.wet = float(effect_params["wet"])
-			effect = e
-		"delay":
-			var e := AudioEffectDelay.new()
-			if effect_params.has("tap1_active"):
-				e.tap1_active = bool(effect_params["tap1_active"])
-			if effect_params.has("tap1_delay_ms"):
-				e.tap1_delay_ms = float(effect_params["tap1_delay_ms"])
-			if effect_params.has("tap1_level_db"):
-				e.tap1_level_db = float(effect_params["tap1_level_db"])
-			if effect_params.has("tap2_active"):
-				e.tap2_active = bool(effect_params["tap2_active"])
-			if effect_params.has("tap2_delay_ms"):
-				e.tap2_delay_ms = float(effect_params["tap2_delay_ms"])
-			if effect_params.has("tap2_level_db"):
-				e.tap2_level_db = float(effect_params["tap2_level_db"])
-			effect = e
-		"compressor":
-			var e := AudioEffectCompressor.new()
-			if effect_params.has("threshold"):
-				e.threshold = float(effect_params["threshold"])
-			if effect_params.has("ratio"):
-				e.ratio = float(effect_params["ratio"])
-			if effect_params.has("attack_us"):
-				e.attack_us = float(effect_params["attack_us"])
-			if effect_params.has("release_ms"):
-				e.release_ms = float(effect_params["release_ms"])
-			if effect_params.has("gain"):
-				e.gain = float(effect_params["gain"])
-			if effect_params.has("mix"):
-				e.mix = float(effect_params["mix"])
-			effect = e
-		"limiter":
-			var e := AudioEffectLimiter.new()
-			if effect_params.has("ceiling_db"):
-				e.ceiling_db = float(effect_params["ceiling_db"])
-			if effect_params.has("threshold_db"):
-				e.threshold_db = float(effect_params["threshold_db"])
-			if effect_params.has("soft_clip_db"):
-				e.soft_clip_db = float(effect_params["soft_clip_db"])
-			if effect_params.has("soft_clip_ratio"):
-				e.soft_clip_ratio = float(effect_params["soft_clip_ratio"])
-			effect = e
-		"phaser":
-			var e := AudioEffectPhaser.new()
-			if effect_params.has("range_min_hz"):
-				e.range_min_hz = float(effect_params["range_min_hz"])
-			if effect_params.has("range_max_hz"):
-				e.range_max_hz = float(effect_params["range_max_hz"])
-			if effect_params.has("rate_hz"):
-				e.rate_hz = float(effect_params["rate_hz"])
-			if effect_params.has("feedback"):
-				e.feedback = float(effect_params["feedback"])
-			if effect_params.has("depth"):
-				e.depth = float(effect_params["depth"])
-			effect = e
-		"distortion":
-			var e := AudioEffectDistortion.new()
-			if effect_params.has("mode"):
-					e.mode = int(effect_params["mode"]) as AudioEffectDistortion.Mode
-			if effect_params.has("pre_gain"):
-				e.pre_gain = float(effect_params["pre_gain"])
-			if effect_params.has("post_gain"):
-				e.post_gain = float(effect_params["post_gain"])
-			if effect_params.has("keep_hf_hz"):
-				e.keep_hf_hz = float(effect_params["keep_hf_hz"])
-			if effect_params.has("drive"):
-				e.drive = float(effect_params["drive"])
-			effect = e
-		"lowpassfilter", "lowpass":
-			var e := AudioEffectLowPassFilter.new()
-			if effect_params.has("cutoff_hz"):
-				e.cutoff_hz = float(effect_params["cutoff_hz"])
-			if effect_params.has("resonance"):
-				e.resonance = float(effect_params["resonance"])
-			effect = e
-		"highpassfilter", "highpass":
-			var e := AudioEffectHighPassFilter.new()
-			if effect_params.has("cutoff_hz"):
-				e.cutoff_hz = float(effect_params["cutoff_hz"])
-			if effect_params.has("resonance"):
-				e.resonance = float(effect_params["resonance"])
-			effect = e
-		"bandpassfilter", "bandpass":
-			var e := AudioEffectBandPassFilter.new()
-			if effect_params.has("cutoff_hz"):
-				e.cutoff_hz = float(effect_params["cutoff_hz"])
-			if effect_params.has("resonance"):
-				e.resonance = float(effect_params["resonance"])
-			effect = e
-		"amplify":
-			var e := AudioEffectAmplify.new()
-			if effect_params.has("volume_db"):
-				e.volume_db = float(effect_params["volume_db"])
-			effect = e
-		"eq":
-			var e := AudioEffectEQ.new()
-			effect = e
+		"reverb": effect = AudioEffectReverb.new()
+		"chorus": effect = AudioEffectChorus.new()
+		"delay": effect = AudioEffectDelay.new()
+		"compressor": effect = AudioEffectCompressor.new()
+		"limiter": effect = AudioEffectLimiter.new()
+		"phaser": effect = AudioEffectPhaser.new()
+		"distortion": effect = AudioEffectDistortion.new()
+		"lowpassfilter", "lowpass": effect = AudioEffectLowPassFilter.new()
+		"highpassfilter", "highpass": effect = AudioEffectHighPassFilter.new()
+		"bandpassfilter", "bandpass": effect = AudioEffectBandPassFilter.new()
+		"amplify": effect = AudioEffectAmplify.new()
+		"eq": effect = AudioEffectEQ.new()
 		_:
 			return error_invalid_params("Unknown effect type: '%s'. Valid types: reverb, chorus, delay, compressor, limiter, phaser, distortion, lowpassfilter, highpassfilter, bandpassfilter, amplify, eq" % effect_type)
 
-	var at_position: int = optional_int(params, "at_position", -1)
-	AudioServer.add_bus_effect(bus_idx, effect, at_position)
+	var set_all := PropertyParser.assign_all(effect, effect_params)
+	if not set_all["ok"]:
+		return error_invalid_params("Nothing was added. " + set_all["error"])
+	if effect is AudioEffectDistortion and not effect.mode in range(5):
+		return error_invalid_params("Nothing was added. 'mode' must be 0 (clip), 1 (atan), 2 (lofi), 3 (overdrive) or 4 (waveshape), not %d" % effect.mode)
+	var blocked := _guard_layout()
+	if not blocked.is_empty():
+		return blocked
 
-	var effect_idx: int = AudioServer.get_bus_effect_count(bus_idx) - 1 if at_position < 0 else at_position
-	return success({"bus": bus_name, "bus_index": bus_idx, "effect_type": effect.get_class(), "effect_index": effect_idx})
+	var count := AudioServer.get_bus_effect_count(bus_idx)
+	var at_position: int = optional_int(params, "at_position", -1)
+	if at_position > count:
+		at_position = -1
+	AudioServer.add_bus_effect(bus_idx, effect, at_position)
+	var failed := _save_layout()
+	if not failed.is_empty():
+		return failed
+
+	var out := {"bus": bus_name, "bus_index": bus_idx, "effect_type": effect.get_class(), "effect_index": count if at_position < 0 else at_position, "saved_to": _layout_path()}
+	if not set_all["notes"].is_empty():
+		out["notes"] = set_all["notes"]
+	return success(out)
 
 
 func _add_audio_player(params: Dictionary) -> Dictionary:
@@ -319,6 +363,9 @@ func _add_audio_player(params: Dictionary) -> Dictionary:
 	var root := get_edited_root()
 	if root == null:
 		return error_no_scene()
+	var unsaved := guard_saved_with_scene(parent)
+	if not unsaved.is_empty():
+		return unsaved
 
 	var player: Node = null
 	match player_type:
@@ -356,33 +403,38 @@ func _add_audio_player(params: Dictionary) -> Dictionary:
 	if params.has("autoplay"):
 		player.set("autoplay", optional_bool(params, "autoplay"))
 
-	# 2D-specific properties
-	if player is AudioStreamPlayer2D:
-		if params.has("max_distance"):
-			(player as AudioStreamPlayer2D).max_distance = optional_float(params, "max_distance")
-		if params.has("attenuation"):
-			(player as AudioStreamPlayer2D).attenuation = optional_float(params, "attenuation")
-
-	# 3D-specific properties
-	if player is AudioStreamPlayer3D:
-		if params.has("max_distance"):
-			(player as AudioStreamPlayer3D).max_distance = optional_float(params, "max_distance")
-		if params.has("attenuation_model"):
-			(player as AudioStreamPlayer3D).attenuation_model = optional_int(params, "attenuation_model") as AudioStreamPlayer3D.AttenuationModel
-		if params.has("unit_size"):
-			(player as AudioStreamPlayer3D).unit_size = optional_float(params, "unit_size")
+	# Values that only some players have
+	var values := {}
+	var notes: Array = []
+	for key: String in ["max_distance", "attenuation", "attenuation_model", "unit_size"]:
+		if params.has(key):
+			if key in player:
+				values[key] = params[key]
+			else:
+				notes.append("%s was ignored: an %s has none." % [key, player_type])
+	var set_all := PropertyParser.assign_all(player, values)
+	if not set_all["ok"]:
+		player.free()
+		return error_invalid_params("Nothing was added. " + set_all["error"])
+	notes.append_array(set_all["notes"])
 
 	add_child_with_undo(parent, player, root, "MCP: Add audio player")
 
-	return success({
-		"name": player_name,
+	var out := {
+		"name": str(player.name),
+		"node_path": str(root.get_path_to(player)),
 		"type": player_type,
 		"parent": node_path,
 		"stream": stream_path,
-		"bus": player.get("bus"),
+		"bus": player.get("bus") if bus.is_empty() else bus,
 		"volume_db": player.get("volume_db"),
 		"autoplay": player.get("autoplay"),
-	})
+	}
+	if not bus.is_empty() and not bus in _bus_names():
+		out["warning"] = _missing_bus_warning(bus)
+	if not notes.is_empty():
+		out["notes"] = notes
+	return success(out)
 
 
 func _get_audio_info(params: Dictionary) -> Dictionary:
@@ -415,7 +467,7 @@ func _collect_audio_players(node: Node, result: Array[Dictionary]) -> void:
 		}
 		var stream = node.get("stream")
 		if stream != null and stream is AudioStream:
-			info["stream"] = stream.resource_path
+			info["stream"] = stream.resource_path if not stream.resource_path.is_empty() else "%s without a file" % stream.get_class()
 
 		if node is AudioStreamPlayer2D:
 			info["max_distance"] = (node as AudioStreamPlayer2D).max_distance

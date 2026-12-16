@@ -14,6 +14,8 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 - **Integração com o editor**: acesso completo à API do editor do Godot, ao sistema UndoRedo e à árvore de cena
 - **JSON-RPC 2.0**: protocolo padrão com códigos de erro e sugestões adequados
 
+**Testado:** a versão 1.24 foi testada no Windows 11 com Godot 4.4.1, 4.5.1, 4.6.2 e 4.8 stable, e 4.7.2 .NET. No macOS (Apple silicon) e no Ubuntu (x64) só o setup foi testado, sem o Godot.
+
 ## O que há neste repositório
 
 > ⚠️ **Este repositório público contém apenas o addon/plugin gratuito do Godot.** O servidor MCP (Node.js, necessário para conectar assistentes de IA) é distribuído como parte do pacote pago — **compra única**, atualizações vitalícias:
@@ -31,7 +33,7 @@ Precisa do Godot 4.4+. O pacote do Windows traz o Node.js; no macOS e no Linux o
 2. Windows: dê dois cliques em **`setup.cmd`**. macOS / Linux: `sh setup.sh`. Escolha o projeto e seus clientes de IA.
 3. Abra o projeto no Godot e inicie seu cliente de IA na pasta do projeto.
 
-O setup instala e ativa o plugin, adiciona o servidor à configuração dos seus clientes (as outras entradas permanecem) e verifica o resultado. `setup.cmd doctor` encontra problemas, `repair` os corrige, `undo` devolve todos os arquivos alterados ao estado anterior. Sem `npm install`, sem build. Detalhes, atualização e o caminho manual: [INSTALL.md](../INSTALL.md) ([日本語](../INSTALL.ja.md)).
+O setup instala e ativa o plugin, adiciona o servidor à configuração dos seus clientes (as outras entradas permanecem) e verifica o resultado. `setup.cmd doctor --project <dir>` encontra problemas, `repair --project <dir>` os corrige, `undo` devolve os arquivos alterados pela última execução ao estado anterior. Sem `npm install`, sem build. Detalhes, atualização e o caminho manual: [INSTALL.md](../INSTALL.md) ([日本語](../INSTALL.ja.md)).
 
 **Claude Desktop** sem o setup: dê dois cliques em `godot-mcp-pro.mcpb` do zip; o plugin ainda vai para o projeto.
 
@@ -47,7 +49,7 @@ O Godot MCP Pro oferece cinco modos para se adequar ao limite de ferramentas de 
 | **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode, LLMs locais com contexto pequeno |
 
-No modo **Code**, 3 ferramentas alcançam as 203, e a IA precisa ler 4.900 caracteres em vez de 215.000.
+No modo **Code**, 3 ferramentas alcançam as 203, e a IA precisa ler cerca de 4.900 caracteres em vez de cerca de 215.000.
 
 `--3d` inclui as ferramentas principais mais física, AnimationTree e navegação, mas omite `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `clear_editor_selection`, `reload_plugin`, `build_csharp` e `show_editor_dock` para ficar dentro do limite de 100 ferramentas.
 
@@ -438,99 +440,26 @@ Abra seu projeto Godot com o plugin ativado e use o Claude Code para interagir c
 
 ## Principais recursos
 
-- **Integração com UndoRedo**: todas as operações de nós/propriedades suportam Ctrl+Z
+- **Desfazer**: a maioria das edições de cena passa pelo UndoRedo do Godot e aceita Ctrl+Z. Scripts, outros arquivos e as configurações do projeto não, então mantenha o projeto no Git
 - **Parsing inteligente de tipos**: `"Vector2(100, 200)"`, `"#ff0000"`, `"Color(1,0,0)"` são convertidos automaticamente
 - **Reconexão automática**: reconexão com backoff exponencial (1s → 2s → 4s ... → 60s máx.)
 - **Heartbeat**: ping/pong a cada 10s mantém a conexão ativa
 - **Erros úteis**: as respostas de erro incluem sugestões de próximos passos
 
-## Comparação com concorrentes
+## Comparação
 
-### Número de ferramentas
+Há bons servidores MCP gratuitos para Godot. Fizemos o mesmo trabalho com [xo](https://github.com/xibbon/xo) 0.1.0 e [godot-ai](https://github.com/hi-godot/godot-ai) 4.6.1, com um script e sem IA, 5 vezes cada (15 de dezembro de 2026, Windows 11, Godot 4.8): instalar, jogar com uma entrada fixa, mostrar a falha, mudar o código e repetir a mesma entrada. Os três concluíram todas as execuções.
 
-| Categoria | Godot MCP Pro | GDAI MCP ($19) | tomyud1 (grátis) | Dokujaa (grátis) | Coding-Solo (grátis) | ee0pdt (grátis) | bradypp (grátis) |
-|----------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| Projeto | 10 | 5 | 4 | 0 | 2 | 2 | 2 |
-| Cena | 10 | 8 | 11 | 9 | 3 | 4 | 5 |
-| Nós | **17** | 8 | 0 | 8 | 2 | 3 | 0 |
-| Script | **12** | 5 | 6 | 4 | 0 | 5 | 0 |
-| Editor | **16** | 5 | 1 | 5 | 1 | 3 | 2 |
-| Entrada | **7** | 2 | 0 | 0 | 0 | 0 | 0 |
-| Runtime | **20** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Animação | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| TileMap | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Tema/UI | **9** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Profiling | **2** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Lote/Refatoração | **7** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Shader | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Exportação | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Recursos | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Física | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Cena 3D | **9** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Partículas | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Navegação | **5** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Áudio | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| AnimationTree | **9** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Análise | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Testes/QA | **6** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Reprodução de bugs | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Referências | **2** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Assets/IA | 0 | 0 | 1 | 6 | 0 | 0 | 0 |
-| Materiais | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
-| Outros | 0 | 0 | 9 | 5 | 5 | 2 | 1 |
-| Headless | **4** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Deploy Android | **3** | 0 | 0 | 0 | 0 | 0 | 0 |
-| Conexão | **1** | 0 | 0 | 0 | 0 | 0 | 0 |
-| **Total** | **203** | ~30 | **32** | **39** | **13** | **19** | **10** |
+| | Godot MCP Pro | xo | godot-ai |
+|---|---|---|---|
+| Preço | US$ 15, pagamento único | grátis, código aberto | grátis, código aberto |
+| Instalação | um comando | compilar (não havia download naquele dia) e 2 comandos | descompactar, uv ou Python, 2 cliques |
+| Texto que a IA recebe no início | cerca de 215.000 caracteres; cerca de 4.900 no modo Code | 3.800 | 127.100 |
+| Grava o que uma pessoa joga | sim | não | não |
+| Acha o primeiro momento da falha e avalia a correção | sim | você ou sua IA | você ou sua IA |
+| Uma caixa movida ao acaso parou no mesmo lugar nas 5 repetições | sim | não | não |
 
-### Matriz de recursos
-
-| Recurso | Godot MCP Pro | GDAI MCP ($19) | tomyud1 (grátis) | Dokujaa (grátis) | Coding-Solo (grátis) |
-|---------|:---:|:---:|:---:|:---:|:---:|
-| **Conexão** | WebSocket (tempo real) | stdio (Python) | WebSocket | Socket TCP | CLI headless |
-| **Desfazer/Refazer** | Sim | Sim | Não | Não | Não |
-| **JSON-RPC 2.0** | Sim | Próprio | Próprio | Próprio | N/A |
-| **Reconexão automática** | Sim (backoff exponencial) | N/A | Não | Não | N/A |
-| **Heartbeat** | Sim (ping/pong a cada 10s) | Não | Não | Não | Não |
-| **Sugestões em erros** | Sim (dicas contextuais) | Não | Não | Não | Não |
-| **Captura de tela** | Sim (editor + jogo) | Sim | Não | Não | Não |
-| **Simulação de entrada no jogo** | Sim (tecla/mouse/ação/sequência) | Sim (básica) | Não | Não | Não |
-| **Inspeção em runtime** | Sim (árvore de cena + propriedades + monitoramento) | Não | Não | Não | Não |
-| **Gerenciamento de sinais** | Sim (conectar/desconectar/inspecionar) | Não | Não | Não | Não |
-| **Visualizador no navegador** | Não | Não | Sim | Não | Não |
-| **Geração de malhas 3D com IA** | Não | Não | Não | Sim (Meshy API) | Não |
-
-### Categorias exclusivas (nenhum concorrente as tem)
-
-| Categoria | Ferramentas | Por que importa |
-|----------|-------|----------------|
-| **Animação** | 6 ferramentas | Criar animações, adicionar trilhas, definir keyframes — tudo programaticamente |
-| **TileMap** | 6 ferramentas | Definir células, preencher retângulos, consultar dados de tiles — essencial para level design 2D |
-| **Tema/UI** | 9 ferramentas | StyleBox, cores, fontes — crie temas de UI sem trabalho manual no editor |
-| **Profiling** | 2 ferramentas | FPS, memória, draw calls, física — monitoramento de desempenho |
-| **Lote/Refatoração** | 7 ferramentas | Busca por tipo, alterações de propriedades em lote, atualizações entre cenas, análise de dependências |
-| **Shader** | 6 ferramentas | Criar/editar shaders, atribuir materiais, definir parâmetros |
-| **Exportação** | 4 ferramentas | Listar presets, obter comandos de exportação, verificar templates |
-| **Física** | 6 ferramentas | Configurar formas de colisão, corpos, raycasts e gerenciamento de camadas |
-| **Cena 3D** | 9 ferramentas | Adicionar malhas, câmeras, luzes, ambiente, suporte a GridMap |
-| **Partículas** | 5 ferramentas | Criar partículas com materiais personalizados, presets e gradientes |
-| **Navegação** | 5 ferramentas | Configurar regiões de navegação, agentes, pathfinding, bake |
-| **Áudio** | 6 ferramentas | Sistema completo de barramentos de áudio, efeitos, players, gerenciamento ao vivo |
-| **AnimationTree** | 9 ferramentas | Máquinas de estados, transições, blend trees e modificadores de IK |
-| **Testes/QA** | 6 ferramentas | Testes automatizados, asserções, testes de estresse, comparação de capturas de tela |
-| **Runtime** | 20 ferramentas | Inspecionar e controlar o jogo em execução: inspecionar, gravar, reproduzir, navegar |
-
-### Vantagens de arquitetura
-
-| Aspecto | Godot MCP Pro | Concorrente típico |
-|--------|--------------|-------------------|
-| **Protocolo** | JSON-RPC 2.0 (padrão, extensível) | JSON próprio ou baseado em CLI |
-| **Conexão** | WebSocket persistente com heartbeat | Subprocesso por comando ou TCP bruto |
-| **Confiabilidade** | Reconexão automática com backoff exponencial (1s→60s) | Reconexão manual necessária |
-| **Segurança de tipos** | Parsing inteligente de tipos (Vector2, Color, Rect2, cores hex) | Apenas strings ou tipos limitados |
-| **Tratamento de erros** | Erros estruturados com códigos + sugestões | Mensagens de erro genéricas |
-| **Suporte a desfazer** | Todas as mutações passam pelo sistema UndoRedo | Modificações diretas (sem desfazer) |
-| **Gerenciamento de portas** | Varredura automática das portas 6505-6509 | Porta fixa, possíveis conflitos |
+**Escolha um gratuito** se uma lista fixa de entradas basta para mostrar seus bugs: os dois a repetiram de forma confiável. O xo é o mais leve de ler e tem breakpoints; o godot-ai não precisa de compilador e aceita muitos clientes. **Escolha o Godot MCP Pro** se você quer jogar até o bug aparecer e ter a gravação, o momento da falha e o resultado depois da correção.
 
 ## Licença
 

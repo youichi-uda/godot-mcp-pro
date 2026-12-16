@@ -15,6 +15,9 @@ var _sequence_ack_id := ""
 ## Timed key holds waiting for their release (see _dispatch_event).
 var _pending_releases: Array = []
 
+## Acknowledgements for input that went out in an earlier frame (_ack_next_frame).
+var _due_acks: Array = []
+
 ## cancel_group of the running sequence (run_stress_test tags its batches so
 ## a cancellation only ever touches its own input).
 var _sequence_group := ""
@@ -69,6 +72,7 @@ static func _sweep_input_acks() -> void:
 
 
 func _process(_delta: float) -> void:
+	_write_due_acks()
 	_process_pending_releases()
 	# Read new commands first, so a cancellation takes effect before the
 	# running sequence dispatches another event this frame.
@@ -98,12 +102,14 @@ func _process_commands() -> void:
 		push_warning("[MCP Input] Failed to parse input commands JSON")
 		return
 
+	var plain_ack := ""
 	if parsed is Dictionary:
 		# Plain events arrive wrapped as {"events": [...]}. (Input left over
 		# from an earlier play session is removed by the editor plugin when
 		# that game stops; comparing timestamps with this autoload's start
 		# wrongly dropped input sent while the game was still starting up.)
 		if parsed.has("events") and not parsed.has("sequence_events") and not parsed.has("cancel_input_queue"):
+			plain_ack = str(parsed.get("ack_id", ""))
 			parsed = parsed["events"]
 
 	# Cancellation (run_stress_test): drop the queued input of ONE group (the
@@ -130,7 +136,7 @@ func _process_commands() -> void:
 		# Presses already handed to Input may still sit in its buffer
 		# (accumulated input): deliver them first, then release exactly what
 		# this group pressed and has not released yet.
-		Input.flush_buffered_events()
+		_flush()
 		var held: Dictionary = _group_held.get(group, {})
 		for ev: Variant in pending:
 			if not ev is Dictionary:
@@ -146,7 +152,7 @@ func _process_commands() -> void:
 			if rel != null:
 				_dispatch_now(rel, ev_data)
 		_group_held.erase(group)
-		Input.flush_buffered_events()
+		_flush()
 		_write_input_ack(str(parsed.get("ack_id", "")))
 		return
 
@@ -156,7 +162,7 @@ func _process_commands() -> void:
 	if parsed is Dictionary and parsed.has("sequence_events"):
 		payload = {"events": parsed.get("sequence_events", []), "frame_delay": int(parsed.get("frame_delay", 1)), "ack_id": str(parsed.get("ack_id", "")), "cancel_group": str(parsed.get("cancel_group", ""))}
 	else:
-		payload = {"events": parsed if parsed is Array else [parsed], "frame_delay": 0}
+		payload = {"events": parsed if parsed is Array else [parsed], "frame_delay": 0, "ack_id": plain_ack}
 
 	if _sequence_queue.is_empty() and _payload_queue.is_empty():
 		_run_payload(payload)
@@ -182,6 +188,7 @@ func _run_payload(payload: Dictionary) -> void:
 		var event := _create_event(event_data)
 		if event != null:
 			_dispatch_event(event, event_data)
+	_ack_next_frame(ack_id)
 
 
 func _start_sequence(data: Dictionary) -> void:
@@ -208,19 +215,41 @@ func _dispatch_next_sequence_event() -> void:
 	if str(event_data.get("type", "")) == "wait":
 		# {"type": "wait", "frames": N}: hold the next event back N extra frames
 		# on top of the sequence's frame_delay. Without "frames" it waits 30.
-		_sequence_frames_waited = -maxi(int(event_data.get("frames", 30)), 0)
+		var frames := maxi(int(event_data.get("frames", 30)), 0)
+		_sequence_frames_waited = -frames
 		if _sequence_queue.is_empty() and not _sequence_ack_id.is_empty():
-			_write_input_ack(_sequence_ack_id)
-			_sequence_ack_id = ""
+			if frames > 0:
+				# Somebody waits for the end, and a pause at the end is part
+				# of the sequence: come back once it is over. Nothing follows
+				# it, so the delay between events does not count.
+				_sequence_queue.append({"type": "wait", "frames": 0})
+				_sequence_frames_waited += _sequence_frame_delay
+			else:
+				_ack_next_frame(_sequence_ack_id)
+				_sequence_ack_id = ""
 		return
 	var event := _create_event(event_data)
 	if event != null:
 		_dispatch_event(event, event_data)
 		_track_group_input(_sequence_group, event_data)
 	# Tell a waiting editor (run_stress_test) that the whole sequence is out.
-	if _sequence_queue.is_empty() and not _sequence_ack_id.is_empty():
-		_write_input_ack(_sequence_ack_id)
+	if _sequence_queue.is_empty():
+		_ack_next_frame(_sequence_ack_id)
 		_sequence_ack_id = ""
+
+
+## Confirms input once the game has had it for a frame. Confirming at once
+## would have to flush it out of Input's buffer (see _write_input_ack), and the
+## last event of a sequence would arrive a frame earlier than without anybody
+## waiting: a press and its release could then be over before any _process ran.
+func _ack_next_frame(ack_id: String) -> void:
+	if not ack_id.is_empty():
+		_due_acks.append({"id": ack_id, "frame": Engine.get_process_frames()})
+
+
+func _write_due_acks() -> void:
+	while not _due_acks.is_empty() and Engine.get_process_frames() > int(_due_acks[0]["frame"]):
+		_write_input_ack(str(_due_acks.pop_front()["id"]))
 
 
 ## Identity of an input for press/release pairing ("" when not trackable).
@@ -260,7 +289,7 @@ static func _write_input_ack(ack_id: String) -> void:
 	# Input.parse_input_event() only buffers the event (accumulated input);
 	# the game sees it on the next flush. Deliver it now, so "done" means the
 	# game has actually received the input.
-	Input.flush_buffered_events()
+	_flush()
 	var ack := FileAccess.open("user://mcp_input_ack_%s" % ack_id, FileAccess.WRITE)
 	if ack != null:
 		ack.store_string("done")
@@ -284,7 +313,7 @@ func _dispatch_event(event: InputEvent, event_data: Dictionary = {}) -> void:
 		# Deliver the press now so the hold is timed from when the game
 		# actually receives it, not from when it entered Input's buffer (a
 		# frame later at low frame rates).
-		Input.flush_buffered_events()
+		_flush()
 		var release_data := event_data.duplicate()
 		release_data["pressed"] = false
 		release_data.erase("hold_sec")
@@ -322,7 +351,23 @@ func _process_pending_releases() -> void:
 	_pending_releases = still
 
 
+## Input.flush_buffered_events(), noted in a running repro recording.
+static func _flush() -> void:
+	var session := _repro_session()
+	if session != null:
+		session.call("note_flush")
+	Input.flush_buffered_events()
+
+
+## The running repro_record session, or null.
+static func _repro_session() -> Node:
+	var tree := Engine.get_main_loop() as SceneTree
+	var inspector := tree.root.get_node_or_null("MCPGameInspector") if tree != null and tree.root != null else null
+	return inspector.get("repro") as Node if inspector != null else null
+
+
 func _dispatch_now(event: InputEvent, event_data: Dictionary = {}) -> void:
+	var session := _repro_session()
 	var force_unhandled: bool
 	if event_data.has("unhandled"):
 		force_unhandled = bool(event_data.get("unhandled"))
@@ -331,11 +376,13 @@ func _dispatch_now(event: InputEvent, event_data: Dictionary = {}) -> void:
 	if force_unhandled:
 		var vp := get_viewport()
 		if vp:
+			if session != null:
+				session.call("note_injected", event, "push")
 			vp.push_input(event, true)
-		else:
-			Input.parse_input_event(event)
-	else:
-		Input.parse_input_event(event)
+			return
+	if session != null:
+		session.call("note_injected", event)
+	Input.parse_input_event(event)
 
 
 func _create_event(data: Dictionary) -> InputEvent:
@@ -384,18 +431,27 @@ static func _input_device_id(constant_name: String) -> int:
 	return 0
 
 
+## "KEY_SPACE", "Space" or "space" -> KEY_SPACE; KEY_NONE for an unknown name.
+## The constant's name and Godot's key name differ only in that the latter uses
+## spaces ("KEY_KP_0" / "Kp 0").
+static func keycode_from_name(key_name: String) -> Key:
+	var n := key_name.strip_edges().trim_prefix("KEY_")
+	if n.is_empty():
+		return KEY_NONE
+	var code := OS.find_keycode_from_string(n)
+	if code == KEY_NONE and n.contains("_"):
+		code = OS.find_keycode_from_string(n.replace("_", " "))
+	return code
+
+
 func _create_key_event(data: Dictionary) -> InputEventKey:
 	var event := InputEventKey.new()
 	event.device = _input_device_id("DEVICE_ID_KEYBOARD")
-	var keycode_str: String = data.get("keycode", "")
-	if keycode_str.begins_with("KEY_"):
-		var constant_value = ClassDB.class_get_integer_constant("@GlobalScope", keycode_str)
-		if constant_value != 0:
-			event.keycode = constant_value
-		else:
-			event.keycode = OS.find_keycode_from_string(keycode_str.substr(4))
-	else:
-		event.keycode = OS.find_keycode_from_string(keycode_str)
+	event.keycode = keycode_from_name(str(data.get("keycode", "")))
+	# A real key press carries both codes. Input Map entries made in Project
+	# Settings use the physical key by default and only compare that one, so an
+	# event with just a keycode never triggered those actions.
+	event.physical_keycode = event.keycode
 	event.pressed = data.get("pressed", true)
 	event.shift_pressed = data.get("shift", false)
 	event.ctrl_pressed = data.get("ctrl", false)

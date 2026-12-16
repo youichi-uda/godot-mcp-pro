@@ -4,7 +4,7 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ---
 
-## v1.24.0 — 2026-12-15
+## v1.24.0 — 2026-12-16
 
 **Minor** — One path from installing to a proven bug fix: a setup that installs and repairs itself, record-and-replay for bugs, repair of broken references, and a small Code mode (203 tools). **Update the addon and the server.** Existing configurations keep working, with one exception: `--http` used from WSL, Docker or another computer now needs `--http-host`. Tools now refuse what they used to ignore in silence (see *An answer you can believe*), and in `run_test_scenario`, `pressed: true` holds the input.
 
@@ -34,7 +34,7 @@ All notable changes to Godot MCP Pro will be documented in this file.
 - **What to do:** a scenario that presses a button with `pressed: true` and expects the release to follow: leave `pressed` out.
 
 ### An answer you can believe
-After a customer's report about `open_scene` every one of the 203 tools was tried with wrong names, wrong values, missing and damaged files, write-protected files and nodes of other scenes, on Godot 4.4.1 and 4.8, and the real state was read back after each call. 288 answers were not true: "success" with nothing changed, with a part of it changed, or with something destroyed. 212 of them are repaired, among them all 82 heavy ones but one: `rename_node` and `move_node` do not correct animation tracks and node paths that lead to the node, but now list them. The 75 others are light or rare and on the list for the next version. The rules now:
+After a customer's report about `open_scene` every one of the 203 tools was tried with wrong names, wrong values, missing and damaged files, write-protected files and nodes of other scenes, on Godot 4.4.1 and 4.8, and the real state was read back after each call. 288 answers were not true: "success" with nothing changed, with a part of it changed, or with something destroyed. 212 of them are repaired, among them all 82 heavy ones but one: `rename_node` and `move_node` do not correct animation tracks and node paths that lead to the node, but now list them. The 75 others are light or rare and are not corrected in this version. The rules now:
 - **A value that cannot be read is refused**, with the reason, and the old value stays. Before, a misspelled color became black and a word became 0. A property that does not exist, a resource of the wrong class and a value that Godot does not take are refused too.
 - **All or nothing.** When one part of a call cannot be done, nothing is changed, or the answer names the part that is missing.
 - **No silent overwrite.** `create_script`, `create_theme` and `create_shader` refuse an existing file without `force: true`.
@@ -72,7 +72,7 @@ After a customer's report about `open_scene` every one of the 203 tools was trie
 
 ### Verified
 - **Windows 11, Godot 4.4.1, 4.5.1, 4.6.2 and 4.8 stable, and 4.7.2 .NET**: the whole regression run (`addon_tests/run_regressions.sh`), with 194 server tests, 146 to 149 add-on tests, 33 live editor checks, 39 for the script tools, 37 for record and replay, 43 to 45 for broken references. The C# run on Godot .NET 4.4.1 and 4.7.2: 36 of 36.
-- The answers of all 203 tools against the real state (`addon_tests/truth`), on the same five versions: 1,906 to 1,958 checks each, none failed. 119 to 124 more stand for the known cases on the list for the next version.
+- The answers of all 203 tools against the real state (`addon_tests/truth`), on the same five versions: 1,906 to 1,958 checks each, none failed. 119 to 124 more stand for the known cases that are not corrected in this version.
 - `open_scene` on 4.4.1, 4.5.1, 4.6.2, 4.7.2 .NET and 4.8, and with editor windows on all of them but 4.7.2: 27 of 27 each (`addon_tests/live_open_scene.mjs`). Among them a scene open in another tab, the active one with unsaved changes, the question whether to save on the screen, a missing file, a damaged file, and several requests at once.
 - Record and replay with real editor and game windows on 4.4.1, 4.5.1, 4.6.2 and 4.8, with keys and clicks sent through Windows: 46 of 46 each. The positions of all bodies in the replay equal the recording to the last digit.
 - The release zip, extracted to a folder with Japanese characters and spaces: `setup`, record a bug, fix it, `passes`, repair a reference, Code mode, `doctor`, `repair`.
