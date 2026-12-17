@@ -1,4 +1,4 @@
-> **Language:** [English](../README.md) | [日本語](README.ja.md) | [Português (BR)](README.pt-br.md) | [Español](README.es.md) | [Русский](README.ru.md) | 简体中文 | [हिन्दी](README.hi.md)
+> **Language:** [English](FULL-VERSION.md) | [日本語](README.ja.md) | [Português (BR)](README.pt-br.md) | [Español](README.es.md) | [Русский](README.ru.md) | 简体中文 | [हिन्दी](README.hi.md)
 
 # Godot MCP Pro
 
@@ -18,12 +18,12 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 
 ## 本仓库包含的内容
 
-> ⚠️ **本公开仓库仅包含免费的 Godot 插件（addon/plugin）。** MCP 服务器（Node.js，连接 AI 助手所必需）作为付费套件的一部分分发 — **一次性购买**，终身更新：
+> 本仓库包含[免费版](../README.md)（63 个工具：服务器和插件），以及两个版本共用的插件。免费版可在 [Releases](https://github.com/youichi-uda/godot-mcp-pro/releases/latest) 下载。本页介绍的是完整版（207 个工具），其服务器包含在付费套件中 — **一次性购买**，终身更新：
 >
 > - **Buy Me a Coffee**: <https://buymeacoffee.com/y1uda/extras>
 > - **itch.io**: <https://y1uda.itch.io/godot-mcp-pro>
 >
-> 付费 zip 包含插件、带有预构建 JavaScript 的 `server/` 目录、`INSTALL.md` 以及 AI 客户端使用说明。如果你克隆了本仓库却没有看到 `server/` 文件夹，**这是正常的** — 请从上面的链接之一获取完整套件。
+> 这里的 `server/` 文件夹是免费版的服务器。
 
 ## 快速开始
 
@@ -125,7 +125,7 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 
 在 Full 和 Code 模式下，AI 也可以撤销它自己的更改。在 Lite、3D 和 Minimal 模式下同样会创建检查点，由你在面板中还原。
 
-**它不能代替 Git。** 副本保存在项目内的 `.godot_mcp/` 中（Git 会忽略），合计最多 1 GB。其中是你的文件原样，因此把项目文件夹交给别人时请不要包含这个文件夹。单个超过 20 MB 或合计超过 500 MB 的二进制文件不会被复制。大型项目的首次复制需要一些时间（在我们的电脑上 10,000 个文件需要 30 到 45 秒），在此期间，会更改内容的工具会回答需要等待。无法还原到第一个检查点之前，也不包括项目文件夹之外的内容。其他限制：[Known limits](../README.md#known-limits-of-125)（英文）。
+**它不能代替 Git。** 副本保存在项目内的 `.godot_mcp/` 中（Git 会忽略），合计最多 1 GB。其中是你的文件原样，因此把项目文件夹交给别人时请不要包含这个文件夹。单个超过 20 MB 或合计超过 500 MB 的二进制文件不会被复制。大型项目的首次复制需要一些时间（在我们的电脑上 10,000 个文件需要 30 到 45 秒），在此期间，会更改内容的工具会回答需要等待。无法还原到第一个检查点之前，也不包括项目文件夹之外的内容。其他限制：[Known limits](FULL-VERSION.md#known-limits-of-125)（英文）。
 
 ## 全部 207 个工具
 
@@ -482,6 +482,6 @@ Godot 有不错的免费 MCP 服务器。我们用 [xo](https://github.com/xibbo
 
 ## 许可证
 
-专有软件 — 详情请参阅 [LICENSE](../LICENSE)。购买包含终身更新。
+完整版为专有软件，条款见所购套件中的 `LICENSE`。购买包含终身更新。插件采用 MIT 许可证（[LICENSE](../LICENSE)），免费版的服务器采用 PolyForm Shield 1.0.0（[server/LICENSE](../server/LICENSE)）。
 
 服务器的 TypeScript 源代码在 zip 中（`server/src`），你可以阅读它的实现。zip 中的 LICENSE 允许你在自己的任意数量的项目（包括商业项目）中使用该软件包，并安装到你自己的任意数量的机器上。它不允许你再分发或共享该软件包或其任何部分的源代码，也不允许把修改后的版本作为竞争产品再分发。

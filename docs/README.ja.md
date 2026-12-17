@@ -1,4 +1,4 @@
-> **Language:** [English](../README.md) | 日本語 | [Português (BR)](README.pt-br.md) | [Español](README.es.md) | [Русский](README.ru.md) | [简体中文](README.zh.md) | [हिन्दी](README.hi.md)
+> **Language:** [English](FULL-VERSION.md) | 日本語 | [Português (BR)](README.pt-br.md) | [Español](README.es.md) | [Русский](README.ru.md) | [简体中文](README.zh.md) | [हिन्दी](README.hi.md)
 
 # Godot MCP Pro
 
@@ -18,13 +18,13 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 
 ## このリポジトリの内容
 
-> ⚠️ **この公開リポジトリには無料のGodotアドオン/プラグインのみが含まれています。** MCPサーバー（Node.js、AIアシスタントの接続に必要）は有料パッケージの一部として配布されています — **買い切り**、生涯アップデート付き:
+> このリポジトリには、[無料版](../README.md)（63ツール。サーバーとプラグイン）と、両方の版で使うプラグインが入っています。無料版は [Releases](https://github.com/youichi-uda/godot-mcp-pro/releases/latest) からダウンロードできます。このページで説明しているフル版（207ツール）のサーバーは、有料パッケージに入っています（**買い切り**、生涯アップデート付き）:
 >
 > - **Buy Me a Coffee**: <https://buymeacoffee.com/y1uda/extras>
 > - **itch.io**: <https://y1uda.itch.io/godot-mcp-pro>
 > - **BOOTH で購入（円）· ¥2,300**: <https://abyo-software.booth.pm/items/9326282>
 >
-> 有料zipには、アドオン、ビルド済みJavaScriptを含む`server/`ディレクトリ、`INSTALL.md`、AIクライアント向けの手順書が含まれています。このリポジトリをクローンして`server/`フォルダが見当たらなくても、**それは想定どおりです** — 上記いずれかのリンクからフルパッケージを入手してください。
+> ここの `server/` フォルダは無料版のサーバーです。
 
 ## クイックスタート
 
@@ -126,7 +126,7 @@ CLIはWebSocket経由でGodotエディタプラグインに直接接続します
 
 FullとCodeでは、AIも自分の変更を戻せます。Lite、3D、Minimalでも控えは作られ、パネルから戻せます。
 
-**Gitの代わりにはなりません。** 控えはプロジェクトの中の`.godot_mcp/`に入り（Gitの対象外）、合わせて1 GBまでです。ファイルの中身がそのまま入るので、プロジェクトを人に渡すときはこのフォルダを除いてください。1つ20 MBを超えるバイナリファイルと、合計500 MBを超える分は控えません。大きなプロジェクトでは最初の控えに時間がかかり（手元のPCで1万ファイルに30〜45秒）、その間、変更するツールは待つように答えます。最初のチェックポイントより前や、プロジェクトのフォルダの外は戻せません。ほかの制限: [Known limits](../README.md#known-limits-of-125)（英語）。
+**Gitの代わりにはなりません。** 控えはプロジェクトの中の`.godot_mcp/`に入り（Gitの対象外）、合わせて1 GBまでです。ファイルの中身がそのまま入るので、プロジェクトを人に渡すときはこのフォルダを除いてください。1つ20 MBを超えるバイナリファイルと、合計500 MBを超える分は控えません。大きなプロジェクトでは最初の控えに時間がかかり（手元のPCで1万ファイルに30〜45秒）、その間、変更するツールは待つように答えます。最初のチェックポイントより前や、プロジェクトのフォルダの外は戻せません。ほかの制限: [Known limits](FULL-VERSION.md#known-limits-of-125)（英語）。
 
 ## 全207ツール
 
@@ -483,6 +483,6 @@ Godot向けには、よい無料のMCPサーバーがあります。同じ作業
 
 ## ライセンス
 
-プロプライエタリ — 詳細は[LICENSE](../LICENSE)を参照してください。購入には生涯アップデートが含まれます。
+フル版はプロプライエタリです。条件は、購入したパッケージの`LICENSE`にあります。購入には生涯アップデートが含まれます。プラグインはMIT（[LICENSE](../LICENSE)）、無料版のサーバーはPolyForm Shield 1.0.0（[server/LICENSE](../server/LICENSE)）です。
 
 サーバーのTypeScriptソースはzipに入っています（`server/src`）。何をするのか、読んで確かめられます。zipのLICENSEでは、パッケージを自分の任意の数のプロジェクト（商用も含む）で使い、自分の任意の数のマシンにインストールできます。パッケージやそのソースコードの一部を再配布・共有すること、改変版を競合製品として再配布することは認められていません。

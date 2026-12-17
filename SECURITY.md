@@ -1,5 +1,8 @@
 # Security
 
+This page is about the full version and the plugin. For the server of the Free
+Edition see [server/SECURITY.md](server/SECURITY.md).
+
 This document describes what Godot MCP Pro does and does not protect against. It
 is deliberately specific about the weak points, because a vague assurance is
 worse than none.

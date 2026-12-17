@@ -2,6 +2,8 @@
 
 日本語: [INSTALL.ja.md](INSTALL.ja.md)
 
+This page is about the full version (the paid package). For the Free Edition see the [README](README.md#quick-start).
+
 You need **Godot 4.4 or later**. The server runs on Node.js:
 
 - **Windows:** included. Nothing else to install or download.
@@ -87,7 +89,7 @@ Without an installed Node.js, `command` is the full path of the copy in the pack
 
 A mode goes behind the path: `"args": ["/path/to/…/index.js", "--code"]`.
 
-Do not set `GODOT_MCP_PORT` unless you have a reason: the server takes a free port from 6505 to 6509 and the plugin finds it. All variables are in [README.md](README.md#environment-variables).
+Do not set `GODOT_MCP_PORT` unless you have a reason: the server takes a free port from 6505 to 6509 and the plugin finds it. All variables are in [FULL-VERSION.md](docs/FULL-VERSION.md#environment-variables).
 
 **Several projects open in Godot?** Add `"env": { "GODOT_MCP_PROJECT": "C:/games/my-game" }` to the entry. The server then sends nothing to any other project. Without it, it uses the editor that connects first, which may not be the one you mean. `GODOT_MCP_PORT` and the project setting `godot_mcp_pro/allowed_ports` do not protect against that. The folder has to be right: since 1.25 a wrong one is refused in every case, and the error names both folders.
 

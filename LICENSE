@@ -1,3 +1,15 @@
+This repository and the release zip hold two parts with different licenses.
+
+1. The Godot editor plugin, addons/godot_mcp/: the MIT License, below.
+
+2. The MCP server of the Free Edition, server/, with the scripts that set it
+   up, setup.cmd and setup.sh: the PolyForm Shield License 1.0.0, in
+   server/LICENSE. The MIT License does not apply to them.
+
+------------------------------------------------------------------------------
+License of the Godot editor plugin, addons/godot_mcp/
+------------------------------------------------------------------------------
+
 MIT License
 
 Copyright (c) 2026 Youichi Uda (y1uda)
@@ -19,9 +31,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-NOTE: This license applies to the Godot editor plugin (addons/godot_mcp/).
-The MCP server (TypeScript) is distributed separately under a proprietary
-license as part of the paid Godot MCP Pro package.

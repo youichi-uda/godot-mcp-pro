@@ -1,4 +1,4 @@
-> **Language:** [English](../README.md) | [日本語](README.ja.md) | [Português (BR)](README.pt-br.md) | [Español](README.es.md) | [Русский](README.ru.md) | [简体中文](README.zh.md) | हिन्दी
+> **Language:** [English](FULL-VERSION.md) | [日本語](README.ja.md) | [Português (BR)](README.pt-br.md) | [Español](README.es.md) | [Русский](README.ru.md) | [简体中文](README.zh.md) | हिन्दी
 
 # Godot MCP Pro
 
@@ -18,12 +18,12 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 
 ## इस repo में क्या है
 
-> ⚠️ **इस public repo में सिर्फ free Godot addon/plugin है।** MCP server (Node.js, AI assistants को connect करने के लिए जरूरी) paid package के हिस्से के रूप में distribute होता है — **one-time purchase**, lifetime updates:
+> इस repository में [Free Edition](../README.md) (63 tools: server और plugin) और वह plugin है जिसे दोनों editions इस्तेमाल करते हैं। Free Edition [Releases](https://github.com/youichi-uda/godot-mcp-pro/releases/latest) से download होता है। यह page full version (207 tools) के बारे में है; उसका server paid package में है — **one-time purchase**, lifetime updates:
 >
 > - **Buy Me a Coffee**: <https://buymeacoffee.com/y1uda/extras>
 > - **itch.io**: <https://y1uda.itch.io/godot-mcp-pro>
 >
-> Paid zip में addon, pre-built JavaScript वाली `server/` directory, `INSTALL.md` और AI-client instructions शामिल हैं। अगर आपने यह repo clone किया है और `server/` folder नहीं दिख रहा, तो **यह expected है** — ऊपर दिए गए links में से किसी एक से full package लें।
+> यहाँ का `server/` folder Free Edition का server है।
 
 ## Quick Start
 
@@ -126,7 +126,7 @@ Plugin enabled state में अपना Godot project खोलें, फ�
 
 Full और Code mode में AI भी अपने बदलाव वापस ले सकता है। Lite, 3D और Minimal में भी checkpoints बनते हैं, और आप panel से बदलाव वापस लेते हैं।
 
-**यह Git की जगह नहीं लेता।** Copies project के अंदर `.godot_mcp/` में रहती हैं (Git इन्हें ignore करता है), कुल मिलाकर ज़्यादा से ज़्यादा 1 GB। इनमें आपकी files जैसी हैं वैसी ही होती हैं, इसलिए project folder किसी को देते समय यह folder शामिल न करें। 20 MB से बड़ी, या कुल 500 MB से ऊपर की binary files copy नहीं होतीं। बड़े project में पहली copies में समय लगता है (हमारे computer पर 10,000 files के लिए 30 से 45 सेकंड); तब तक बदलाव करने वाले tools जवाब देते हैं कि उन्हें इंतज़ार करना है। पहले checkpoint से पहले की state पर नहीं लौटा जा सकता, और project folder के बाहर की चीज़ें शामिल नहीं हैं। बाकी सीमाएँ: [Known limits](../README.md#known-limits-of-125) (English में)।
+**यह Git की जगह नहीं लेता।** Copies project के अंदर `.godot_mcp/` में रहती हैं (Git इन्हें ignore करता है), कुल मिलाकर ज़्यादा से ज़्यादा 1 GB। इनमें आपकी files जैसी हैं वैसी ही होती हैं, इसलिए project folder किसी को देते समय यह folder शामिल न करें। 20 MB से बड़ी, या कुल 500 MB से ऊपर की binary files copy नहीं होतीं। बड़े project में पहली copies में समय लगता है (हमारे computer पर 10,000 files के लिए 30 से 45 सेकंड); तब तक बदलाव करने वाले tools जवाब देते हैं कि उन्हें इंतज़ार करना है। पहले checkpoint से पहले की state पर नहीं लौटा जा सकता, और project folder के बाहर की चीज़ें शामिल नहीं हैं। बाकी सीमाएँ: [Known limits](FULL-VERSION.md#known-limits-of-125) (English में)।
 
 ## सभी 207 Tools
 
@@ -483,6 +483,6 @@ Godot के लिए अच्छे free MCP servers मौजूद है�
 
 ## License
 
-Proprietary — details के लिए [LICENSE](../LICENSE) देखें। Purchase में lifetime updates शामिल हैं।
+Full version proprietary है; शर्तें खरीदे गए package की `LICENSE` file में हैं। Purchase में lifetime updates शामिल हैं। Plugin MIT license पर है ([LICENSE](../LICENSE)), Free Edition का server PolyForm Shield 1.0.0 पर ([server/LICENSE](../server/LICENSE))।
 
 Server का TypeScript source zip में है (`server/src`), इसलिए आप पढ़ सकते हैं कि वह क्या करता है। Zip का LICENSE आपको package को अपने कितने भी projects में, commercial projects सहित, इस्तेमाल करने और अपनी कितनी भी machines पर install करने देता है। यह आपको उसे या उसके source code के किसी भी हिस्से को redistribute या share करने की, या बदले हुए version को competing product के रूप में redistribute करने की अनुमति नहीं देता।

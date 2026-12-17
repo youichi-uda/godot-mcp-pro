@@ -2,6 +2,8 @@
 
 English: [INSTALL.md](INSTALL.md)
 
+このページはフル版（有料パッケージ）の説明です。無料版の導入は [README](README.md#quick-start)（英語）にあります。
+
 必要なのは **Godot 4.4 以降**です。サーバーは Node.js で動きます。
 
 - **Windows:** 同梱しています。ほかに入れるものも、取得するものもありません。
@@ -87,7 +89,7 @@ Node.js を入れていない場合、`command` にはフォルダの中の Node
 
 モードはパスの後ろに書きます: `"args": ["/path/to/…/index.js", "--code"]`
 
-`GODOT_MCP_PORT` は、理由がなければ指定しないでください。サーバーが 6505〜6509 の空いているポートを使い、プラグインが見つけます。環境変数の一覧は [README.md](README.md#environment-variables) にあります。
+`GODOT_MCP_PORT` は、理由がなければ指定しないでください。サーバーが 6505〜6509 の空いているポートを使い、プラグインが見つけます。環境変数の一覧は [FULL-VERSION.md](docs/FULL-VERSION.md#environment-variables) にあります。
 
 **Godot でプロジェクトを 2 つ以上開く場合**は、設定に `"env": { "GODOT_MCP_PROJECT": "C:/games/my-game" }` を加えてください。サーバーは、ほかのプロジェクトには何も送りません。指定しないと、先につながったエディタを使うため、目的のプロジェクトとは限りません。`GODOT_MCP_PORT` とプロジェクト設定の `godot_mcp_pro/allowed_ports` では防げません。フォルダは正しく書いてください。1.25 からは、違うフォルダを書くと必ず断り、両方のフォルダ名をエラーに出します。
 

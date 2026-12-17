@@ -1,4 +1,4 @@
-> **Language:** [English](../README.md) | [日本語](README.ja.md) | Português (BR) | [Español](README.es.md) | [Русский](README.ru.md) | [简体中文](README.zh.md) | [हिन्दी](README.hi.md)
+> **Language:** [English](FULL-VERSION.md) | [日本語](README.ja.md) | Português (BR) | [Español](README.es.md) | [Русский](README.ru.md) | [简体中文](README.zh.md) | [हिन्दी](README.hi.md)
 
 # Godot MCP Pro
 
@@ -18,12 +18,12 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 
 ## O que há neste repositório
 
-> ⚠️ **Este repositório público contém apenas o addon/plugin gratuito do Godot.** O servidor MCP (Node.js, necessário para conectar assistentes de IA) é distribuído como parte do pacote pago — **compra única**, atualizações vitalícias:
+> Este repositório contém a [edição gratuita](../README.md) (63 ferramentas: servidor e plugin) e o plugin, usado pelas duas edições. A edição gratuita está em [Releases](https://github.com/youichi-uda/godot-mcp-pro/releases/latest). O servidor da versão completa (207 ferramentas), descrita nesta página, está no pacote pago — **compra única**, atualizações vitalícias:
 >
 > - **Buy Me a Coffee**: <https://buymeacoffee.com/y1uda/extras>
 > - **itch.io**: <https://y1uda.itch.io/godot-mcp-pro>
 >
-> O zip pago inclui o addon, o diretório `server/` com JavaScript pré-compilado, `INSTALL.md` e instruções para clientes de IA. Se você clonou este repositório e não vê uma pasta `server/`, **isso é esperado** — obtenha o pacote completo em um dos links acima.
+> A pasta `server/` daqui é o servidor da edição gratuita.
 
 ## Início rápido
 
@@ -125,7 +125,7 @@ Antes que uma ferramenta mude seu projeto pela primeira vez, o plugin cria sozin
 
 Nos modos Full e Code, a IA também pode desfazer as próprias mudanças. Com Lite, 3D e Minimal os pontos de verificação são criados do mesmo jeito, e você restaura pelo painel.
 
-**Não substitui o Git.** As cópias ficam dentro do projeto, em `.godot_mcp/` (o Git as ignora), com no máximo 1 GB no total. Elas contêm seus arquivos como são, então deixe essa pasta de fora quando entregar o projeto a alguém. Arquivos binários acima de 20 MB cada, ou acima de 500 MB no total, não são copiados. Em um projeto grande as primeiras cópias demoram um pouco (de 30 a 45 segundos para 10.000 arquivos no nosso computador); até lá, as ferramentas que mudam algo respondem que precisam esperar. Não é possível voltar para antes do primeiro ponto de verificação, e o que está fora da pasta do projeto não é incluído. Outros limites: [Known limits](../README.md#known-limits-of-125) (em inglês).
+**Não substitui o Git.** As cópias ficam dentro do projeto, em `.godot_mcp/` (o Git as ignora), com no máximo 1 GB no total. Elas contêm seus arquivos como são, então deixe essa pasta de fora quando entregar o projeto a alguém. Arquivos binários acima de 20 MB cada, ou acima de 500 MB no total, não são copiados. Em um projeto grande as primeiras cópias demoram um pouco (de 30 a 45 segundos para 10.000 arquivos no nosso computador); até lá, as ferramentas que mudam algo respondem que precisam esperar. Não é possível voltar para antes do primeiro ponto de verificação, e o que está fora da pasta do projeto não é incluído. Outros limites: [Known limits](FULL-VERSION.md#known-limits-of-125) (em inglês).
 
 ## Todas as 207 ferramentas
 
@@ -482,6 +482,6 @@ Há bons servidores MCP gratuitos para Godot. Fizemos o mesmo trabalho com [xo](
 
 ## Licença
 
-Proprietária — veja [LICENSE](../LICENSE) para detalhes. A compra inclui atualizações vitalícias.
+A versão completa é proprietária; as condições estão no arquivo `LICENSE` do pacote comprado. A compra inclui atualizações vitalícias. O plugin tem licença MIT ([LICENSE](../LICENSE)) e o servidor da edição gratuita, PolyForm Shield 1.0.0 ([server/LICENSE](../server/LICENSE)).
 
 O código-fonte TypeScript do servidor está no zip (`server/src`), então você pode ler o que ele faz. A LICENSE do zip permite usar o pacote em qualquer número de projetos seus, inclusive comerciais, e instalá-lo em qualquer número de máquinas suas. Ela não permite redistribuí-lo nem compartilhá-lo, nem compartilhar qualquer parte do código-fonte, nem redistribuir uma versão modificada como produto concorrente.

@@ -2,6 +2,8 @@
 
 All notable changes to Godot MCP Pro will be documented in this file.
 
+It is written for the full version. The Free Edition (63 tools, since v1.25.0) has the same version number and the same plugin; changes to tools that it does not have do not apply to it.
+
 ---
 
 ## v1.25.0 — 2026-12-17

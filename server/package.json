@@ -1,0 +1,45 @@
+{
+  "name": "godot-mcp-pro-free",
+  "version": "1.25.0",
+  "description": "Godot MCP Pro Free Edition: an MCP server that lets AI assistants build, run and check Godot games in the open editor",
+  "main": "build/index.js",
+  "bin": {
+    "godot-mcp-setup": "build/setup.js"
+  },
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "tsc --noEmit && node scripts/bundle.mjs",
+    "start": "node build/index.js",
+    "setup": "node build/setup.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "ws": "^8.18.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.5.13",
+    "esbuild": "^0.28.2",
+    "jsonc-parser": "^3.3.1",
+    "smol-toml": "^1.9.1",
+    "typescript": "^5.7.0",
+    "vitest": "^4.1.2"
+  },
+  "overrides": {
+    "@hono/node-server": "^1.19.19"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": ["godot", "mcp", "ai", "editor", "gamedev"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/youichi-uda/godot-mcp-pro.git",
+    "directory": "server"
+  },
+  "homepage": "https://godot-mcp.abyo.net/",
+  "license": "SEE LICENSE IN LICENSE"
+}

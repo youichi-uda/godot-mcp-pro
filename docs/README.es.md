@@ -1,4 +1,4 @@
-> **Language:** [English](../README.md) | [日本語](README.ja.md) | [Português (BR)](README.pt-br.md) | Español | [Русский](README.ru.md) | [简体中文](README.zh.md) | [हिन्दी](README.hi.md)
+> **Language:** [English](FULL-VERSION.md) | [日本語](README.ja.md) | [Português (BR)](README.pt-br.md) | Español | [Русский](README.ru.md) | [简体中文](README.zh.md) | [हिन्दी](README.hi.md)
 
 # Godot MCP Pro
 
@@ -18,12 +18,12 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 
 ## Qué contiene este repositorio
 
-> ⚠️ **Este repositorio público solo contiene el addon/plugin gratuito de Godot.** El servidor MCP (Node.js, necesario para conectar asistentes de IA) se distribuye como parte del paquete de pago — **pago único**, actualizaciones de por vida:
+> Este repositorio contiene la [edición gratuita](../README.md) (63 herramientas: servidor y plugin) y el plugin, que usan ambas ediciones. La edición gratuita se descarga en [Releases](https://github.com/youichi-uda/godot-mcp-pro/releases/latest). El servidor de la versión completa (207 herramientas), que es la que describe esta página, está en el paquete de pago — **pago único**, actualizaciones de por vida:
 >
 > - **Buy Me a Coffee**: <https://buymeacoffee.com/y1uda/extras>
 > - **itch.io**: <https://y1uda.itch.io/godot-mcp-pro>
 >
-> El zip de pago incluye el addon, el directorio `server/` con JavaScript precompilado, `INSTALL.md` e instrucciones para clientes de IA. Si clonaste este repositorio y no ves una carpeta `server/`, **es lo esperado** — descarga el paquete completo desde uno de los enlaces anteriores.
+> La carpeta `server/` de aquí es el servidor de la edición gratuita.
 
 ## Inicio rápido
 
@@ -125,7 +125,7 @@ Antes de que una herramienta cambie tu proyecto por primera vez, el plugin crea 
 
 En los modos Full y Code, la IA también puede deshacer sus propios cambios. Con Lite, 3D y Minimal los puntos de control se crean igualmente, y restauras desde el panel.
 
-**No sustituye a Git.** Las copias están dentro del proyecto, en `.godot_mcp/` (Git las ignora), con un máximo de 1 GB en total. Contienen tus archivos tal como son, así que excluye esa carpeta cuando entregues el proyecto a alguien. Los archivos binarios de más de 20 MB cada uno, o de más de 500 MB en conjunto, no se copian. En un proyecto grande las primeras copias tardan un poco (de 30 a 45 segundos para 10.000 archivos en nuestro ordenador); hasta entonces, las herramientas que cambian algo responden que tienen que esperar. No se puede volver a antes del primer punto de control, ni se incluye lo que está fuera de la carpeta del proyecto. Otros límites: [Known limits](../README.md#known-limits-of-125) (en inglés).
+**No sustituye a Git.** Las copias están dentro del proyecto, en `.godot_mcp/` (Git las ignora), con un máximo de 1 GB en total. Contienen tus archivos tal como son, así que excluye esa carpeta cuando entregues el proyecto a alguien. Los archivos binarios de más de 20 MB cada uno, o de más de 500 MB en conjunto, no se copian. En un proyecto grande las primeras copias tardan un poco (de 30 a 45 segundos para 10.000 archivos en nuestro ordenador); hasta entonces, las herramientas que cambian algo responden que tienen que esperar. No se puede volver a antes del primer punto de control, ni se incluye lo que está fuera de la carpeta del proyecto. Otros límites: [Known limits](FULL-VERSION.md#known-limits-of-125) (en inglés).
 
 ## Las 207 herramientas
 
@@ -482,6 +482,6 @@ Hay buenos servidores MCP gratuitos para Godot. Hicimos el mismo trabajo con [xo
 
 ## Licencia
 
-Propietaria — consulta [LICENSE](../LICENSE) para más detalles. La compra incluye actualizaciones de por vida.
+La versión completa es propietaria; sus condiciones están en el archivo `LICENSE` del paquete comprado. La compra incluye actualizaciones de por vida. El plugin tiene licencia MIT ([LICENSE](../LICENSE)) y el servidor de la edición gratuita, PolyForm Shield 1.0.0 ([server/LICENSE](../server/LICENSE)).
 
 El código fuente TypeScript del servidor está en el zip (`server/src`), así que puedes leer lo que hace. La LICENSE del zip te permite usar el paquete en cualquier número de proyectos propios, también comerciales, e instalarlo en cualquier número de tus propias máquinas. No te permite redistribuirlo ni compartirlo, ni compartir ninguna parte de su código fuente, ni redistribuir una versión modificada como producto competidor.
