@@ -520,7 +520,7 @@ For 1.24 every tool was tried with wrong names, values and files, and 288 answer
 - **When no copy can be made** (the disk is full, the limit is reached), a tool stops before it changes anything. In the History tab you can let tools go on without copies, or switch automatic checkpoints off.
 - **Several projects open in Godot:** without `GODOT_MCP_PROJECT` the server may work with the one you did not mean.
 - **Replays** do not repeat everything, see [What a replay cannot repeat](#record-a-bug-fix-it-replay-it).
-- **Not verified for 1.25 (未確認):** macOS and Linux, with Godot and for the setup; putting back on a file system that tells letter case apart; the History tab by hand on a screen (the tests press its buttons without a window); recording and `open_scene` with editor windows; the `.mcpb` file in Claude Desktop; Godot .NET other than 4.7.2; GUT end to end.
+- **Not verified for 1.25 (未確認):** macOS and Linux with Godot; putting back on a file system that tells letter case apart; the History tab on a screen with Godot 4.5, 4.6 and 4.7; setup without Node.js on macOS and Linux, and the `.mcpb` file in Claude Desktop, were not repeated for this version; Godot .NET other than 4.7.2; GUT end to end.
 
 All changes and what was tested: [CHANGELOG.md](CHANGELOG.md).
 

@@ -29,6 +29,7 @@ const TOOL := "tool"
 const EDITOR := "editor"
 const OUTSIDE := "outside"
 const UNCLEAR := "unclear"
+const UNDONE := "undone"  # by a person, who put back a version whose maker is not known
 const GODOT := "godot"
 
 var files := FileStore.new(ROOT.path_join("objects"))
@@ -401,31 +402,80 @@ static func _is_known(lines: Array, line: Dictionary) -> bool:
 ## were taken back since. Where the log has a gap, the step is by OUTSIDE.
 ## What a person chose in the History tab stays visible: no tool may undo that.
 static func steps(base: String, now: String, lines: Array) -> Array:
-	var versions: Array = [base]
-	var out: Array = []
+	var at := _start_at(base)
 	var seen: Array = []  # edits that a step does not show (an unsaved scene)
-	var chosen := {}  # place in versions -> who went back to what a tool had written
 	for line: Dictionary in lines + [{"f": now, "o": now}]:
-		for next: Array in [[str(line["f"]), OUTSIDE, ""], [str(line["o"]), str(line.get("w", OUTSIDE)), str(line.get("n", ""))]]:
-			if next[0] == versions[-1]:
-				continue
-			out.append({"f": versions[-1], "o": next[0], "w": next[1], "n": next[2]})
-			versions.append(next[0])
-			var before := versions.find(next[0])
-			if before < versions.size() - 1:
-				# The same content as before: what came in between is undone.
-				versions.resize(before + 1)
-				out.resize(before)
-				for place: int in chosen.keys():
-					if place > before:
-						chosen.erase(place)
-				if before > 0 and next[1] != TOOL:
-					chosen[before] = {"f": next[0], "o": next[0], "w": next[1], "n": next[2], "chosen": true}
+		_go(at, str(line["f"]), OUTSIDE, "")
+		_go(at, str(line["o"]), str(line.get("w", OUTSIDE)), str(line.get("n", "")))
 		if line.get("w") == EDITOR and line.get("n") == "checkpoint_restore" and line.get("f") != line.get("o"):
 			seen.append({"f": line["o"], "o": line["o"], "w": EDITOR, "n": "checkpoint_restore"})
 		if line.get("f") == line.get("o") and line.has("w"):
 			seen.append({"f": line["f"], "o": line["o"], "w": line["w"], "n": str(line.get("n", ""))})
-	return out + chosen.values() + seen
+	return at["out"] + at["chosen"].values() + seen
+
+
+## Who wrote what is in the file now, for showing it: as steps(), but where a
+## person put a version back in the History tab, these are the steps that made
+## that version. steps() names the person there, because it decides what a tool
+## may undo. A version that was not seen before is by UNDONE.
+## {steps, back: was the version that is there now put back, and not changed
+## since?}. Empty when a person put nothing back.
+static func origins(base: String, now: String, lines: Array) -> Dictionary:
+	var put_back := {}  # versions that a person put back
+	for line: Dictionary in lines:
+		if _is_put_back(line) and line.get("f") != line.get("o"):
+			put_back[str(line["o"])] = null
+	if put_back.is_empty():
+		return {}
+	var at := _start_at(base)
+	var is_back := false
+	var seen: Array = []
+	for line: Dictionary in lines + [{"f": now, "o": now}]:
+		var by_person := _is_put_back(line)
+		for next: Array in [[str(line["f"]), OUTSIDE, ""], [str(line["o"]), str(line.get("w", OUTSIDE)), str(line.get("n", ""))]]:
+			if next[0] == at["versions"][-1]:
+				continue
+			var undone: bool = by_person and next[1] == EDITOR
+			if undone and put_back.get(next[0]) != null:
+				at = put_back[next[0]].duplicate(true)
+			else:
+				_go(at, next[0], UNDONE if undone else next[1], next[2])
+			is_back = undone and next[0] != base
+			if put_back.has(next[0]):
+				put_back[next[0]] = at.duplicate(true)
+		if line.get("f") == line.get("o") and line.has("w") and not by_person:
+			seen.append({"f": line["f"], "o": line["o"], "w": line["w"], "n": str(line.get("n", ""))})
+	return {"steps": at["out"] + at["chosen"].values() + seen, "back": is_back}
+
+
+## Did a person choose this in the History tab? A setting that was only saved
+## along with that has no "r".
+static func _is_put_back(line: Dictionary) -> bool:
+	return line.get("w") == EDITOR and line.get("n") == "checkpoint_restore" and line.has("r")
+
+
+static func _start_at(base: String) -> Dictionary:
+	# chosen: place in versions -> who went back to what a tool had written
+	return {"versions": [base], "out": [], "chosen": {}}
+
+
+static func _go(at: Dictionary, to: String, who: String, tool: String) -> void:
+	var versions: Array = at["versions"]
+	var chosen: Dictionary = at["chosen"]
+	if to == versions[-1]:
+		return
+	at["out"].append({"f": versions[-1], "o": to, "w": who, "n": tool})
+	versions.append(to)
+	var before := versions.find(to)
+	if before < versions.size() - 1:
+		# The same content as before: what came in between is undone.
+		versions.resize(before + 1)
+		at["out"].resize(before)
+		for place: int in chosen.keys():
+			if place > before:
+				chosen.erase(place)
+		if before > 0 and who != TOOL:
+			chosen[before] = {"f": to, "o": to, "w": who, "n": tool, "chosen": true}
 
 
 # ── Other editors ────────────────────────────────────────────────────────────

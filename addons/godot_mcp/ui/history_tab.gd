@@ -10,10 +10,7 @@ const RESTORE := "restore"
 const SAVED := "saved"
 const MERGE := "merge"
 
-const COLOR_WARNING := Color(1.0, 0.7, 0.2)
-const COLOR_ADDED := Color(0.5, 0.9, 0.5)
-const COLOR_REMOVED := Color(1.0, 0.55, 0.55)
-const COLOR_DIM := Color(0.6, 0.6, 0.6)
+const PanelColors := preload("res://addons/godot_mcp/ui/panel_colors.gd")
 
 const WHO := {"tool": "AI tool", "editor": "You, in Godot", "outside": "Outside Godot", "both": "AI tool and others"}
 const WHO_HINT := {
@@ -22,15 +19,33 @@ const WHO_HINT := {
 	"outside": "Changed while no tool was running, not by this editor: another program, Git, or an AI that writes files by itself.",
 	"both": "A tool and somebody else changed this, or it is not clear who it was.",
 }
+## Where a person used this panel: row["origin"].
+const WHO_BACK := {"again": "AI tool", "tool": "AI tool, put back", "both": "AI tool and others", "undo": "Put back by you", "other": "Put back by you", "mixed": "AI tool and others", "changed": "Not AI tools"}
+const WHO_BACK_HINT := {
+	"again": "Only tools of MCP Pro changed this. You undid an earlier change of it, so AI tools cannot undo this one, you can.",
+	"tool": "AI tools changed this. It was undone, and then you put it back: AI tools cannot undo it now, you can.",
+	"both": "AI tools and somebody else changed this. It was undone, and then you put it back: AI tools cannot undo it now, you can.",
+	"undo": "You put this version back here with an undo.",
+	"other": "Not changed by AI tools. You put this version back here with an undo.",
+	"mixed": "AI tools and somebody else changed this, after you had undone an earlier change of it.",
+	"changed": "You or another program changed this, after you had undone an earlier change of it.",
+}
+const NARROW := 900  # below this width (at 100%) everything is one below the other
 const CHANGE := {"created": "new", "modified": "changed", "deleted": "deleted", "renamed": "renamed", "unsaved": "not saved"}
 const BY := {"auto": "started by itself", "ai": "made by the AI", "person": "made by you", "restore": "before an undo"}
 
 var checkpoints: Node = null
 
+var _colors := PanelColors.on([Color(0.2, 0.2, 0.2)])
+var _scroll: ScrollContainer
+var _body: VBoxContainer
+var _left: VBoxContainer
+var _split: SplitContainer
+var _panes: SplitContainer
 var _auto: CheckBox
 var _new: Button
 var _used: Label
-var _notice: HBoxContainer
+var _notice: BoxContainer
 var _notice_text: Label
 var _notice_buttons: HBoxContainer
 var _list: Tree
@@ -80,7 +95,27 @@ func _ready() -> void:
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_build()
 	visibility_changed.connect(_on_visible)
+	resized.connect(_arrange)
+	_body.minimum_size_changed.connect(_arrange)
+	_arrange()
+	_on_theme()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_THEME_CHANGED and is_node_ready():
+		_on_theme.call_deferred()
+
+
+## The editor can get another theme while it runs.
+func _on_theme() -> void:
+	if not is_inside_tree():
+		return
+	_colors = PanelColors.of(self)
+	_used.add_theme_color_override("font_color", _colors["dim"])
+	_choice_hint.add_theme_color_override("font_color", _colors["warning"])
+	_fit_columns()
 	_show_state()
+	_show_rows()
 
 
 # ── Building ─────────────────────────────────────────────────────────────────
@@ -100,10 +135,57 @@ func _spacer(parent: Control) -> void:
 	parent.add_child(spacer)
 
 
+## As wide as the longest text that can be in it, in the font of the editor.
+func _fit_columns() -> void:
+	var scale := EditorInterface.get_editor_scale()
+	var whole := 0
+	for column in 4:
+		var texts: Array = [[], [], ["Change"] + CHANGE.values(), ["By"] + WHO.values() + WHO_BACK.values()][column]
+		var width := int([44, 86, 0, 0][column] * scale)
+		for text: String in texts:
+			width = maxi(width, int(_width_of(text, _rows_tree) + 16 * scale))
+		_rows_tree.set_column_custom_minimum_width(column, width)
+		whole += width
+	_rows_tree.custom_minimum_size.x = whole + 24 * scale  # and the scroll bar
+
+
+func _width_of(text: String, control: Control) -> float:
+	return control.get_theme_font("font").get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, control.get_theme_font_size("font_size")).x
+
+
+func _set_title(text: String) -> void:
+	_title.text = text
+	_title.tooltip_text = text
+	# It takes a line of its own when there is no room next to the buttons.
+	_title.custom_minimum_size.x = minf(_width_of(text, _title) + 8 * EditorInterface.get_editor_scale(), 330 * EditorInterface.get_editor_scale())
+
+
+## The panel can be narrow (a small screen, or 200%) and low.
+func _arrange() -> void:
+	var scale := EditorInterface.get_editor_scale()
+	var narrow := size.x < NARROW * scale
+	_split.vertical = narrow
+	_notice.vertical = narrow
+	_panes.vertical = narrow
+	_left.custom_minimum_size.x = 0 if narrow else 260 * scale
+	# With everything one below the other the tab is scrolled anyway.
+	_rows_tree.custom_minimum_size.y = (150 if narrow else 80) * scale
+	_diff.custom_minimum_size.y = (110 if narrow else 60) * scale
+	_scroll.custom_minimum_size.y = minf(_body.get_combined_minimum_size().y, (130 if narrow else 160) * scale)
+
+
 func _build() -> void:
 	var scale := EditorInterface.get_editor_scale()
-	var top := HBoxContainer.new()
-	add_child(top)
+	_scroll = ScrollContainer.new()
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	add_child(_scroll)
+	_body = VBoxContainer.new()
+	_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_scroll.add_child(_body)
+	var top := HFlowContainer.new()
+	_body.add_child(top)
 	_auto = CheckBox.new()
 	_auto.text = "Make a checkpoint before AI tools change the project"
 	_auto.tooltip_text = "Copies are kept in res://.godot_mcp/. Without a checkpoint, changes by AI tools cannot be undone here."
@@ -111,12 +193,11 @@ func _build() -> void:
 	top.add_child(_auto)
 	_spacer(top)
 	_used = Label.new()
-	_used.add_theme_color_override("font_color", COLOR_DIM)
 	top.add_child(_used)
 	_new = _button(top, "New checkpoint", "The project as it is now becomes a point to go back to. Nothing is saved or changed.", _on_new)
 
-	_notice = HBoxContainer.new()
-	add_child(_notice)
+	_notice = BoxContainer.new()  # vertical when it is narrow: _arrange()
+	_body.add_child(_notice)
 	_notice_text = Label.new()
 	_notice_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_notice_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -124,12 +205,13 @@ func _build() -> void:
 	_notice_buttons = HBoxContainer.new()
 	_notice.add_child(_notice_buttons)
 
-	var split := HSplitContainer.new()
+	var split := SplitContainer.new()  # vertical when it is narrow: _arrange()
+	_split = split
 	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	add_child(split)
+	_body.add_child(split)
 
 	var left := VBoxContainer.new()
-	left.custom_minimum_size.x = 260 * scale
+	_left = left
 	split.add_child(left)
 	_list = Tree.new()
 	_list.hide_root = true
@@ -137,26 +219,30 @@ func _build() -> void:
 	_list.set_column_expand(1, false)
 	_list.set_column_custom_minimum_width(1, int(90 * scale))
 	_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_list.custom_minimum_size.y = 80 * scale
+	_list.custom_minimum_size.y = 60 * scale
 	_list.item_selected.connect(_on_checkpoint_selected)
 	left.add_child(_list)
 	_delete = _button(left, "Delete checkpoint…", "Deletes this checkpoint and the copies that only it needs. No file of the project is changed.", _on_delete)
 
 	var middle := VBoxContainer.new()
 	middle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	middle.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	split.add_child(middle)
-	var bar := HBoxContainer.new()
+	var bar := HFlowContainer.new()
 	middle.add_child(bar)
 	_title = Label.new()
-	_title.clip_text = true
+	_title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bar.add_child(_title)
 	_refresh = _button(bar, "Refresh", "Looks at the files again.", _on_refresh)
 	_select_tools = _button(bar, "Select AI tools' changes", "Everything that only AI tools changed.", _on_select_tools)
 	_select_outside = _button(bar, "Also outside Godot", "Also selects what was changed outside Godot, e.g. by an AI that writes files by itself. Your own changes in other programs are among them: look through the list.", _on_select_outside)
 	_undo = _button(bar, "Undo selected…", "Shows what will happen first.", _on_undo)
+	for button: Button in [_refresh, _select_tools, _select_outside, _undo]:
+		button.size_flags_vertical = Control.SIZE_SHRINK_BEGIN  # the title can have two lines
 
-	var panes := HSplitContainer.new()
+	var panes := SplitContainer.new()  # vertical when it is narrow: _arrange()
+	_panes = panes
 	panes.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	middle.add_child(panes)
 	_rows_tree = Tree.new()
@@ -167,21 +253,23 @@ func _build() -> void:
 		_rows_tree.set_column_title(column, ["", "File or setting", "Change", "By"][column])
 		_rows_tree.set_column_title_alignment(column, HORIZONTAL_ALIGNMENT_LEFT)
 		_rows_tree.set_column_expand(column, column == 1)
-		_rows_tree.set_column_custom_minimum_width(column, int([30, 120, 70, 130][column] * scale))
 	_rows_tree.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_rows_tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_rows_tree.item_selected.connect(_show_row)
 	_rows_tree.item_edited.connect(_on_checked)
 	panes.add_child(_rows_tree)
 
 	var right := VBoxContainer.new()
 	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	panes.add_child(right)
 	_choice = OptionButton.new()
+	_choice.fit_to_longest_item = false
+	_choice.clip_text = true
 	_choice.item_selected.connect(_on_choice)
 	right.add_child(_choice)
 	_choice_hint = Label.new()
 	_choice_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_choice_hint.add_theme_color_override("font_color", COLOR_WARNING)
 	right.add_child(_choice_hint)
 	_diff = RichTextLabel.new()
 	_diff.selection_enabled = true
@@ -256,15 +344,15 @@ func _show_state() -> void:
 		item.set_metadata(0, id)
 		item.set_text(0, ("● " if id == checkpoints.current else "") + str(info.get("name", id)))
 		item.set_text(1, time.get_slice(" ", 1).left(5) if time.begins_with(today) else time.substr(5, 11))
-		var hint := "%s\n%s, %s\n%d files, %s" % [info.get("name", id), time, BY.get(info.get("by", ""), ""), int(info.get("files", 0)), String.humanize_size(int(info.get("bytes", 0)))]
+		var hint := "%s\n%s, %s\n%s, %s" % [info.get("name", id), time, BY.get(info.get("by", ""), ""), _count(int(info.get("files", 0)), "file"), String.humanize_size(int(info.get("bytes", 0)))]
 		if int(info.get("not_kept", 0)) > 0:
-			hint += "\n%d file(s) were too large to copy" % int(info["not_kept"])
+			hint += "\nToo large to copy: %s" % _count(int(info["not_kept"]), "file")
 		for missing: String in info.get("unsaved_not_kept", []):
 			hint += "\nNot in it: " + missing
 		item.set_tooltip_text(0, hint)
 		item.set_tooltip_text(1, hint)
 		if info.get("by") == "restore":
-			item.set_custom_color(0, COLOR_DIM)
+			item.set_custom_color(0, _colors["dim"])
 		if id == _selected:
 			item.select(0)
 	_used.text = "Copies: %s" % String.humanize_size(checkpoints.store.files.used) if checkpoints.store.files.used > 0 else ""
@@ -311,7 +399,7 @@ func _show_notice() -> void:
 	_notice.visible = not text.is_empty()
 	_notice_text.text = text
 	if warning:
-		_notice_text.add_theme_color_override("font_color", COLOR_WARNING)
+		_notice_text.add_theme_color_override("font_color", _colors["warning"])
 	else:
 		_notice_text.remove_theme_color_override("font_color")
 
@@ -322,7 +410,7 @@ func _show_buttons() -> void:
 	_new.disabled = not ready
 	_delete.disabled = not ready or _selected.is_empty()
 	_refresh.disabled = not ready or _selected.is_empty()
-	_select_tools.disabled = not ready or not _rows.values().any(func(row: Dictionary) -> bool: return row["allowed"])
+	_select_tools.disabled = not ready or not _rows.values().any(_is_of_tools)
 	_select_outside.disabled = not ready
 	# After a change of branch these are Git's files, not somebody's work.
 	_select_outside.visible = not _git_changed and _rows.values().any(_is_outside)
@@ -339,7 +427,7 @@ func _load_rows() -> void:
 	_wanted += 1
 	var mine := _wanted
 	var id := _selected
-	_title.text = "Looking at the files…"
+	_set_title("Looking at the files…")
 	var found: Dictionary = await checkpoints.changes_since(id)
 	if mine != _wanted or not is_inside_tree() or id != _selected:
 		return
@@ -349,8 +437,7 @@ func _load_rows() -> void:
 	_choices = {}
 	if found.has("error"):
 		_git_changed = false
-		_title.text = str(found["error"]["message"])
-		_title.tooltip_text = _title.text
+		_set_title(str(found["error"]["message"]))
 	else:
 		_git_changed = found["git_changed"]
 		for row: Dictionary in found["rows"]:
@@ -361,10 +448,10 @@ func _load_rows() -> void:
 				_choices[path] = before.get(path, KEEP)
 			else:
 				_choices[path] = RESTORE if row["allowed"] else KEEP
-		_title.text = "%d change(s) since \"%s\"" % [_rows.size(), checkpoints.store.infos.get(id, {}).get("name", id)]
+		var title := "%s since \"%s\"" % [_count(_rows.size(), "change"), checkpoints.store.infos.get(id, {}).get("name", id)]
 		if not found.get("incomplete", []).is_empty():
-			_title.text += " — could not read: " + ", ".join(PackedStringArray(found["incomplete"]))
-		_title.tooltip_text = _title.text
+			title += " — could not read: " + ", ".join(PackedStringArray(found["incomplete"]))
+		_set_title(title)
 	_show_rows()
 	_show_notice()
 	_show_buttons()
@@ -383,17 +470,23 @@ func _show_rows() -> void:
 		item.set_checked(0, _choices[path] != KEEP)
 		item.set_text(1, _name_of(row))
 		item.set_text(2, CHANGE.get(row["change"], row["change"]))
-		item.set_text(3, WHO.get(row["who"], row["who"]))
+		var origin: String = row.get("origin", "")
+		item.set_text(3, WHO_BACK.get(origin, WHO.get(row["who"], row["who"])))
 		item.set_tooltip_text(1, _name_of(row) + ("\nBy: " + ", ".join(PackedStringArray(row["tools"])) if not row["tools"].is_empty() else ""))
-		item.set_tooltip_text(3, WHO_HINT.get(row["who"], ""))
+		item.set_tooltip_text(2, CHANGE.get(row["change"], row["change"]))
+		item.set_tooltip_text(3, WHO_BACK_HINT.get(origin, WHO_HINT.get(row["who"], "")))
 		if not row["can"]:
-			item.set_custom_color(1, COLOR_DIM)
+			item.set_custom_color(1, _colors["dim"])
 			item.set_tooltip_text(0, "Cannot be put back: " + str(row["why_not"]))
 		elif not row["allowed"]:
-			item.set_custom_color(3, COLOR_WARNING)
+			item.set_custom_color(3, _colors["warning"])
 		if path == selected:
 			item.select(1)
 	_show_row()
+
+
+func _count(number: int, what: String) -> String:
+	return "%d %s%s" % [number, what, "" if number == 1 else "s"]
 
 
 func _name_of(row: Dictionary) -> String:
@@ -474,7 +567,7 @@ func _has_unsaved_copy(row: Dictionary) -> bool:
 func _show_difference(difference: Dictionary) -> void:
 	_diff.push_mono()
 	for line: String in str(difference["text"]).split("\n"):
-		var color := COLOR_ADDED if line.begins_with("+") else COLOR_REMOVED if line.begins_with("-") else COLOR_DIM if line.begins_with("@@") else Color(0, 0, 0, 0)
+		var color: Color = _colors["added"] if line.begins_with("+") else _colors["removed"] if line.begins_with("-") else _colors["dim"] if line.begins_with("@@") else Color(0, 0, 0, 0)
 		if color.a > 0:
 			_diff.push_color(color)
 		_diff.add_text(line + "\n")
@@ -525,9 +618,14 @@ func _is_outside(row: Dictionary) -> bool:
 	return row["who"] == "outside" and row["can"] and row["unsaved"] != "person"
 
 
+## Also what a person undid and put back: it is still the work of the tools.
+func _is_of_tools(row: Dictionary) -> bool:
+	return row["allowed"] or (row.get("origin") in ["tool", "again"] and row["can"] and row["unsaved"] != "person")
+
+
 func _on_select_tools() -> void:
 	for path: String in _rows:
-		_choices[path] = RESTORE if _rows[path]["allowed"] else KEEP
+		_choices[path] = _back(_rows[path]) if _is_of_tools(_rows[path]) else KEEP
 	_show_rows()
 	_show_buttons()
 
@@ -619,31 +717,34 @@ func _on_undo() -> void:
 	_asking = false
 	if not is_inside_tree() or _busy or _undo.disabled:
 		return
-	var groups := {"both": [], "unsaved": [], "merge": [], "other": [], "tool": []}
+	var groups := {"both": [], "unsaved": [], "undo": [], "merge": [], "other": [], "back": [], "tool": []}
 	var scenes := false
 	for path: String in _rows:
 		var row: Dictionary = _rows[path]
 		if _choices[path] == KEEP:
 			continue
-		var group := "merge" if _choices[path] == MERGE else "unsaved" if row["unsaved"] == "person" else "both" if row["who"] == "both" else "tool" if row["who"] == "tool" else "other"
+		var group := "merge" if _choices[path] == MERGE else "unsaved" if row["unsaved"] == "person" else {"again": "tool", "tool": "back", "both": "both", "mixed": "both", "undo": "undo"}.get(row.get("origin", ""), {"both": "both", "tool": "tool"}.get(row["who"], "other"))
 		groups[group].append(_name_of(row))
 		scenes = scenes or row["setting"].is_empty()
 	_confirm_text.clear()
 	var headings := {
-		"both": "Changed by AI tools AND by somebody else. Both go away:",
-		"unsaved": "With unsaved changes of yours in the editor. They go away, too:",
-		"other": "Not changed by AI tools. They go back as well:",
+		"both": "CAREFUL: changed by AI tools AND by somebody else, perhaps you. ALL these changes go away, not only those of the AI tools:",
+		"unsaved": "CAREFUL: these have unsaved changes of yours in the editor. Your changes go away, too:",
+		"other": "CAREFUL: changed by you or outside Godot, not by AI tools. These changes go away:",
+		"undo": "Put back by you with an earlier undo. That undo is taken back:",
 		"merge": "Only the AI tools' changes are taken out:",
+		"back": "Changed by AI tools, undone, and put back by you:",
 		"tool": "Changed by AI tools:",
 	}
+	var warned := ["both", "unsaved", "other"]
 	for group: String in headings:
 		var names: Array = groups[group]
 		if names.is_empty():
 			continue
-		if group in ["both", "unsaved", "other"]:
-			_confirm_text.push_color(COLOR_WARNING)
+		if group in warned:
+			_confirm_text.push_color(_colors["warning"])
 		_confirm_text.add_text("%s\n" % headings[group])
-		if group in ["both", "unsaved", "other"]:
+		if group in warned:
 			_confirm_text.pop()
 		for name: String in names.slice(0, 200):
 			_confirm_text.add_text("    %s\n" % name)
@@ -661,7 +762,7 @@ func _on_undo() -> void:
 	elif not using.is_empty():
 		_confirm_text.add_text("These files use some of them, and stay as they are:\n")
 		for path: String in using.slice(0, 10):
-			_confirm_text.add_text("    %s\n" % path.trim_prefix("res://"))
+			_confirm_text.add_text("    %s\n" % _name_of_user(path))
 		if using.size() > 10:
 			_confirm_text.add_text("    … and more\n")
 		_confirm_text.add_text("\n")
@@ -670,6 +771,11 @@ func _on_undo() -> void:
 		_confirm_text.add_text("Open scenes and scripts are loaded again: Ctrl+Z does not go further back in them.\n")
 	_shown = asked
 	_confirm.popup_centered()
+
+
+## A file, or a setting in project.godot, that uses something.
+func _name_of_user(path: String) -> String:
+	return "Project setting: " + path.get_slice("#", 1) if path.begins_with("res://project.godot#") else path.trim_prefix("res://")
 
 
 ## What is marked to be undone now: {id, choices}
@@ -689,7 +795,7 @@ func _on_confirmed() -> void:
 	_shown = {}
 	_busy = true
 	_wanted += 1
-	_title.text = "Putting files back…"
+	_set_title("Putting files back…")
 	_show_buttons()
 	var answer: Dictionary = await checkpoints.restore(shown["id"], shown["choices"], true)
 	_busy = false
@@ -699,17 +805,18 @@ func _on_confirmed() -> void:
 		_tell(_text_of_error(answer), true)
 	else:
 		var result: Dictionary = answer["result"]
-		var text := "Done: %d change(s) undone." % result.get("restored", []).size()
+		var text := "Done: %s undone." % _count(result.get("restored", []).size(), "change")
 		var broken: Array = result.get("broken_now", [])
 		if not broken.is_empty():
 			text += "\nThese files no longer load: " + ", ".join(PackedStringArray(broken.map(func(one: Variant) -> String: return str(one))))
 		elif not result.get("also_look_at", []).is_empty():
-			text += " These files use them, and stayed as they are: " + ", ".join(PackedStringArray(result["also_look_at"].slice(0, 5)))
+			text += " These files use them, and stayed as they are: " + ", ".join(PackedStringArray(result["also_look_at"].slice(0, 5).map(_name_of_user)))
 		for note: String in result.get("notes", []):
 			text += "\n" + note.replace("The user", "You").replace("the files in still_open", ", ".join(PackedStringArray(result.get("still_open", []))))
 		if result.has("warning"):
 			text += "\n" + result["warning"].replace("the user can", "you can").replace("in the MCP Pro panel, tab History,", "in this list")
 		_tell(text, not broken.is_empty() or result.has("notes") or result.has("warning"), result.get("undo_id", ""))
+	_scroll.scroll_vertical = 0  # what happened is said at the top
 	_show_state()
 	_load_rows()
 

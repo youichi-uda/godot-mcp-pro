@@ -2007,6 +2007,8 @@ func _rows(id: String, detail: Dictionary, lines: Dictionary) -> Dictionary:
 		else:
 			if only_kept.has(main) and row["who"] == "tool":
 				row["who"] = "both"  # the text is the person's
+			if only_kept.has(main):
+				row["origin"] = ""
 			if only_saved.has(main):
 				row["only_saved"] = true
 				row["who"] = "both"  # it went on purpose: only the person may choose it
@@ -2049,6 +2051,8 @@ func _row(main: String, paths: Array, base: Dictionary, lines: Dictionary) -> Di
 	var parts: Array = []
 	var who := {}
 	var tools := {}
+	var origin := {}
+	var backs := {}
 	for path: String in paths:
 		var from: String = base[path][Snapshot.ID] if base.has(path) else ""
 		var now := index.id_at(path)
@@ -2062,6 +2066,14 @@ func _row(main: String, paths: Array, base: Dictionary, lines: Dictionary) -> Di
 				who[step["w"]] = true
 			if step["w"] in [CheckpointStore.TOOL, CheckpointStore.UNCLEAR] and not step["n"].is_empty():
 				tools[step["n"]] = true
+		var from_panel := CheckpointStore.origins(from, now, lines.get(path, []))
+		if from != now:
+			backs[path] = from_panel.get("back", false)
+		for step: Dictionary in from_panel.get("steps", steps):
+			if step["w"] != CheckpointStore.GODOT or path == main:
+				origin[step["w"]] = true
+			if step["w"] in [CheckpointStore.TOOL, CheckpointStore.UNCLEAR] and not step["n"].is_empty():
+				tools[step["n"]] = true
 		parts.append({"path": path, "base": from, "now": now})
 	if parts.is_empty():
 		return {}
@@ -2070,7 +2082,7 @@ func _row(main: String, paths: Array, base: Dictionary, lines: Dictionary) -> Di
 			who[line["w"]] = true
 			if line["w"] in [CheckpointStore.TOOL, CheckpointStore.UNCLEAR] and not line["n"].is_empty():
 				tools[line["n"]] = true
-	var row := {"path": main, "to": "", "change": change, "who": _verdict(who), "tools": tools.keys(), "parts": parts, "setting": "", "unsaved": "", "can": true, "why_not": ""}
+	var row := {"path": main, "to": "", "change": change, "who": _verdict(who), "origin": _origin(who, origin, backs.get(main, true in backs.values())), "tools": tools.keys(), "parts": parts, "setting": "", "unsaved": "", "can": true, "why_not": ""}
 	for part: Dictionary in parts:
 		if not part["base"].is_empty() and not index.is_kept(part["base"]):
 			row["can"] = false
@@ -2098,6 +2110,26 @@ func _verdict(who: Dictionary) -> String:
 	if who.has(CheckpointStore.TOOL):
 		return "tool"
 	return "editor" if who.size() == 1 and who.has(CheckpointStore.EDITOR) else "outside"
+
+
+## What the panel and checkpoint_diff say where a person used the panel. Was this
+## version put back: whose work it is ("tool", "both", "other"), or "undo" when that
+## is not known. Was it changed after something was put back: by tools only
+## ("again"), by tools and others ("mixed"), by others ("changed"). "" where "who"
+## says it all. What a tool may undo depends on "who" alone.
+func _origin(who: Dictionary, makers: Dictionary, is_back: bool) -> String:
+	if _verdict(who) == "tool":
+		return ""
+	if not is_back:
+		var made := _verdict(makers)
+		if made in ["tool", "both"]:
+			return "again" if made == "tool" else "mixed" if _verdict(who) != "both" else ""
+		return "changed" if makers.has(CheckpointStore.UNDONE) else ""
+	if makers.has(CheckpointStore.TOOL) or makers.has(CheckpointStore.UNCLEAR):
+		return "both" if _verdict(makers) == "both" else "tool"
+	if makers.has(CheckpointStore.UNDONE):
+		return "undo" if makers.size() == 1 else "other"  # and changed by a person since
+	return "other" if makers.has(CheckpointStore.OUTSIDE) else ""
 
 
 ## A deleted and a created file with the same content or uid are one renamed
@@ -2141,6 +2173,8 @@ func _join_renamed(rows: Array) -> Array:
 		for tool: String in new["tools"]:
 			if not tool in old["tools"]:
 				old["tools"].append(tool)
+		if old["origin"] != new["origin"]:
+			old["origin"] = _joined_origin(old, new)
 		if old["who"] != new["who"]:
 			old["who"] = "both" if "tool" in [old["who"], new["who"]] or "both" in [old["who"], new["who"]] else "outside"
 		if not new["can"]:
@@ -2148,6 +2182,19 @@ func _join_renamed(rows: Array) -> Array:
 			old["why_not"] = new["why_not"]
 		gone.append(new)
 	return rows.filter(func(row: Dictionary) -> bool: return not row in gone)
+
+
+## The origin of a renamed file, of which one half has another one than the other.
+func _joined_origin(old: Dictionary, new: Dictionary) -> String:
+	var origins := [old["origin"], new["origin"]]
+	var by_tools := [old, new].map(func(row: Dictionary) -> String:
+		return {"tool": "all", "again": "all", "both": "some", "mixed": "some", "undo": "none", "other": "none", "changed": "none"}.get(row["origin"], {"tool": "all", "both": "some"}.get(row["who"], "none")))
+	var both_back: bool = origins.all(func(origin: String) -> bool: return origin in ["tool", "both", "undo", "other"])
+	if by_tools == ["all", "all"]:
+		return "tool" if "tool" in origins else "again"
+	if by_tools != ["none", "none"]:
+		return "both" if both_back else "mixed"
+	return "other" if both_back else "changed"
 
 
 ## Two small files can hold the same text and still be two files.
@@ -2175,6 +2222,8 @@ func _add_unsaved(rows: Array, detail: Dictionary, lines: Dictionary) -> void:
 				row["unsaved"] = "tool" if _edited_by_tool.has(path) and not _edited_by_person.has(path) and row["unsaved"] != "person" else "person"
 				if _edited_by_tool.has(path) and row["who"] != "tool":
 					row["who"] = "both"  # somebody saved it, and a tool went on
+					if not row.get("origin") in ["tool", "again"]:
+						row["origin"] = ""
 			elif texts[0].has(path) or _is_named(path, texts[1]):
 				row["unsaved"] = "person"
 			elif _resources.is_unsaved(path):
@@ -2217,12 +2266,18 @@ func _setting_rows(base: Dictionary, lines: Dictionary) -> Array:
 		var path := PROJECT_FILE + "#" + key
 		var who := {}
 		var tools := {}
+		var origin := {}
 		for step: Dictionary in CheckpointStore.steps(from, now, lines.get(path, [])):
 			who[step["w"]] = true
 			if step["w"] in [CheckpointStore.TOOL, CheckpointStore.UNCLEAR] and not step["n"].is_empty():
 				tools[step["n"]] = true
+		var from_panel := CheckpointStore.origins(from, now, lines.get(path, []))
+		for step: Dictionary in from_panel.get("steps", []):
+			origin[step["w"]] = true
+			if step["w"] in [CheckpointStore.TOOL, CheckpointStore.UNCLEAR] and not step["n"].is_empty():
+				tools[step["n"]] = true
 		out.append({"path": path, "to": "", "change": "created" if from.is_empty() else "deleted" if now.is_empty() else "modified",
-			"who": _verdict(who), "tools": tools.keys(), "parts": [{"path": path, "base": from, "now": now}], "setting": key,
+			"who": _verdict(who), "origin": _origin(who, origin, from_panel.get("back", false)), "tools": tools.keys(), "parts": [{"path": path, "base": from, "now": now}], "setting": key,
 			"unsaved": "", "can": true, "why_not": ""})
 	return out
 
@@ -2505,7 +2560,7 @@ func _restore_checked(id: String, choices: Dictionary, by_person: bool) -> Dicti
 	var users: Variant = await _in_background(_depending_on.bind(items, _names_of(items), _classes_of(items), index.files.duplicate())) if not items.is_empty() else []
 	if not is_inside_tree():
 		return error_internal("The plugin was stopped")
-	var depending: Array = users if users is Array else []
+	var depending: Array = _with_settings(users, items, settings.map(func(one: Dictionary) -> String: return one["key"])) if users is Array else []
 	var watched: Array = items.map(func(item: Dictionary) -> String: return item["path"]) + depending
 	var loading := _loading(watched)
 	# Which are looked at must not depend on what goes away.
@@ -2579,7 +2634,7 @@ func _restore_checked(id: String, choices: Dictionary, by_person: bool) -> Dicti
 	_compare_loading(watched.filter(func(path: String) -> bool: return not path in skipped), loading, skipped.size(), out)
 	if users == null:
 		out["also_look_at_note"] = NOT_SEARCHED
-	elif not depending.is_empty():
+	if not depending.is_empty():
 		out["also_look_at"] = depending.slice(0, MAX_NAMED)
 		out["also_look_at_note"] = "These files use files that were put back, and were not put back themselves." + _and_more(depending)
 	return success(out)
@@ -3395,7 +3450,54 @@ func files_using(rows: Array) -> Variant:
 			items.append_array(row["parts"])
 	var using: Variant = await _in_background(_depending_on.bind(items, _names_of(items), _classes_of(items), index.files.duplicate())) if not items.is_empty() else []
 	_stage("searched")
-	return using
+	return _with_settings(using, items, rows.map(func(row: Dictionary) -> String: return row["setting"]).filter(func(key: String) -> bool: return not key.is_empty())) if using is Array else null
+
+
+## project.godot does not stay as it is when some of its settings are put back.
+## Then the others are named that need a file, or a uid, that goes away. What the
+## editor has not saved yet is written along, so that counts as well.
+func _with_settings(using: Array, items: Array, restored: Array) -> Array:
+	if restored.is_empty():
+		return using
+	var gone: Array = []
+	var uids: Array = []
+	for item: Dictionary in items:
+		var now: String = item.get("from", item.get("now", ""))
+		var then: String = item.get("to", item.get("base", ""))
+		if then.is_empty():
+			gone.append(item)
+		elif now != then and item["path"].get_extension().to_lower() in ["uid", "import", "tscn", "tres"]:
+			var uid := _uid_in(item["path"], now)
+			if uid != _uid_in(item["path"], then):
+				uids.append(uid)
+	var names := _names_of(gone)
+	for uid: String in uids:
+		if uid.begins_with("uid://"):
+			names.append_array(["\"%s\"" % uid, "\"*%s\"" % uid])
+	# Where the file and the editor differ, either of them may be the newer one.
+	var values := _settings.duplicate()
+	for key: String in _pending_settings():
+		if ProjectSettings.has_setting(key):
+			values[key] = str(values.get(key, "")) + "\n" + var_to_str(ProjectSettings.get_setting(key))
+	var out := using.filter(func(path: String) -> bool: return path != PROJECT_FILE)
+	for key: String in values:
+		if not key in restored and names.any(func(name: String) -> bool: return str(values[key]).contains(name)):
+			out.append(PROJECT_FILE + "#" + key)
+	return out
+
+
+## The uid that a version of a scene, a resource, a .uid or an .import file has.
+func _uid_in(path: String, id: String) -> String:
+	var bytes: Variant = store.files.get_bytes(id) if Snapshot.is_real(id) else null
+	if not bytes is PackedByteArray:
+		return ""
+	match path.get_extension().to_lower():
+		"uid":
+			return (bytes as PackedByteArray).get_string_from_utf8().strip_edges()
+		"import":
+			var config := ConfigFile.new()
+			return str(config.get_value("remap", "uid", "")) if config.parse((bytes as PackedByteArray).get_string_from_utf8()) == OK else ""
+	return _header_uid(bytes)
 
 
 func _and_more(paths: Array) -> String:
@@ -3418,7 +3520,7 @@ func _names_of(items: Array) -> Array:
 			ways = []  # the file stays, and so does its name, but perhaps not its uid
 		var uid := ResourceLoader.get_resource_uid(path) if FileAccess.file_exists(path) else ResourceUID.INVALID_ID
 		if uid != ResourceUID.INVALID_ID:
-			ways.append(ResourceUID.id_to_text(uid))
+			ways.append_array([ResourceUID.id_to_text(uid), "*" + ResourceUID.id_to_text(uid)])
 		for way: String in ways:
 			names.append("\"%s\"" % way)
 			names.append("'%s'" % way)
@@ -3743,15 +3845,16 @@ func _meant(params: Dictionary) -> String:
 const MAX_COMPARED_SCENE := 1024 * 1024
 const ASSEMBLY_NAME := "dotnet/project/assembly_name"
 const MAX_NAMED := 50  # files in an answer
-const MAX_NAMES := 1200
+const MAX_NAMES := 1600  # 8 for a file
 const MAX_SEARCHED := 20000
 const NOT_SEARCHED := "There are too many files to look for others that use these. Such files would stay as they are, so check them: find_broken_references lists what is missing afterwards."
 const NOT_RECORDED := "The log of the checkpoints cannot be written, so a tool cannot take this back. The state from before is in the checkpoint \"%s\": the user can choose it in the MCP Pro panel, tab History, and go back."
 const WHO_TEXT := {"tool": "tool", "editor": "the user, in Godot", "outside": "outside Godot", "both": "tool and somebody else, or not clear"}
+const ORIGIN_TEXT := {"again": "tool, after the user had undone an earlier change", "tool": "tool, put back by the user", "both": "tool and somebody else, put back by the user", "undo": "the user, with an undo in the panel", "other": "not a tool, put back by the user", "mixed": "tool and somebody else, after the user had undone an earlier change", "changed": "not a tool, after the user had undone an earlier change"}
 
 
 func _described(row: Dictionary) -> Dictionary:
-	var out := {"path": row["path"], "change": row["change"], "who": WHO_TEXT[row["who"]]}
+	var out := {"path": row["path"], "change": row["change"], "who": ORIGIN_TEXT.get(row.get("origin", ""), WHO_TEXT[row["who"]])}
 	if not row["to"].is_empty():
 		out["renamed_to"] = row["to"]
 	if not row["tools"].is_empty():
@@ -3761,7 +3864,7 @@ func _described(row: Dictionary) -> Dictionary:
 	elif row["unsaved"] == "tool":
 		out["unsaved"] = "has changes of a tool that are not saved yet"
 	if not row["allowed"]:
-		out["cannot_restore"] = row["why_not"] if not row["can"] else "Only the user can put this back (MCP Pro panel, tab History)."
+		out["cannot_restore"] = row["why_not"] if not row["can"] else ({"": "", "again": "The user undid a change here before. ", "mixed": "The user undid a change here before. ", "changed": "The user undid a change here before. "}.get(row.get("origin", ""), "The user put this version back. ")) + "Only the user can put this back (MCP Pro panel, tab History)."
 	return out
 
 

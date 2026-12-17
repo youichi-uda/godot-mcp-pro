@@ -109,7 +109,7 @@ node /path/to/godot-mcp-pro/server/build/index.js --http
 
 | 環境 | 状況 |
 |---|---|
-| Windows 11、Godot 4.4.1・4.5.1・4.6.2・4.7.2 .NET・4.8 stable | この版で確認（内容は CHANGELOG） |
+| Windows 11、Godot 4.4.1・4.5.1・4.6.2・4.7.2 .NET・4.8 stable | この版で確認（内容は CHANGELOG）。画面を見ての確認は 4.8 と 4.4.1 |
 | Node.js を PATH から外した状態からのセットアップ: Windows 11 | この版で確認（Godot 4.8 との接続まで） |
 | Node.js がない状態からのセットアップ: macOS（Apple シリコン）、Ubuntu x64 | v1.24.0 で確認、この版では未実施（Node.js の取得、setup・doctor・repair・undo、サーバーの起動）。Godot との接続は含みません |
 | macOS と Godot | v1.20.2 のときに 4.7.2 で手作業で確認。**この版では未確認** |

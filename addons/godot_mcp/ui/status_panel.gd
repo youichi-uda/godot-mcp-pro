@@ -5,17 +5,13 @@ var websocket_server: Node = null
 var command_router: Node = null
 
 const MAX_LOG_ENTRIES := 200
-const COLOR_CONNECTED := Color(0.2, 0.9, 0.2)
-const COLOR_DISCONNECTED := Color(0.9, 0.2, 0.2)
-const COLOR_STALE := Color(1.0, 0.7, 0.2)
-const COLOR_SUCCESS := Color(0.6, 1, 0.6)
-const COLOR_ERROR := Color(1, 0.6, 0.6)
-const COLOR_DIM := Color(0.6, 0.6, 0.6)
-
+const PanelColors := preload("res://addons/godot_mcp/ui/panel_colors.gd")
 const HistoryTab := preload("res://addons/godot_mcp/ui/history_tab.gd")
 
 const BASE_PORT := 6505
 const MAX_PORT := 6509
+
+var _colors := PanelColors.on([Color(0.2, 0.2, 0.2)])  # readable in the theme of the editor
 
 # Header
 var _status_icon: Label
@@ -41,7 +37,34 @@ var _tool_checkboxes: Dictionary = {}  # method_name -> CheckBox
 
 
 func _ready() -> void:
+	_colors = PanelColors.of(self)
 	_build_ui()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_THEME_CHANGED and is_node_ready():
+		_on_theme.call_deferred()
+
+
+## The editor can get another theme while it runs.
+func _on_theme() -> void:
+	if not is_inside_tree():
+		return
+	_colors = PanelColors.of(self)
+	for info: Dictionary in _port_labels.values():
+		_color(info["icon"], info["icon"].get_meta("mcp_color"))
+	_color(_status_icon, _status_icon.get_meta("mcp_color"))
+	for entry: Node in _log_container.get_children():
+		for one: Node in entry.get_children():
+			_color(one, one.get_meta("mcp_color"))
+
+
+## Gives a text one of PanelColors.COLORS.
+func _color(control: Control, color: String) -> void:
+	var kind := "default_color" if control is RichTextLabel else "font_color"
+	if control.get_meta("mcp_color", "") != color or control.get_theme_color(kind) != _colors[color]:
+		control.set_meta("mcp_color", color)
+		control.add_theme_color_override(kind, _colors[color])
 
 
 func setup(ws_server: Node, cmd_router: Node = null) -> void:
@@ -96,7 +119,7 @@ func _build_ui() -> void:
 
 	_status_icon = Label.new()
 	_status_icon.text = "●"
-	_status_icon.add_theme_color_override("font_color", COLOR_DISCONNECTED)
+	_color(_status_icon, "bad")
 	header.add_child(_status_icon)
 
 	_status_label = Label.new()
@@ -156,7 +179,7 @@ func _build_activity_tab() -> void:
 	_log_scroll = ScrollContainer.new()
 	_log_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_log_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_log_scroll.custom_minimum_size.y = 80
+	_log_scroll.custom_minimum_size.y = 80 * EditorInterface.get_editor_scale()
 	vbox.add_child(_log_scroll)
 
 	_log_container = VBoxContainer.new()
@@ -175,7 +198,7 @@ func _build_clients_tab() -> void:
 
 		var icon := Label.new()
 		icon.text = "○"
-		icon.add_theme_color_override("font_color", COLOR_DISCONNECTED)
+		_color(icon, "bad")
 		row.add_child(icon)
 
 		var lbl := Label.new()
@@ -214,7 +237,7 @@ func _build_tools_tab() -> void:
 	# Scroll
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.custom_minimum_size.y = 80
+	scroll.custom_minimum_size.y = 80 * EditorInterface.get_editor_scale()
 	vbox.add_child(scroll)
 
 	_tools_container = VBoxContainer.new()
@@ -260,13 +283,13 @@ func _process(_delta: float) -> void:
 				break
 
 	if count > 0:
-		_status_icon.add_theme_color_override("font_color", COLOR_CONNECTED)
+		_color(_status_icon, "good")
 		_status_label.text = " MCP Pro: Connected"
 	elif any_stale:
-		_status_icon.add_theme_color_override("font_color", COLOR_STALE)
+		_color(_status_icon, "warning")
 		_status_label.text = " MCP Pro: ⚠ Reconnecting (stale connection detected)..."
 	else:
-		_status_icon.add_theme_color_override("font_color", COLOR_DISCONNECTED)
+		_color(_status_icon, "bad")
 		_status_label.text = " MCP Pro: Waiting for connection..."
 
 	# Update clients tab
@@ -303,36 +326,36 @@ func _update_clients_tab() -> void:
 					idle_str = "  · idle %.0fs" % idle
 
 			icon.text = "●"
-			icon.add_theme_color_override("font_color", COLOR_CONNECTED)
+			_color(icon, "good")
 			lbl.text = "  Port %d  —  Connected%s%s" % [p, time_str, idle_str]
 		elif is_stale:
 			icon.text = "◐"
-			icon.add_theme_color_override("font_color", COLOR_STALE)
+			_color(icon, "warning")
 			lbl.text = "  Port %d  —  ⚠ Stale (reconnecting)" % p
 		else:
 			icon.text = "○"
-			icon.add_theme_color_override("font_color", COLOR_DISCONNECTED)
+			_color(icon, "bad")
 			lbl.text = "  Port %d  —  Disconnected" % p
 
 
 # --- Activity callbacks ---
 
 func _on_client_connected() -> void:
-	_add_log("Client connected", COLOR_CONNECTED)
+	_add_log("Client connected", "good")
 
 
 func _on_client_disconnected() -> void:
-	_add_log("Client disconnected", COLOR_DISCONNECTED)
+	_add_log("Client disconnected", "bad")
 
 
 func _on_command_executed(method: String, ok: bool) -> void:
-	var color := COLOR_SUCCESS if ok else COLOR_ERROR
+	var color := "good" if ok else "bad"
 	var status_icon := "OK" if ok else "ERR"
 	_add_log("[%s] %s" % [status_icon, method], color)
 
 
 func _on_command_completed(method: String, ok: bool, response: String, source_port: int) -> void:
-	var color := COLOR_SUCCESS if ok else COLOR_ERROR
+	var color := "good" if ok else "bad"
 	var status_icon := "OK" if ok else "ERR"
 	_add_log("[%s] %s (port %d)" % [status_icon, method, source_port], color, response)
 
@@ -348,7 +371,7 @@ func _on_show_details_toggled(on: bool) -> void:
 			entry.get_child(1).visible = on
 
 
-func _add_log(text: String, color: Color = Color.WHITE, response: String = "") -> void:
+func _add_log(text: String, color: String = "dim", response: String = "") -> void:
 	if _log_container == null:
 		return
 
@@ -358,8 +381,8 @@ func _add_log(text: String, color: Color = Color.WHITE, response: String = "") -
 	var label := Label.new()
 	var time_str := Time.get_time_string_from_system()
 	label.text = "[%s] %s" % [time_str, text]
-	label.add_theme_color_override("font_color", color)
-	label.add_theme_font_size_override("font_size", 12)
+	_color(label, color)
+	label.add_theme_font_size_override("font_size", int(12 * EditorInterface.get_editor_scale()))
 	entry.add_child(label)
 
 	if not response.is_empty():
@@ -370,8 +393,8 @@ func _add_log(text: String, color: Color = Color.WHITE, response: String = "") -
 		detail.text = preview
 		detail.fit_content = true
 		detail.scroll_active = false
-		detail.add_theme_color_override("default_color", COLOR_DIM)
-		detail.add_theme_font_size_override("normal_font_size", 11)
+		_color(detail, "dim")
+		detail.add_theme_font_size_override("normal_font_size", int(11 * EditorInterface.get_editor_scale()))
 		detail.custom_minimum_size.y = 0
 		detail.visible = _show_details_check.button_pressed if _show_details_check else false
 		entry.add_child(detail)

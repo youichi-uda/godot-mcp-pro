@@ -49,9 +49,10 @@ downloaded when you install it. What is inside is listed in
 packages the MCP SDK brings along and the server never loads, and the tools it
 is built and tested with.
 
-State on 15 December 2026, for 1.24:
+State on 17 December 2026, for 1.25 (the packages are the same as in 1.24;
+`npm audit` lists nothing new):
 
-- Updated because they are in the server: the MCP SDK (no limit on the size of a
+- Updated in 1.24 because they are in the server: the MCP SDK (no limit on the size of a
   request, relevant with `--http`), `ws` (a local program could exhaust the
   memory of the server), `zod`, `fast-uri` and `@hono/node-server`.
 - The two critical entries (`cross-spawn`, `proxy-addr`) were never in it. They
