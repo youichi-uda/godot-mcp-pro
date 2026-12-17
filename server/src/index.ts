@@ -24,10 +24,12 @@ const explicitPort = process.env.GODOT_MCP_PORT;
 // Optional: how long a tool call waits for the editor to dial in before
 // failing with "not connected" (default 0 = fail at once).
 const connectWaitMs = parseInt(process.env.GODOT_MCP_CONNECT_WAIT_MS || "0", 10);
+// The first call of an AI client often comes before the editor has found this server.
+const startWaitMs = process.env.GODOT_MCP_CONNECT_WAIT_MS ? 0 : 5000;
 const godot = new GodotConnection(
   parseInt(explicitPort || "6505"),
   !!explicitPort,
-  { connectWaitMs: Number.isFinite(connectWaitMs) ? connectWaitMs : 0 }
+  { connectWaitMs: Number.isFinite(connectWaitMs) ? connectWaitMs : 0, startWaitMs }
 );
 
 /** One MCP server for one client; they share the connection to Godot. */

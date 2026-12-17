@@ -31,6 +31,10 @@ const WHO_BACK_HINT := {
 	"changed": "You or another program changed this, after you had undone an earlier change of it.",
 }
 const NARROW := 900  # below this width (at 100%) everything is one below the other
+## The panel opens as low as it can be, and then the list had two lines. It asks
+## for up to MORE when the window is higher than ROOM (both at 100%).
+const ROOM := 750
+const MORE := 110
 const CHANGE := {"created": "new", "modified": "changed", "deleted": "deleted", "renamed": "renamed", "unsaved": "not saved"}
 const BY := {"auto": "started by itself", "ai": "made by the AI", "person": "made by you", "restore": "before an undo"}
 
@@ -53,6 +57,7 @@ var _delete: Button
 var _title: Label
 var _select_tools: Button
 var _select_outside: Button
+var _select_none: Button
 var _refresh: Button
 var _undo: Button
 var _rows_tree: Tree
@@ -73,21 +78,29 @@ var _shown := {}  # {id, choices}: what the question on the screen is about
 var _git_changed := false
 var _wanted := 0  # number of the last load; an older one that ends later is dropped
 var _busy := false
+## Somebody marked or unmarked something by hand. New rows are not marked then.
+var _picked := false
+var _later: Timer  # runs when a tool changed something since the list was loaded
 var _message := {}  # {text, warning, undo_id}: the result of the last action
 
 
 func setup(node: Node) -> void:
-	if is_instance_valid(checkpoints) and checkpoints.changed.is_connected(_on_changed):
-		checkpoints.changed.disconnect(_on_changed)
+	_let_go()
 	checkpoints = node
 	if is_instance_valid(checkpoints):
 		checkpoints.changed.connect(_on_changed)
+		checkpoints.tool_ended.connect(_on_tool_ended)
 	_on_changed()
 
 
 func _exit_tree() -> void:
+	_let_go()
+
+
+func _let_go() -> void:
 	if is_instance_valid(checkpoints) and checkpoints.changed.is_connected(_on_changed):
 		checkpoints.changed.disconnect(_on_changed)
+		checkpoints.tool_ended.disconnect(_on_tool_ended)
 
 
 func _ready() -> void:
@@ -96,6 +109,7 @@ func _ready() -> void:
 	_build()
 	visibility_changed.connect(_on_visible)
 	resized.connect(_arrange)
+	EditorInterface.get_base_control().resized.connect(_arrange)
 	_body.minimum_size_changed.connect(_arrange)
 	_arrange()
 	_on_theme()
@@ -171,7 +185,9 @@ func _arrange() -> void:
 	# With everything one below the other the tab is scrolled anyway.
 	_rows_tree.custom_minimum_size.y = (150 if narrow else 80) * scale
 	_diff.custom_minimum_size.y = (110 if narrow else 60) * scale
-	_scroll.custom_minimum_size.y = minf(_body.get_combined_minimum_size().y, (130 if narrow else 160) * scale)
+	var more := clampf(EditorInterface.get_base_control().size.y / scale - ROOM, 0, MORE)
+	var wanted := minf(_body.get_combined_minimum_size().y, (130 + more if narrow else 160) * scale)
+	_scroll.custom_minimum_size.y = wanted if narrow or more == 0 else (160 + more) * scale
 
 
 func _build() -> void:
@@ -192,7 +208,14 @@ func _build() -> void:
 	_auto.toggled.connect(_on_auto_toggled)
 	top.add_child(_auto)
 	_spacer(top)
+	_later = Timer.new()
+	_later.one_shot = true
+	_later.wait_time = 1.5  # looking at the files takes a moment: not after each of many tools
+	_later.timeout.connect(_on_later)
+	add_child(_later)
 	_used = Label.new()
+	_used.mouse_filter = Control.MOUSE_FILTER_STOP  # else it has no tooltip
+	_used.tooltip_text = "The space that the copies in res://.godot_mcp/ take. They are made before the first change, so there are some even when nothing has changed."
 	top.add_child(_used)
 	_new = _button(top, "New checkpoint", "The project as it is now becomes a point to go back to. Nothing is saved or changed.", _on_new)
 
@@ -237,8 +260,9 @@ func _build() -> void:
 	_refresh = _button(bar, "Refresh", "Looks at the files again.", _on_refresh)
 	_select_tools = _button(bar, "Select AI tools' changes", "Everything that only AI tools changed.", _on_select_tools)
 	_select_outside = _button(bar, "Also outside Godot", "Also selects what was changed outside Godot, e.g. by an AI that writes files by itself. Your own changes in other programs are among them: look through the list.", _on_select_outside)
+	_select_none = _button(bar, "Select none", "Nothing is marked any more. Then mark only what you want to undo.", _on_select_none)
 	_undo = _button(bar, "Undo selected…", "Shows what will happen first.", _on_undo)
-	for button: Button in [_refresh, _select_tools, _select_outside, _undo]:
+	for button: Button in [_refresh, _select_tools, _select_outside, _select_none, _undo]:
 		button.size_flags_vertical = Control.SIZE_SHRINK_BEGIN  # the title can have two lines
 
 	var panes := SplitContainer.new()  # vertical when it is narrow: _arrange()
@@ -305,6 +329,25 @@ func _on_visible() -> void:
 		_on_refresh()
 
 
+func _on_tool_ended() -> void:
+	if is_visible_in_tree():
+		_later.start()
+
+
+## The list follows the tools by itself, unless somebody is reading it or has
+## marked something: then it only says that it is old.
+func _on_later() -> void:
+	if not is_visible_in_tree() or not is_instance_valid(checkpoints):
+		return  # it is loaded when it is shown
+	if _busy or _asking or _confirm.visible or not checkpoints._busy().is_empty():
+		_later.start()
+	elif _selected_path().is_empty() and not _picked:
+		_load_rows()
+	else:
+		_refresh.text = "Refresh (changed)"
+		_refresh.add_theme_color_override("font_color", _colors["warning"])
+
+
 func _on_refresh() -> void:
 	if _busy:
 		return
@@ -326,6 +369,7 @@ func _show_state() -> void:
 	var infos: Dictionary = checkpoints.store.infos
 	var ids: Array = checkpoints.store.ids()
 	if not _selected in ids:
+		_picked = false
 		var main: Array = ids.filter(func(id: String) -> bool: return infos[id].get("by") != "restore")
 		var next: String = checkpoints.current if checkpoints.current in ids else str((main + ids + [""])[0])
 		_selected = next
@@ -342,7 +386,7 @@ func _show_state() -> void:
 		var item := _list.create_item(root)
 		var time := Time.get_datetime_string_from_unix_time(int(info.get("created", 0)) + offset, true)
 		item.set_metadata(0, id)
-		item.set_text(0, ("● " if id == checkpoints.current else "") + str(info.get("name", id)))
+		item.set_text(0, ("● " if id == checkpoints.current else "") + _short(str(info.get("name", id))))
 		item.set_text(1, time.get_slice(" ", 1).left(5) if time.begins_with(today) else time.substr(5, 11))
 		var hint := "%s\n%s, %s\n%s, %s" % [info.get("name", id), time, BY.get(info.get("by", ""), ""), _count(int(info.get("files", 0)), "file"), String.humanize_size(int(info.get("bytes", 0)))]
 		if int(info.get("not_kept", 0)) > 0:
@@ -358,6 +402,11 @@ func _show_state() -> void:
 	_used.text = "Copies: %s" % String.humanize_size(checkpoints.store.files.used) if checkpoints.store.files.used > 0 else ""
 	_show_notice()
 	_show_buttons()
+
+
+## The list is narrow, and what tells them apart is at the end of these names.
+func _short(title: String) -> String:
+	return title.replace(checkpoints.UNDOING, "Undo: ").replace(checkpoints.TAKING_BACK, "Taken back: ")
 
 
 func _show_notice() -> void:
@@ -385,7 +434,7 @@ func _show_notice() -> void:
 		text = _message["text"]
 		warning = _message["warning"]
 		if checkpoints.store.infos.has(_message["undo_id"]):
-			_button(_notice_buttons, "Take the undo back…", "Shows what will happen first.", _on_take_back)
+			_button(_notice_buttons, "Take the undo back…" if not _message.get("back", false) else "Undo again…", "Shows what will happen first.", _on_take_back)
 		_button(_notice_buttons, "Close", "", func() -> void:
 			_message = {}
 			_show_state())
@@ -414,6 +463,7 @@ func _show_buttons() -> void:
 	_select_outside.disabled = not ready
 	# After a change of branch these are Git's files, not somebody's work.
 	_select_outside.visible = not _git_changed and _rows.values().any(_is_outside)
+	_select_none.disabled = not ready or chosen == 0
 	_undo.disabled = not ready or chosen == 0
 	_undo.text = "Undo %d selected…" % chosen if chosen > 0 else "Undo selected…"
 	for button: Node in _notice_buttons.get_children():
@@ -427,6 +477,9 @@ func _load_rows() -> void:
 	_wanted += 1
 	var mine := _wanted
 	var id := _selected
+	_later.stop()
+	_refresh.text = "Refresh"
+	_refresh.remove_theme_color_override("font_color")
 	_set_title("Looking at the files…")
 	var found: Dictionary = await checkpoints.changes_since(id)
 	if mine != _wanted or not is_inside_tree() or id != _selected:
@@ -447,7 +500,7 @@ func _load_rows() -> void:
 			if known.has(path) and checkpoints.signature(known[path]) == checkpoints.signature(row) and known[path]["who"] == row["who"]:
 				_choices[path] = before.get(path, KEEP)
 			else:
-				_choices[path] = RESTORE if row["allowed"] else KEEP
+				_choices[path] = RESTORE if row["allowed"] and not _picked else KEEP
 		var title := "%s since \"%s\"" % [_count(_rows.size(), "change"), checkpoints.store.infos.get(id, {}).get("name", id)]
 		if not found.get("incomplete", []).is_empty():
 			title += " — could not read: " + ", ".join(PackedStringArray(found["incomplete"]))
@@ -585,6 +638,7 @@ func _on_checkpoint_selected() -> void:
 	if item == null or _busy or str(item.get_metadata(0)) == _selected:
 		return
 	_selected = str(item.get_metadata(0))
+	_picked = false
 	_rows = {}
 	_choices = {}
 	_git_changed = false
@@ -598,6 +652,7 @@ func _on_checked() -> void:
 	if item == null:
 		return
 	var path := str(item.get_metadata(0))
+	_picked = true
 	_choices[path] = _back(_rows[path]) if item.is_checked(0) and _rows[path]["can"] else KEEP
 	item.select(1)
 	_show_row()
@@ -608,6 +663,7 @@ func _on_choice(index: int) -> void:
 	var path := _selected_path()
 	if not _rows.has(path):
 		return
+	_picked = true
 	_choices[path] = _choice.get_item_metadata(index)
 	_rows_tree.get_selected().set_checked(0, _choices[path] != KEEP)
 	_show_difference_for(_rows[path])
@@ -624,6 +680,7 @@ func _is_of_tools(row: Dictionary) -> bool:
 
 
 func _on_select_tools() -> void:
+	_picked = false
 	for path: String in _rows:
 		_choices[path] = _back(_rows[path]) if _is_of_tools(_rows[path]) else KEEP
 	_show_rows()
@@ -631,9 +688,18 @@ func _on_select_tools() -> void:
 
 
 func _on_select_outside() -> void:
+	_picked = true
 	for path: String in _rows:
 		if _is_outside(_rows[path]) and _choices[path] == KEEP:
 			_choices[path] = RESTORE
+	_show_rows()
+	_show_buttons()
+
+
+func _on_select_none() -> void:
+	_picked = true
+	for path: String in _rows:
+		_choices[path] = KEEP
 	_show_rows()
 	_show_buttons()
 
@@ -655,6 +721,7 @@ func _on_new() -> void:
 		return
 	if made.has("id"):
 		_selected = made["id"]
+		_picked = false
 		_rows = {}
 		_choices = {}
 		_message = {}
@@ -687,6 +754,7 @@ func _on_delete_confirmed() -> void:
 
 func _on_take_back() -> void:
 	_selected = _message["undo_id"]
+	_picked = true  # what the undo wrote, and nothing else
 	_rows = {}
 	_choices = {}
 	_show_state()
@@ -727,11 +795,13 @@ func _on_undo() -> void:
 		groups[group].append(_name_of(row))
 		scenes = scenes or row["setting"].is_empty()
 	_confirm_text.clear()
+	var chosen: Array = _rows.values().filter(func(row: Dictionary) -> bool: return _choices[row["path"]] != KEEP)
+	var back: bool = checkpoints.takes_undo_back(_selected, chosen)
 	var headings := {
 		"both": "CAREFUL: changed by AI tools AND by somebody else, perhaps you. ALL these changes go away, not only those of the AI tools:",
 		"unsaved": "CAREFUL: these have unsaved changes of yours in the editor. Your changes go away, too:",
 		"other": "CAREFUL: changed by you or outside Godot, not by AI tools. These changes go away:",
-		"undo": "Put back by you with an earlier undo. That undo is taken back:",
+		"undo": "Put back by you when you took an undo back. They are undone again:" if checkpoints.undoes_again(_selected, chosen) else "Put back by you with an earlier undo. That undo is taken back:",
 		"merge": "Only the AI tools' changes are taken out:",
 		"back": "Changed by AI tools, undone, and put back by you:",
 		"tool": "Changed by AI tools:",
@@ -770,6 +840,9 @@ func _on_undo() -> void:
 	if scenes:
 		_confirm_text.add_text("Open scenes and scripts are loaded again: Ctrl+Z does not go further back in them.\n")
 	_shown = asked
+	_shown["back"] = back
+	_confirm.title = "Take the undo back?" if _shown["back"] else "Undo these changes?"
+	_confirm.ok_button_text = "Take it back" if _shown["back"] else "Undo"
 	_confirm.popup_centered()
 
 
@@ -792,6 +865,7 @@ func _on_confirmed() -> void:
 		return
 	# Not what the list says by now: it may have been loaded again meanwhile.
 	var shown := _shown
+	var back: bool = shown.get("back", false)
 	_shown = {}
 	_busy = true
 	_wanted += 1
@@ -804,8 +878,11 @@ func _on_confirmed() -> void:
 	if answer.has("error"):
 		_tell(_text_of_error(answer), true)
 	else:
+		# What was marked by hand is done. What was left out by hand still is.
+		_picked = _picked and _rows.values().any(func(row: Dictionary) -> bool: return row["allowed"] and _choices[row["path"]] == KEEP)
 		var result: Dictionary = answer["result"]
-		var text := "Done: %s undone." % _count(result.get("restored", []).size(), "change")
+		var number := _count(result.get("restored", []).size(), "change")
+		var text := ("Done: the undo is taken back (%s)." if back else "Done: %s undone.") % number
 		var broken: Array = result.get("broken_now", [])
 		if not broken.is_empty():
 			text += "\nThese files no longer load: " + ", ".join(PackedStringArray(broken.map(func(one: Variant) -> String: return str(one))))
@@ -815,7 +892,7 @@ func _on_confirmed() -> void:
 			text += "\n" + note.replace("The user", "You").replace("the files in still_open", ", ".join(PackedStringArray(result.get("still_open", []))))
 		if result.has("warning"):
 			text += "\n" + result["warning"].replace("the user can", "you can").replace("in the MCP Pro panel, tab History,", "in this list")
-		_tell(text, not broken.is_empty() or result.has("notes") or result.has("warning"), result.get("undo_id", ""))
+		_tell(text, not broken.is_empty() or result.has("notes") or result.has("warning"), result.get("undo_id", ""), back)
 	_scroll.scroll_vertical = 0  # what happened is said at the top
 	_show_state()
 	_load_rows()
@@ -839,8 +916,8 @@ func _on_finish(go_on: bool) -> void:
 	_load_rows()
 
 
-func _tell(text: String, warning: bool, undo_id: String = "") -> void:
-	_message = {"text": text, "warning": warning, "undo_id": undo_id}
+func _tell(text: String, warning: bool, undo_id: String = "", back := false) -> void:
+	_message = {"text": text, "warning": warning, "undo_id": undo_id, "back": back}
 
 
 func _text_of_error(answer: Dictionary) -> String:

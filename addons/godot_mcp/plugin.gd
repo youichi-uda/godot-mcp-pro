@@ -306,6 +306,15 @@ func _remove_autoloads() -> void:
 	for entry: Array in _MCP_AUTOLOADS:
 		wanted_by_key[entry[0]] = entry[1]
 
+	# Before 4.6 Godot crashes when it hears of this while SceneTree.quit() or
+	# --quit-after ends it: its windows are already out of the tree. The timer only runs when the editor stays open
+	# (the plugin was switched off), and then it is told.
+	var settings := Engine.get_singleton("ProjectSettings")
+	var silence := not settings.is_blocking_signals()
+	if silence:
+		settings.set_block_signals(true)
+		get_tree().create_timer(0.01).timeout.connect(settings.emit_signal.bind("settings_changed"))
+
 	for key: String in _session_injected_autoloads:
 		if not ProjectSettings.has_setting(key):
 			continue
@@ -321,6 +330,8 @@ func _remove_autoloads() -> void:
 	_write_injected_marker([])
 	if changed:
 		BaseCommand.save_project_file()
+	if silence:
+		settings.set_block_signals.call_deferred(false)  # after what is waiting to be sent
 
 
 func _manages_autoloads() -> bool:

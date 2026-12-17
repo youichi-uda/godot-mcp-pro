@@ -3,6 +3,7 @@ extends "res://addons/godot_mcp/commands/base_command.gd"
 
 const RuntimeCommands := preload("res://addons/godot_mcp/commands/runtime_commands.gd")
 const LintCommands := preload("res://addons/godot_mcp/commands/gdscript_lint_commands.gd")
+const CodeLines := preload("res://addons/godot_mcp/utils/code_lines.gd")
 
 
 func get_commands() -> Dictionary:
@@ -255,6 +256,10 @@ func _get_game_screenshot(params: Dictionary) -> Dictionary:
 	if not ei.is_playing_scene():
 		return error(-32000, "No scene is currently playing", {"suggestion": "Use play_scene first"})
 
+	# A halted game draws nothing, however long this waits.
+	if is_debugger_paused():
+		return await _no_screenshot_while_halted()
+
 	# Communicate with the game process via file system
 	var user_dir := get_game_user_dir()
 	var request_path := user_dir + "/mcp_screenshot_request"
@@ -270,20 +275,34 @@ func _get_game_screenshot(params: Dictionary) -> Dictionary:
 	if write_file_atomic(request_path, JSON.stringify({"editor_pid": OS.get_process_id()})) != OK:
 		return error_internal("Could not create screenshot request file")
 
-	# Poll for the screenshot file (max 3 seconds, 0.1s interval)
-	var attempts := 30
+	# Poll for the screenshot file (max 3 seconds, 0.1s interval). A game that has
+	# not read the request may still be loading: it gets more time.
+	var attempts := 100
+	var halted := false
 	while attempts > 0:
 		await get_tree().create_timer(0.1).timeout
-		if FileAccess.file_exists(screenshot_path):
+		if FileAccess.file_exists(screenshot_path) or not ei.is_playing_scene():
+			break
+		halted = is_debugger_paused()
+		if halted:
 			break
 		attempts -= 1
+		if not FileAccess.file_exists(request_path):
+			attempts = mini(attempts, 30)
 
 	if not FileAccess.file_exists(screenshot_path):
+		# Did the game read the request, and then make no picture?
+		var was_read := not FileAccess.file_exists(request_path)
 		# Clean up request file if it still exists
-		if FileAccess.file_exists(request_path):
+		if not was_read:
 			DirAccess.remove_absolute(request_path)
-		return error(-32000, "Screenshot timed out", {
-			"suggestion": "Ensure the game is running and MCPScreenshot autoload is active",
+		if not ei.is_playing_scene():
+			return error(-32000, "No screenshot: the game has stopped", {"game_running": false, "suggestion": "get_output_log and get_editor_errors may say why. Call play_scene to start it again."})
+		if halted:
+			return await _no_screenshot_while_halted()
+		return error(-32000, "Screenshot timed out: the game runs, but %s" % ("made no picture (a game without a window has none)" if was_read else "did not react within 10 seconds"), {
+			"game_running": true,
+			"suggestion": "Ensure the game is running and MCPScreenshot autoload is active" if was_read else "It may still be loading, or be busy in a long loop: try again in a few seconds. If that does not help, see get_editor_errors, and ensure the MCPScreenshot autoload is active.",
 		})
 
 	# Load the PNG file
@@ -318,6 +337,18 @@ func _get_game_screenshot(params: Dictionary) -> Dictionary:
 		"height": image.get_height(),
 		"format": "png",
 	})
+
+
+func _no_screenshot_while_halted() -> Dictionary:
+	var stop := where_game_is_halted()
+	if not stop.has("file"):  # that comes a moment after the stop
+		await get_tree().create_timer(0.3).timeout
+		var later := where_game_is_halted()
+		if not later.is_empty():
+			stop = later
+	if stop.is_empty():
+		return error(-32000, "No screenshot: the debugger had stopped the game just now, and it goes on again", {"suggestion": "Try again."})
+	return error_game_halted("No screenshot", stop)
 
 
 func _resolve_save_path(path: String) -> String:
@@ -550,8 +581,9 @@ func _contains_any(value: String, needles: Array[String]) -> bool:
 func _indent_code(code: String) -> String:
 	var lines := code.split("\n")
 	var indented: PackedStringArray = []
-	for line in lines:
-		indented.append("\t" + line)
+	var in_text := CodeLines.begin_in_text(code)
+	for i in lines.size():
+		indented.append(lines[i] if in_text[i] else "\t" + lines[i])
 	return "\n".join(indented)
 
 
@@ -928,7 +960,15 @@ func _set_editor_camera(params: Dictionary) -> Dictionary:
 	}
 	if not stays:
 		payload["warning"] = "The editor moves this camera at the same time (it was asked for %s). This is where it is now; call again when the view is still." % wanted.origin
+	elif not _is_view_shown(cam):
+		payload["warning"] = "The 3D view is not shown now, and Godot puts its camera back to the old place when it is shown again. Call show_editor_dock with \"3D\" first, then this again."
 	return success(payload)
+
+
+## A view that is hidden does not follow the camera.
+func _is_view_shown(cam: Camera3D) -> bool:
+	var container := cam.get_viewport().get_parent() as Control
+	return container == null or container.is_visible_in_tree()
 
 
 ## The editor has its own idea of where its camera is. When the camera is moved

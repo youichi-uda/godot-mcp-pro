@@ -42,6 +42,8 @@ const MAX_DIFF_BYTES := 2 * 1024 * 1024
 
 ## Something in the list of checkpoints or in the state changed (for the panel).
 signal changed
+## A tool that can change something has ended (for the list in the panel).
+signal tool_ended
 
 var store := CheckpointStore.new()
 var index := Snapshot.new(store.files)
@@ -952,6 +954,7 @@ func after(ticket: Dictionary, answer: Variant) -> void:
 			_look_again(edited)
 	_forget_saved_scenes()
 	changed.emit()
+	tool_ended.emit()
 
 
 ## The files that a tool wrote and that could not be copied. They are still its
@@ -2491,6 +2494,8 @@ func restore(id: String, choices: Dictionary, by_person: bool) -> Dictionary:
 		store.held = {}
 	if is_inside_tree():
 		changed.emit()
+		if not by_person and result.has("result"):
+			tool_ended.emit()  # after() does not see this tool: it makes its own copy
 	return result
 
 
@@ -2566,7 +2571,7 @@ func _restore_checked(id: String, choices: Dictionary, by_person: bool) -> Dicti
 	# Which are looked at must not depend on what goes away.
 	var skipped := _that_load(watched).slice(MAX_LOADED)
 
-	var snapshot := await begin("Before undoing: %s" % store.infos[id].get("name", id), "restore")
+	var snapshot := await begin(_name_of_restore(rows, takes_undo_back(id, rows)), "restore")
 	if snapshot.has("error"):
 		return snapshot
 	var before_id: String = snapshot["id"]
@@ -2638,6 +2643,31 @@ func _restore_checked(id: String, choices: Dictionary, by_person: bool) -> Dicti
 		out["also_look_at"] = depending.slice(0, MAX_NAMED)
 		out["also_look_at_note"] = "These files use files that were put back, and were not put back themselves." + _and_more(depending)
 	return success(out)
+
+
+const UNDOING := "Before undoing: "
+const TAKING_BACK := "Before taking an undo back: "
+
+
+## Does going back to this checkpoint with these rows only take back what a person
+## undid? Not from the state before that was done: there it undoes once more.
+func takes_undo_back(id: String, rows: Array) -> bool:
+	return not rows.is_empty() and not undoes_again(id, rows) and rows.all(func(row: Dictionary) -> bool: return row.get("origin") == "undo")
+
+
+## Is this the state before an undo was taken back, and is some of that undone again?
+func undoes_again(id: String, rows: Array) -> bool:
+	if not str(store.infos.get(id, {}).get("name", "")).begins_with(TAKING_BACK):
+		return false
+	# What was typed since and not saved goes with it.
+	return not only_from_restore(rows.map(func(row: Dictionary) -> Dictionary: return row.merged({"unsaved": ""}, true)), id).is_empty()
+
+
+## The name of the checkpoint that a restore makes. It says what was put back:
+## with the name of the other checkpoint they all looked the same, and grew.
+func _name_of_restore(rows: Array, is_back: bool) -> String:
+	var first: String = rows[0]["setting"].get_file() if not rows[0]["setting"].is_empty() else rows[0]["path"].get_file()
+	return (TAKING_BACK if is_back else UNDOING) + first + (" and %d more" % (rows.size() - 1) if rows.size() > 1 else "")
 
 
 ## What the script editor shows: {path: text}

@@ -730,7 +730,9 @@ func _send_game_command_locked(command: String, params: Dictionary, timeout_sec:
 				DirAccess.remove_absolute(request_path)
 			return error(-32000, "Game stopped during command execution")
 
+	var halted := {}
 	if not _own_response_ready(response_path):
+		halted = where_game_is_halted()
 		# Try to auto-resume the debugger (runtime error may have paused the
 		# game), with a fixed 2 s of wall-clock grace.
 		if ei.is_playing_scene():
@@ -746,7 +748,7 @@ func _send_game_command_locked(command: String, params: Dictionary, timeout_sec:
 	if not _own_response_ready(response_path):
 		if FileAccess.file_exists(request_path):
 			DirAccess.remove_absolute(request_path)
-		return build_timeout_error(timeout_sec)
+		return build_timeout_error(timeout_sec, halted)
 
 	# Read response
 	var file := FileAccess.open(response_path, FileAccess.READ)
@@ -771,6 +773,12 @@ func _send_game_command_locked(command: String, params: Dictionary, timeout_sec:
 	parsed.erase("request_id")
 
 	if parsed.has("error"):
+		if not halted.is_empty():
+			# The answer alone ("expired") does not say why it came so late.
+			return error(-32000, "%s. The debugger had stopped the game (%s). It was told to go on." % [str(parsed["error"]).trim_suffix("."), describe_stop(halted)], {
+				"stopped_at": halted,
+				"suggestion": "Try again. If it stops again, fix the script, then call stop_scene and play_scene.",
+			})
 		return error(-32000, str(parsed["error"]))
 
 	return success(parsed)
@@ -1284,6 +1292,38 @@ func collect_debugger_errors(max_errors: int = 10) -> Array:
 	return out
 
 
+## Where the debugger holds the game: {reason, file, function, line}, {} while it
+## runs. "reason" alone when the place is not known (yet).
+func where_game_is_halted() -> Dictionary:
+	if not is_debugger_paused():
+		return {}
+	# Not preloaded: that script extends this one.
+	var stop: Dictionary = load("res://addons/godot_mcp/commands/runtime_commands.gd").read_stop(_find_script_editor_debugger())
+	stop.erase("frames")
+	if str(stop.get("reason", "")).is_empty():
+		stop["reason"] = "a script error or a breakpoint"
+	return stop
+
+
+func describe_stop(stop: Dictionary) -> String:
+	var text := str(stop["reason"]).trim_suffix(".")
+	if not str(stop.get("file", "")).is_empty():
+		text += ", at %s:%d" % [stop["file"], stop["line"]]
+		if not str(stop.get("function", "")).is_empty():
+			text += " in %s()" % stop["function"]
+	return text
+
+
+## The answer when the debugger holds the game, so that it cannot do `what`.
+func error_game_halted(what: String, stop: Dictionary) -> Dictionary:
+	var data := {"game_running": true, "debugger_paused": true, "stopped_at": stop}
+	var runtime_errors := collect_debugger_errors(10)
+	if not runtime_errors.is_empty():
+		data["runtime_errors"] = runtime_errors
+	data["suggestion"] = "This is not a connection problem. Fix the script, then call stop_scene and play_scene. get_editor_errors has the full list. At a breakpoint, the person at the editor can press Continue."
+	return error(-32000, "%s: the debugger has stopped the game (%s)" % [what, describe_stop(stop)], data)
+
+
 ## Press the debugger "Continue" button to resume a paused game process.
 func try_debugger_continue() -> void:
 	var btn := _find_debugger_continue_button()
@@ -1296,7 +1336,8 @@ func try_debugger_continue() -> void:
 ## Distinguishes "game not running" from "game running but unresponsive
 ## (likely paused by a runtime error / breakpoint)" so callers aren't misled
 ## into thinking the MCP connection is dead or the autoload is missing.
-func build_timeout_error(timeout_sec: float) -> Dictionary:
+## halted: where the debugger held it before it was told to go on.
+func build_timeout_error(timeout_sec: float, halted: Dictionary = {}) -> Dictionary:
 	# Re-check play state at the moment we give up.
 	if not get_editor().is_playing_scene():
 		return error(
@@ -1317,11 +1358,13 @@ func build_timeout_error(timeout_sec: float) -> Dictionary:
 	}
 	if not runtime_errors.is_empty():
 		data["runtime_errors"] = runtime_errors
+	if not halted.is_empty():
+		data["stopped_at"] = halted
 
 	var msg: String
-	if paused or not runtime_errors.is_empty():
+	if paused or not halted.is_empty() or not runtime_errors.is_empty():
 		msg = ("Game command timed out after %.1fs, but the game IS running. " % timeout_sec) \
-			+ "A runtime/script error paused the scene, so it could not respond to the command."
+			+ ("A runtime/script error paused the scene, so it could not respond to the command." if halted.is_empty() else "The debugger had stopped it (%s), so it could not respond to the command." % describe_stop(halted))
 		data["suggestion"] = "This is NOT a connection or autoload problem. Fix the error in 'runtime_errors' " \
 			+ "(or call get_editor_errors for the full list), then retry. The debugger was auto-resumed; " \
 			+ "if errors persist, call stop_scene then play_scene to restart cleanly."

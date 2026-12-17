@@ -38,6 +38,9 @@ var _tool_checkboxes: Dictionary = {}  # method_name -> CheckBox
 
 func _ready() -> void:
 	_colors = PanelColors.of(self)
+	# The panel is in English. Godot would translate the few words that its own
+	# editor uses as well ("History" even into the name of another dock).
+	auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	_build_ui()
 
 

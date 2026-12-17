@@ -111,8 +111,8 @@ There is no authentication: whoever can reach that address can control the open 
 
 | Platform | Status |
 |---|---|
-| Windows 11, Godot 4.4.1, 4.5.1, 4.6.2, 4.7.2 .NET, 4.8 stable | Verified for this version (see CHANGELOG for what was run). The editor on a screen: 4.8 and 4.4.1 |
-| Setup without Node.js in the PATH: Windows 11 | Verified for this version, up to the connection with Godot 4.8 |
+| Windows 11, Godot 4.4.1, 4.5.1, 4.6.2, 4.7.2 .NET, 4.8 stable | Verified for this version (see CHANGELOG for what was run). The panel was looked at on 4.8 |
+| Setup without Node.js in the PATH: Windows 11 | Verified for this version, up to the connection with Godot 4.4.1, 4.5.1, 4.6.2 and 4.8 |
 | Setup without Node.js: macOS on Apple silicon, Ubuntu x64 | Verified with v1.24.0, not repeated for this version: fetching Node.js, setup, doctor, repair, undo, server start. Not with Godot |
 | macOS with Godot | 4.7.2 with v1.20.2, by hand. **Not repeated for this version** |
 | Ubuntu 26.04 with Godot | 4.7.2 (X11) with v1.20.x, 250-step live test. **Not repeated for this version** |

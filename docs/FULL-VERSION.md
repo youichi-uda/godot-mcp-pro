@@ -33,7 +33,7 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 
 **Platforms:** Windows 11 is tested for every version. 1.25 was not tested on macOS or Linux. There, the setup was last tested with v1.24 (Apple silicon and Ubuntu x64), and the work with a Godot editor with v1.20 (macOS and Ubuntu 26.04, Godot 4.7.2). See [INSTALL.md](../INSTALL.md#tested-on).
 
-**Godot versions:** 4.4 or later. 1.25 was tested on 4.4.1, 4.5.1, 4.6.2 and **4.8 stable**, and on 4.7.2 .NET. C# was tested on Godot .NET 4.7.2; on .NET 4.4.1 it was last tested with v1.24, on .NET 4.8 with v1.23. A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
+**Godot versions:** 4.4 or later. 1.25.1 was tested on 4.4.1, 4.5.1, 4.6.2 and **4.8 stable**, and on 4.7.2 .NET. C# was tested on Godot .NET 4.4.1, 4.7.2 and 4.8. A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
 
 ## What's in this repo
 
@@ -114,7 +114,7 @@ Several clients can connect at the same time, and again after they have closed. 
 | Variable | Effect |
 |---|---|
 | `GODOT_MCP_PORT` | Use exactly this port instead of the first free one from 6505 to 6509. Leave it out unless you need it: a port that is taken cannot be replaced by another one |
-| `GODOT_MCP_CONNECT_WAIT_MS` | When a tool is called before the editor has connected, wait up to this many ms instead of failing at once (default `0`). `wait_for_editor` does the same on demand |
+| `GODOT_MCP_CONNECT_WAIT_MS` | When a tool is called before the editor has connected, wait up to this many ms instead of failing at once. Without this setting, only calls in the first 5 seconds after the server started wait, until those are over; `0` never waits. `wait_for_editor` does the same on demand |
 | `GODOT_MCP_PROJECT` | Project directory (or its `project.godot`). This server sends nothing to an editor with another project. Set it when you have several projects open |
 | `GODOT_MCP_EXCLUSIVE` | `1`: while this server runs, a Godot editor talks to it alone. If several servers claim, the lowest port wins |
 
@@ -524,7 +524,7 @@ For 1.24 every tool was tried with wrong names, values and files, and 288 answer
 - **When no copy can be made** (the disk is full, the limit is reached), a tool stops before it changes anything. In the History tab you can let tools go on without copies, or switch automatic checkpoints off.
 - **Several projects open in Godot:** without `GODOT_MCP_PROJECT` the server may work with the one you did not mean.
 - **Replays** do not repeat everything, see [What a replay cannot repeat](#record-a-bug-fix-it-replay-it).
-- **Not verified for 1.25 (未確認):** macOS and Linux with Godot; putting back on a file system that tells letter case apart; the History tab on a screen with Godot 4.5, 4.6 and 4.7; setup without Node.js on macOS and Linux, and the `.mcpb` file in Claude Desktop, were not repeated for this version; Godot .NET other than 4.7.2; GUT end to end.
+- **Not verified for 1.25 (未確認):** macOS and Linux with Godot; putting back on a file system that tells letter case apart; the History tab on a screen with Godot 4.5, 4.6 and 4.7; setup without Node.js on macOS and Linux, and the `.mcpb` file in Claude Desktop, were not repeated for this version; Godot .NET 4.5 and 4.6; GUT end to end.
 
 All changes and what was tested: [CHANGELOG.md](../CHANGELOG.md).
 

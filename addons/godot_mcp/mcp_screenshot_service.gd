@@ -4,6 +4,7 @@ extends Node
 
 const REQUEST_PATH := "user://mcp_screenshot_request"
 const SCREENSHOT_PATH := "user://mcp_screenshot.png"
+const FIRST_FRAMES := 3
 
 
 func _ready() -> void:
@@ -27,8 +28,16 @@ func _take_screenshot() -> void:
 	DirAccess.remove_absolute(REQUEST_PATH)
 
 	# Wait one frame so the viewport has a fully rendered image
-	# process_always=true (default) so the timer ticks even when tree is paused
-	await get_tree().create_timer(0.05).timeout
+	# process_always=true (default) so the timer ticks even when tree is paused;
+	# and in real time, or a game in slow motion (a small Engine.time_scale)
+	# would not answer before the editor gives up.
+	await get_tree().create_timer(0.05, true, false, true).timeout
+
+	# Right after the start nothing is drawn yet, and the picture would be empty.
+	# A window that is minimized draws nothing at all, so not for long.
+	var give_up := Time.get_ticks_msec() + 1500
+	while Engine.get_frames_drawn() < FIRST_FRAMES and Time.get_ticks_msec() < give_up:
+		await get_tree().process_frame
 
 	var viewport := get_viewport()
 	if viewport == null:

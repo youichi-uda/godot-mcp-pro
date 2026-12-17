@@ -119,7 +119,7 @@ export class GodotConnection {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private lastPongAt: number = 0;
   private connectPromise: Promise<void> | null = null;
-  private clientWaitPromise: Promise<void> | null = null;
+  private joinUntil = 0; // others wait for the editor until then; a command that comes meanwhile does, too
   private shutDown = false;
   // All that are connected, in the order they came. Commands go to `client`,
   // which is one of them; the others wait.
@@ -134,25 +134,31 @@ export class GodotConnection {
   private caller = newCaller(); // for those that do not use forClient()
   private bindFailure: string | null = null;
   private connectWaitMs: number;
+  private startWaitMs: number;
+  private boundAt = 0; // when the port was taken
 
   /**
    * `connectWaitMs`: when a command arrives while the port is bound but the
    * editor has not dialled in yet (typically right after this server
    * started), wait up to this long for it before failing. 0 (the default)
    * fails at once, as before. Set from GODOT_MCP_CONNECT_WAIT_MS.
+   * `startWaitMs`: a command in the first moments after the port was taken waits
+   * until this much time has passed since then: the editor needs a few seconds
+   * to find a new server, and the first call of an AI client often comes sooner.
    * `returnMs`: how long another project waits after the editor in use left.
    * `log`: where messages about the connection go (default: stderr).
    */
   constructor(
     port: number = BASE_PORT,
     fixedPort: boolean = false,
-    options: { basePort?: number; maxPort?: number; connectWaitMs?: number; returnMs?: number; log?: (text: string) => void } = {}
+    options: { basePort?: number; maxPort?: number; connectWaitMs?: number; startWaitMs?: number; returnMs?: number; log?: (text: string) => void } = {}
   ) {
     this.port = port;
     this.fixedPort = fixedPort;
     this.basePort = options.basePort ?? BASE_PORT;
     this.maxPort = options.maxPort ?? MAX_PORT;
     this.connectWaitMs = Math.max(0, options.connectWaitMs ?? 0);
+    this.startWaitMs = Math.max(0, options.startWaitMs ?? 0);
     this.returnMs = options.returnMs ?? RETURN_MS;
     this.log = options.log ?? ((text) => console.error(text));
     this.claims = claimsFromEnv();
@@ -192,6 +198,7 @@ export class GodotConnection {
           return;
         }
         this.wss = wss;
+        this.boundAt = Date.now();
         this.port = port;
         this.attachConnectionHandler(wss);
         // Announce the port so the editor dials it right away and never has
@@ -255,17 +262,13 @@ export class GodotConnection {
     }
     if (this.isConnected()) return;
 
-    // A recovery started by another command has already bound the port and is
-    // waiting for the editor to dial in. Join that wait instead of concluding
-    // from a half-finished recovery that the editor is absent.
-    if (this.clientWaitPromise) {
-      await this.clientWaitPromise;
-      return;
-    }
-
     if (this.wss) {
-      // Bound, but no editor attached. Optionally give it time to dial in.
-      if (this.connectWaitMs > 0) await this.joinClientWait(this.connectWaitMs);
+      // Bound, but no editor attached. Give it time to dial in right after the
+      // start, and later only when asked to, or when another command has just
+      // bound the port and waits: the editor is not absent then.
+      const now = Date.now();
+      const start = this.lastEditor ? 0 : this.boundAt + this.startWaitMs - now;
+      await this.waitForClient(Math.max(this.connectWaitMs, start, this.joinUntil - now));
       return;
     }
 
@@ -276,27 +279,9 @@ export class GodotConnection {
       return; // bindFailure holds the reason; sendCommand reports it
     }
 
-    // Another caller may have started its own wait while this one was inside
-    // connect(). Join theirs rather than overwriting it — two pollers would
-    // race, and the older finally() would clear the newer promise.
-    if (this.clientWaitPromise) {
-      await this.clientWaitPromise;
-      return;
-    }
-
-    await this.joinClientWait(Math.max(REBIND_CLIENT_WAIT_MS, this.connectWaitMs));
-  }
-
-  /** Join the in-flight wait for the editor, or start one. */
-  private joinClientWait(timeoutMs: number): Promise<void> {
-    if (this.clientWaitPromise) return this.clientWaitPromise;
-    const wait = this.waitForClient(timeoutMs).finally(() => {
-      if (this.clientWaitPromise === wait) {
-        this.clientWaitPromise = null;
-      }
-    });
-    this.clientWaitPromise = wait;
-    return wait;
+    const wait = Math.max(REBIND_CLIENT_WAIT_MS, this.connectWaitMs);
+    this.joinUntil = Math.max(this.joinUntil, Date.now() + wait);
+    await this.waitForClient(wait);
   }
 
   /**
@@ -320,7 +305,9 @@ export class GodotConnection {
           continue;
         }
       }
-      await this.joinClientWait(Math.min(remaining, 1000));
+      const wait = Math.min(remaining, 1000);
+      this.joinUntil = Math.max(this.joinUntil, Date.now() + wait);
+      await this.waitForClient(wait);
     }
     if (!this.isConnected()) return false;
     // The caller hears which project it is, so from now on a change is one.
@@ -330,10 +317,12 @@ export class GodotConnection {
 
   private waitForClient(timeoutMs: number): Promise<void> {
     return new Promise<void>((resolve) => {
-      if (this.isConnected()) return resolve();
+      if (this.isConnected() || timeoutMs <= 0) return resolve();
       const started = Date.now();
       const poll = setInterval(() => {
-        if (this.isConnected() || this.shutDown || Date.now() - started >= timeoutMs) {
+        const there = this.isConnected();
+        if (there || this.shutDown || Date.now() - started >= timeoutMs) {
+          if (there) this.joinUntil = 0; // whoever comes after it has left again does not wait for this
           clearInterval(poll);
           resolve();
         }

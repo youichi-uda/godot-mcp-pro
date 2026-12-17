@@ -2,8 +2,11 @@
 ## Handles runtime game inspection: scene tree, node properties, frame capture, property monitoring.
 extends Node
 
+const CodeLines := preload("res://addons/godot_mcp/utils/code_lines.gd")
+
 const REQUEST_PATH := "user://mcp_game_request"
 const RESPONSE_PATH := "user://mcp_game_response"
+const FIRST_FRAMES := 3  # drawn before the first picture shows the game
 
 enum State { IDLE, CAPTURING_FRAMES, MONITORING, MOVING_TO, WATCHING_SIGNALS }
 
@@ -22,6 +25,7 @@ var _request_editor_pid := 0
 var _capture_frames_remaining: int = 0
 var _capture_frame_interval: int = 1
 var _capture_frame_counter: int = 0
+var _capture_starts_by: int = 0  # ticks; 0 when the first picture is taken
 var _capture_half_res: bool = true
 var _capture_folder: String = ""  # record_frames: where the pictures go
 var _captured_images: Array = []  # Array of base64 strings
@@ -446,6 +450,16 @@ func _cmd_capture_frames(params: Dictionary, most := 30) -> void:
 	_capture_frame_interval = interval
 	_capture_frame_counter = 0
 	_state = State.CAPTURING_FRAMES
+	# Right after the start nothing is drawn yet, and the first pictures would be
+	# empty. A window that is minimized draws nothing at all, so not for long.
+	_capture_starts_by = Time.get_ticks_msec() + 1500
+	_capture_first_frame()
+
+
+func _capture_first_frame() -> void:
+	if Engine.get_frames_drawn() < FIRST_FRAMES and Time.get_ticks_msec() < _capture_starts_by:
+		return
+	_capture_starts_by = 0
 	_capture_one_frame()
 
 
@@ -455,6 +469,9 @@ func _process_capture() -> void:
 		_handle_request()
 		return
 
+	if _capture_starts_by > 0:
+		_capture_first_frame()
+		return
 	_capture_frame_counter += 1
 	if _capture_frame_counter >= _capture_frame_interval:
 		_capture_frame_counter = 0
@@ -932,8 +949,12 @@ func _cmd_execute_script(params: Dictionary) -> void:
 static func build_execute_script_source(code: String) -> String:
 	# Normalize indentation: convert leading spaces to tabs
 	var raw_lines := code.split("\n")
+	var in_text := CodeLines.begin_in_text(code)  # these lines stay as they are
 	var indent_size := 0
-	for raw_line in raw_lines:
+	for raw_index in raw_lines.size():
+		if in_text[raw_index]:
+			continue
+		var raw_line := raw_lines[raw_index]
 		var spaces := 0
 		while spaces < raw_line.length() and raw_line[spaces] == " ":
 			spaces += 1
@@ -942,6 +963,8 @@ static func build_execute_script_source(code: String) -> String:
 	if indent_size > 0:
 		var space_unit := " ".repeat(indent_size)
 		for idx in raw_lines.size():
+			if in_text[idx]:
+				continue
 			var rl: String = raw_lines[idx]
 			var tabs := ""
 			while rl.begins_with(space_unit):
@@ -955,18 +978,18 @@ static func build_execute_script_source(code: String) -> String:
 	var i := 0
 	while i < raw_lines.size():
 		var line: String = raw_lines[i]
-		if not line.begins_with("\t") and not line.begins_with(" ") and line.begins_with("func "):
+		if not in_text[i] and line.begins_with("func "):
 			class_funcs.append(line)
 			i += 1
 			while i < raw_lines.size():
 				var next_line: String = raw_lines[i]
-				if next_line.is_empty() or next_line.begins_with("\t"):
+				if in_text[i] or next_line.is_empty() or next_line.begins_with("\t"):
 					class_funcs.append(next_line)
 					i += 1
 				else:
 					break
 		else:
-			body_lines.append(line)
+			body_lines.append(line if in_text[i] else "\t" + line)
 			i += 1
 
 	var wrapped := """extends Node
@@ -990,7 +1013,7 @@ func _safe_get(node: Node, prop: String, default: Variant = null) -> Variant:
 
 	wrapped += "func run() -> Variant:\n"
 	for line in body_lines:
-		wrapped += "\t" + line + "\n"
+		wrapped += line + "\n"
 	wrapped += "\treturn _mcp_output\n"
 	return wrapped
 

@@ -6,6 +6,42 @@ It is written for the full version. The Free Edition (63 tools, since v1.25.0) h
 
 ---
 
+## v1.25.1 — 2026-12-18
+
+**Patch** — A History tab that shows more and lets you select nothing, a screenshot tool that says why there is no picture, and no more crash when a script ends the editor of Godot 4.4 or 4.5. No tool was added, renamed or removed. **Update the addon and the server together.**
+
+### The History tab
+- **"Select none"** next to "Select AI tools' changes": unmark everything, then mark only what you want to undo.
+- **The list shows about six changes instead of one or two** when the Godot window is high enough. In a low window it is as before.
+- **The list follows the tools by itself.** When you have marked something or look at a file, it stays as it is, and the button says "Refresh (changed)". What comes in after you made a choice is not marked.
+- **An undo is named after what it put back** ("Undo: player.gd and 4 more") instead of "Before undoing:" and the name of the other checkpoint, which were hard to tell apart. Taking an undo back is no longer called "undone".
+- With Godot in another language the panel mixed both languages, and its History tab had the same name as Godot's own History dock. The panel is in English throughout.
+- "Copies" has a tooltip: there are copies before anything has changed.
+
+### Fixed
+- **Godot 4.4 and 4.5 crashed when a script or `--quit-after` ended the editor** (`get_tree().quit()`, for example in `execute_editor_script`) with the plugin on. It has been so since 1.3.0. Closing the window, with or without unsaved work, was never affected, nor were Godot 4.6 and later or an editor without a window.
+  - What was lost: text typed into the script editor and changes to the Editor Settings that were not saved yet; Godot writes both at the very end. `project.godot` was intact, the plugin's autoloads were out of it, and the next start was normal.
+  - Unsaved scenes are still lost when a script ends the editor. Godot does not ask then, with or without the plugin: use `save_all` first.
+  - The cause: the plugin took its autoloads out of `project.godot` while Godot's windows were already gone.
+- **`get_game_screenshot` said only "timed out" when an error or a breakpoint had stopped the game.** It now answers at once with the error, the file, the line and the function. Other tools that need the game name the place, too, when it had been stopped.
+- `get_game_screenshot` works when `Engine.time_scale` is very small.
+- **The first screenshot right after `play_scene` could be empty**; the same for `capture_frames`. They wait until the game has drawn, at most 1.5 seconds.
+- **`execute_editor_script` and `execute_game_script` put tabs into texts over several lines** (`"""…"""`), so files written that way were indented.
+- **The first call right after the server started could fail with "not connected".** In the first 5 seconds it waits for the editor. `GODOT_MCP_CONNECT_WAIT_MS=0` switches that off.
+- Godot's Audio panel shows the volume, mute, solo and bypass that `add_audio_bus` and `set_audio_bus` set. Before, the sliders kept the old values although the sound was right.
+- `set_editor_camera` warns when the 3D view is hidden: Godot puts the camera back when you open it.
+
+### Instructions for AI assistants
+- The instruction files tell the AI to change project files with the tools, or to call `checkpoint_create` before it writes files itself: otherwise those changes cannot be undone. Copy the new file into your project if you use one.
+
+### Verified
+- Windows 11 with Godot 4.4.1, 4.5.1, 4.6.2, 4.7.2 .NET and 4.8, with the plugin and the server source from the zip: the answers of all tools against the real state, the checkpoint tests, two projects, record and replay, broken references, closed issues. 267 server tests. C# on Godot .NET 4.4.1, 4.7.2 and 4.8 (with the .NET 10 SDK).
+- The zip itself on 4.4.1, 4.5.1, 4.6.2 and 4.8, with an editor that has a window: `setup.cmd` without Node.js in the PATH, in a new project and over 1.25.0. The checkpoints that 1.25.0 made can still be put back.
+- The end of the editor on 4.4.1 and 4.5.1, by the window and by a script, with unsaved work, compared with an editor without the plugin. The panel on 4.8 in English and Japanese, dark and light, at 100% and 200%.
+- **Not verified for this version:** macOS and Linux with Godot, Windows on Arm, and the `.mcpb` file in Claude Desktop.
+
+---
+
 ## v1.25.0 — 2026-12-17
 
 **Minor** — Undo for everything the AI changed: checkpoints of the project, with a History tab in the panel and four tools (207 tools). With several projects open, commands stay with the project you name. Renaming and moving a node keeps its animations, and the 76 wrong answers that 1.24 had left are corrected. **Update the addon and the server together.**

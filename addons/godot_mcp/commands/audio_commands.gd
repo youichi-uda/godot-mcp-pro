@@ -140,7 +140,7 @@ func _guard_layout() -> Dictionary:
 		return _save_pending(path, layout)
 	var what := "has other values than the buses in the editor (another program changed the file, or a script the buses)" if unknown.is_empty() else "has buses that the editor does not: %s" % ", ".join(unknown)
 	return error_conflict("Nothing was changed. '%s' %s. Saving would drop them." % [path, what], {
-		"suggestion": "To take them over, run in execute_editor_script: AudioServer.set_bus_layout(ResourceLoader.load(\"%s\", \"\", ResourceLoader.CACHE_MODE_IGNORE)). If they are not wanted, delete the file." % path,
+		"suggestion": "To take them over, run in execute_editor_script: AudioServer.set_bus_layout(ResourceLoader.load(\"%s\", \"\", ResourceLoader.CACHE_MODE_IGNORE)); AudioServer.bus_layout_changed.emit(). If they are not wanted, delete the file." % path,
 	})
 
 
@@ -176,6 +176,9 @@ func _names_in_layout(layout: AudioBusLayout) -> Array:
 
 ## Writes the buses to the layout file, as Godot's Audio panel does: {} or an error.
 func _save_layout() -> Dictionary:
+	# Godot tells the Audio panel about new buses and names only: its sliders and
+	# buttons would go on showing the old values.
+	AudioServer.bus_layout_changed.emit()
 	var path := _layout_path()
 	var failed := save_resource_checked(AudioServer.generate_bus_layout(), path)
 	if failed.is_empty():

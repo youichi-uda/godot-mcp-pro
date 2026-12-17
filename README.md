@@ -104,7 +104,7 @@ How it works: the client starts the server (stdio). The server listens on the fi
 |---|---|
 | `GODOT_MCP_PROJECT` | the project folder: nothing is sent to an editor that has another project open. Without it, the first editor that connects is used, so **set it when you have several projects open** |
 | `GODOT_MCP_PORT` | use exactly this port |
-| `GODOT_MCP_CONNECT_WAIT_MS` | wait this long for the editor before a call fails (default 0) |
+| `GODOT_MCP_CONNECT_WAIT_MS` | when a tool is called before the editor has connected, wait up to this many ms. Without this setting only calls in the first 5 seconds after the server started wait, until those are over; `0` never waits |
 | `GODOT_MCP_EXCLUSIVE` | `1`: the editor talks to this server only |
 
 For clients that connect by URL: `node server/build/index.js --http` and `http://127.0.0.1:8001/mcp`. Several clients can use it at a time.
@@ -113,9 +113,9 @@ For clients that connect by URL: `node server/build/index.js --http` and `http:/
 
 ## Tested on
 
-Windows 11, with Godot 4.4.1, 4.5.1, 4.6.2, 4.7.2 .NET and 4.8: every tool was called in an editor without a window, from an empty project to a game that is played, fails, is fixed and works. The screenshots were checked with a real window on 4.4.1, 4.7.2 and 4.8. C# was built and run with Godot .NET 4.4.1 and 4.7.2.
+Version 1.25.1 on Windows 11, with Godot 4.4.1, 4.5.1, 4.6.2, 4.7.2 .NET and 4.8: every tool was called in an editor without a window, from an empty project to a game that is played, fails, is fixed and works. The screenshots were checked with a real window on 4.4.1, 4.7.2 and 4.8. C# was built and run with Godot .NET 4.4.1, 4.7.2 and 4.8.
 
-Not tested for this version: macOS and Linux with a Godot editor, Windows on Arm, C# with Godot .NET 4.8.
+Not tested for this version: macOS and Linux with a Godot editor, Windows on Arm.
 
 ## Help and contributing
 
