@@ -11,6 +11,7 @@ const SAVED := "saved"
 const MERGE := "merge"
 
 const PanelColors := preload("res://addons/godot_mcp/ui/panel_colors.gd")
+const T := preload("res://addons/godot_mcp/ui/panel_text.gd")
 
 const WHO := {"tool": "AI tool", "editor": "You, in Godot", "outside": "Outside Godot", "both": "AI tool and others"}
 const WHO_HINT := {
@@ -154,7 +155,7 @@ func _fit_columns() -> void:
 	var scale := EditorInterface.get_editor_scale()
 	var whole := 0
 	for column in 4:
-		var texts: Array = [[], [], ["Change"] + CHANGE.values(), ["By"] + WHO.values() + WHO_BACK.values()][column]
+		var texts: Array = [[], [], [T.t("Change")] + CHANGE.values().map(func(one: String) -> String: return T.t(one)), [T.t("By")] + (WHO.values() + WHO_BACK.values()).map(func(one: String) -> String: return T.t(one))][column]
 		var width := int([44, 86, 0, 0][column] * scale)
 		for text: String in texts:
 			width = maxi(width, int(_width_of(text, _rows_tree) + 16 * scale))
@@ -203,8 +204,8 @@ func _build() -> void:
 	var top := HFlowContainer.new()
 	_body.add_child(top)
 	_auto = CheckBox.new()
-	_auto.text = "Make a checkpoint before AI tools change the project"
-	_auto.tooltip_text = "Copies are kept in res://.godot_mcp/. Without a checkpoint, changes by AI tools cannot be undone here."
+	_auto.text = T.t("Make a checkpoint before AI tools change the project")
+	_auto.tooltip_text = T.t("Copies are kept in res://.godot_mcp/. Without a checkpoint, changes by AI tools cannot be undone here.")
 	_auto.toggled.connect(_on_auto_toggled)
 	top.add_child(_auto)
 	_spacer(top)
@@ -215,9 +216,9 @@ func _build() -> void:
 	add_child(_later)
 	_used = Label.new()
 	_used.mouse_filter = Control.MOUSE_FILTER_STOP  # else it has no tooltip
-	_used.tooltip_text = "The space that the copies in res://.godot_mcp/ take. They are made before the first change, so there are some even when nothing has changed."
+	_used.tooltip_text = T.t("The space that the copies in res://.godot_mcp/ take. They are made before the first change, so there are some even when nothing has changed.")
 	top.add_child(_used)
-	_new = _button(top, "New checkpoint", "The project as it is now becomes a point to go back to. Nothing is saved or changed.", _on_new)
+	_new = _button(top, T.t("New checkpoint"), T.t("The project as it is now becomes a point to go back to. Nothing is saved or changed."), _on_new)
 
 	_notice = BoxContainer.new()  # vertical when it is narrow: _arrange()
 	_body.add_child(_notice)
@@ -245,7 +246,7 @@ func _build() -> void:
 	_list.custom_minimum_size.y = 60 * scale
 	_list.item_selected.connect(_on_checkpoint_selected)
 	left.add_child(_list)
-	_delete = _button(left, "Delete checkpoint…", "Deletes this checkpoint and the copies that only it needs. No file of the project is changed.", _on_delete)
+	_delete = _button(left, T.t("Delete checkpoint…"), T.t("Deletes this checkpoint and the copies that only it needs. No file of the project is changed."), _on_delete)
 
 	var middle := VBoxContainer.new()
 	middle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -257,11 +258,11 @@ func _build() -> void:
 	_title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bar.add_child(_title)
-	_refresh = _button(bar, "Refresh", "Looks at the files again.", _on_refresh)
-	_select_tools = _button(bar, "Select AI tools' changes", "Everything that only AI tools changed.", _on_select_tools)
-	_select_outside = _button(bar, "Also outside Godot", "Also selects what was changed outside Godot, e.g. by an AI that writes files by itself. Your own changes in other programs are among them: look through the list.", _on_select_outside)
-	_select_none = _button(bar, "Select none", "Nothing is marked any more. Then mark only what you want to undo.", _on_select_none)
-	_undo = _button(bar, "Undo selected…", "Shows what will happen first.", _on_undo)
+	_refresh = _button(bar, T.t("Refresh"), T.t("Looks at the files again."), _on_refresh)
+	_select_tools = _button(bar, T.t("Select AI tools' changes"), T.t("Everything that only AI tools changed."), _on_select_tools)
+	_select_outside = _button(bar, T.t("Also outside Godot"), T.t("Also selects what was changed outside Godot, e.g. by an AI that writes files by itself. Your own changes in other programs are among them: look through the list."), _on_select_outside)
+	_select_none = _button(bar, T.t("Select none"), T.t("Nothing is marked any more. Then mark only what you want to undo."), _on_select_none)
+	_undo = _button(bar, T.t("Undo selected…"), T.t("Shows what will happen first."), _on_undo)
 	for button: Button in [_refresh, _select_tools, _select_outside, _select_none, _undo]:
 		button.size_flags_vertical = Control.SIZE_SHRINK_BEGIN  # the title can have two lines
 
@@ -274,7 +275,7 @@ func _build() -> void:
 	_rows_tree.columns = 4
 	_rows_tree.column_titles_visible = true
 	for column in 4:
-		_rows_tree.set_column_title(column, ["", "File or setting", "Change", "By"][column])
+		_rows_tree.set_column_title(column, ["", T.t("File or setting"), T.t("Change"), T.t("By")][column])
 		_rows_tree.set_column_title_alignment(column, HORIZONTAL_ALIGNMENT_LEFT)
 		_rows_tree.set_column_expand(column, column == 1)
 	_rows_tree.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -301,8 +302,9 @@ func _build() -> void:
 	right.add_child(_diff)
 
 	_confirm = ConfirmationDialog.new()
-	_confirm.title = "Undo these changes?"
-	_confirm.ok_button_text = "Undo"
+	_confirm.title = T.t("Undo these changes?")
+	_confirm.ok_button_text = T.t("Undo")
+	_confirm.cancel_button_text = T.t("Cancel")
 	_confirm.set_meta("mcp_ask_user", true)  # plugin.gd: never dismissed by itself
 	_confirm.confirmed.connect(_on_confirmed)
 	_confirm_text = RichTextLabel.new()
@@ -310,8 +312,9 @@ func _build() -> void:
 	_confirm.add_child(_confirm_text)
 	add_child(_confirm)
 	_confirm_delete = ConfirmationDialog.new()
-	_confirm_delete.title = "Delete checkpoint?"
-	_confirm_delete.ok_button_text = "Delete"
+	_confirm_delete.title = T.t("Delete checkpoint?")
+	_confirm_delete.ok_button_text = T.t("Delete")
+	_confirm_delete.cancel_button_text = T.t("Cancel")
 	_confirm_delete.set_meta("mcp_ask_user", true)
 	_confirm_delete.confirmed.connect(_on_delete_confirmed)
 	add_child(_confirm_delete)
@@ -344,7 +347,7 @@ func _on_later() -> void:
 	elif _selected_path().is_empty() and not _picked:
 		_load_rows()
 	else:
-		_refresh.text = "Refresh (changed)"
+		_refresh.text = T.t("Refresh (changed)")
 		_refresh.add_theme_color_override("font_color", _colors["warning"])
 
 
@@ -386,27 +389,35 @@ func _show_state() -> void:
 		var item := _list.create_item(root)
 		var time := Time.get_datetime_string_from_unix_time(int(info.get("created", 0)) + offset, true)
 		item.set_metadata(0, id)
-		item.set_text(0, ("● " if id == checkpoints.current else "") + _short(str(info.get("name", id))))
+		item.set_text(0, ("● " if id == checkpoints.current else "") + _short(_name_shown(id)))
 		item.set_text(1, time.get_slice(" ", 1).left(5) if time.begins_with(today) else time.substr(5, 11))
-		var hint := "%s\n%s, %s\n%s, %s" % [info.get("name", id), time, BY.get(info.get("by", ""), ""), _count(int(info.get("files", 0)), "file"), String.humanize_size(int(info.get("bytes", 0)))]
+		var hint := "%s\n%s, %s\n%s, %s" % [_name_shown(id), time, T.t(BY.get(info.get("by", ""), "")), _count(int(info.get("files", 0)), "file"), String.humanize_size(int(info.get("bytes", 0)))]
 		if int(info.get("not_kept", 0)) > 0:
-			hint += "\nToo large to copy: %s" % _count(int(info["not_kept"]), "file")
+			hint += "\n" + T.t("Too large to copy: %s") % _count(int(info["not_kept"]), "file")
 		for missing: String in info.get("unsaved_not_kept", []):
-			hint += "\nNot in it: " + missing
+			hint += "\n" + T.t("Not in it: ") + missing
 		item.set_tooltip_text(0, hint)
 		item.set_tooltip_text(1, hint)
 		if info.get("by") == "restore":
 			item.set_custom_color(0, _colors["dim"])
 		if id == _selected:
 			item.select(0)
-	_used.text = "Copies: %s" % String.humanize_size(checkpoints.store.files.used) if checkpoints.store.files.used > 0 else ""
+	_used.text = T.t("Copies: %s") % String.humanize_size(checkpoints.store.files.used) if checkpoints.store.files.used > 0 else ""
 	_show_notice()
 	_show_buttons()
 
 
+## The name that the plugin gives by itself is stored in English and shown in the
+## language of the panel. Names that somebody chose stay as they are.
+func _name_shown(id: String) -> String:
+	var info: Dictionary = checkpoints.store.infos.get(id, {})
+	var title := str(info.get("name", id))
+	return T.t("Before the AI's changes") if info.get("by") == "auto" and title == checkpoints.AUTOMATIC else title
+
+
 ## The list is narrow, and what tells them apart is at the end of these names.
 func _short(title: String) -> String:
-	return title.replace(checkpoints.UNDOING, "Undo: ").replace(checkpoints.TAKING_BACK, "Taken back: ")
+	return title.replace(checkpoints.UNDOING, T.t("Undo: ")).replace(checkpoints.TAKING_BACK, T.t("Taken back: "))
 
 
 func _show_notice() -> void:
@@ -416,35 +427,35 @@ func _show_notice() -> void:
 	var text := ""
 	var warning := true
 	if not checkpoints.interrupted.is_empty():
-		text = "Godot stopped while files were being put back, so the project may be half old and half new. AI tools wait until you decide."
+		text = T.t("Godot stopped while files were being put back, so the project may be half old and half new. AI tools wait until you decide.")
 		if not _message.is_empty() and _message["warning"]:
 			text = "%s\n%s" % [_message["text"], text]  # why the last try did not work
-		_button(_notice_buttons, "Finish the undo", "Puts the rest back as well. Files that changed since then are left alone.", _on_finish.bind(true))
-		_button(_notice_buttons, "Go back", "The project becomes as it was before the undo.", _on_finish.bind(false))
+		_button(_notice_buttons, T.t("Finish the undo"), T.t("Puts the rest back as well. Files that changed since then are left alone."), _on_finish.bind(true))
+		_button(_notice_buttons, T.t("Go back"), T.t("The project becomes as it was before the undo."), _on_finish.bind(false))
 	elif checkpoints.without:
-		text = "AI tools change the project WITHOUT copies. These changes cannot be undone here."
-		_button(_notice_buttons, "Make copies again", "", func() -> void: checkpoints.go_on_without_copies(false))
+		text = T.t("AI tools change the project WITHOUT copies. These changes cannot be undone here.")
+		_button(_notice_buttons, T.t("Make copies again"), "", func() -> void: checkpoints.go_on_without_copies(false))
 	elif not checkpoints.blocked.is_empty():
-		text = "AI tools cannot change anything now: " + str(checkpoints.blocked["message"])
+		text = T.t("AI tools cannot change anything now: ") + str(checkpoints.blocked["message"])
 		if not checkpoints.blocked["files"].is_empty():
 			text += "\n" + ", ".join(PackedStringArray(checkpoints.blocked["files"].slice(0, 3)))
-		_button(_notice_buttons, "Try again", "After you made room, or deleted old checkpoints.", _on_new)
-		_button(_notice_buttons, "Go on without copies", "Until you close Godot. What AI tools change then cannot be undone here.", func() -> void: checkpoints.go_on_without_copies(true))
+		_button(_notice_buttons, T.t("Try again"), T.t("After you made room, or deleted old checkpoints."), _on_new)
+		_button(_notice_buttons, T.t("Go on without copies"), T.t("Until you close Godot. What AI tools change then cannot be undone here."), func() -> void: checkpoints.go_on_without_copies(true))
 	elif not _message.is_empty():
 		text = _message["text"]
 		warning = _message["warning"]
 		if checkpoints.store.infos.has(_message["undo_id"]):
-			_button(_notice_buttons, "Take the undo back…" if not _message.get("back", false) else "Undo again…", "Shows what will happen first.", _on_take_back)
-		_button(_notice_buttons, "Close", "", func() -> void:
+			_button(_notice_buttons, T.t("Take the undo back…") if not _message.get("back", false) else T.t("Undo again…"), T.t("Shows what will happen first."), _on_take_back)
+		_button(_notice_buttons, T.t("Close"), "", func() -> void:
 			_message = {}
 			_show_state())
 	elif not checkpoints.auto and checkpoints.current.is_empty():
-		text = "No checkpoint is made by itself: what AI tools change cannot be undone here."
+		text = T.t("No checkpoint is made by itself: what AI tools change cannot be undone here.")
 	elif checkpoints.store.infos.is_empty():
-		text = "No checkpoint yet. The first one is made right before an AI tool changes something."
+		text = T.t("No checkpoint yet. The first one is made when the first copies are ready, or right before an AI tool changes something.")
 		warning = false
 	elif _git_changed and not _selected.is_empty():
-		text = "The Git commit or branch changed since this checkpoint, so many of the files below may come from Git."
+		text = T.t("The Git commit or branch changed since this checkpoint, so many of the files below may come from Git.")
 	_notice.visible = not text.is_empty()
 	_notice_text.text = text
 	if warning:
@@ -465,7 +476,7 @@ func _show_buttons() -> void:
 	_select_outside.visible = not _git_changed and _rows.values().any(_is_outside)
 	_select_none.disabled = not ready or chosen == 0
 	_undo.disabled = not ready or chosen == 0
-	_undo.text = "Undo %d selected…" % chosen if chosen > 0 else "Undo selected…"
+	_undo.text = T.t("Undo %d selected…") % chosen if chosen > 0 else T.t("Undo selected…")
 	for button: Node in _notice_buttons.get_children():
 		(button as Button).disabled = _busy
 
@@ -478,9 +489,9 @@ func _load_rows() -> void:
 	var mine := _wanted
 	var id := _selected
 	_later.stop()
-	_refresh.text = "Refresh"
+	_refresh.text = T.t("Refresh")
 	_refresh.remove_theme_color_override("font_color")
-	_set_title("Looking at the files…")
+	_set_title(T.t("Looking at the files…"))
 	var found: Dictionary = await checkpoints.changes_since(id)
 	if mine != _wanted or not is_inside_tree() or id != _selected:
 		return
@@ -501,9 +512,9 @@ func _load_rows() -> void:
 				_choices[path] = before.get(path, KEEP)
 			else:
 				_choices[path] = RESTORE if row["allowed"] and not _picked else KEEP
-		var title := "%s since \"%s\"" % [_count(_rows.size(), "change"), checkpoints.store.infos.get(id, {}).get("name", id)]
+		var title := T.t("%s since \"%s\"") % [_count(_rows.size(), "change"), _name_shown(id)]
 		if not found.get("incomplete", []).is_empty():
-			title += " — could not read: " + ", ".join(PackedStringArray(found["incomplete"]))
+			title += T.t(" — could not read: ") + ", ".join(PackedStringArray(found["incomplete"]))
 		_set_title(title)
 	_show_rows()
 	_show_notice()
@@ -522,15 +533,15 @@ func _show_rows() -> void:
 		item.set_editable(0, row["can"])
 		item.set_checked(0, _choices[path] != KEEP)
 		item.set_text(1, _name_of(row))
-		item.set_text(2, CHANGE.get(row["change"], row["change"]))
+		item.set_text(2, T.t(CHANGE.get(row["change"], row["change"])))
 		var origin: String = row.get("origin", "")
-		item.set_text(3, WHO_BACK.get(origin, WHO.get(row["who"], row["who"])))
-		item.set_tooltip_text(1, _name_of(row) + ("\nBy: " + ", ".join(PackedStringArray(row["tools"])) if not row["tools"].is_empty() else ""))
-		item.set_tooltip_text(2, CHANGE.get(row["change"], row["change"]))
-		item.set_tooltip_text(3, WHO_BACK_HINT.get(origin, WHO_HINT.get(row["who"], "")))
+		item.set_text(3, T.t(WHO_BACK.get(origin, WHO.get(row["who"], row["who"]))))
+		item.set_tooltip_text(1, _name_of(row) + (T.t("\nBy: ") + ", ".join(PackedStringArray(row["tools"])) if not row["tools"].is_empty() else ""))
+		item.set_tooltip_text(2, T.t(CHANGE.get(row["change"], row["change"])))
+		item.set_tooltip_text(3, T.t(WHO_BACK_HINT.get(origin, WHO_HINT.get(row["who"], ""))))
 		if not row["can"]:
 			item.set_custom_color(1, _colors["dim"])
-			item.set_tooltip_text(0, "Cannot be put back: " + str(row["why_not"]))
+			item.set_tooltip_text(0, T.t("Cannot be put back: ") + str(row["why_not"]))
 		elif not row["allowed"]:
 			item.set_custom_color(3, _colors["warning"])
 		if path == selected:
@@ -539,12 +550,12 @@ func _show_rows() -> void:
 
 
 func _count(number: int, what: String) -> String:
-	return "%d %s%s" % [number, what, "" if number == 1 else "s"]
+	return T.count(number, what)
 
 
 func _name_of(row: Dictionary) -> String:
 	if not row["setting"].is_empty():
-		return "Project setting: " + str(row["setting"])
+		return T.t("Project setting: ") + str(row["setting"])
 	var text: String = row["path"].trim_prefix("res://")
 	return text + " → " + str(row["to"]).trim_prefix("res://") if row["change"] == "renamed" else text
 
@@ -569,29 +580,29 @@ func _show_row() -> void:
 		return
 	var row: Dictionary = _rows[path]
 	var hint := ""
-	_choice.add_item("Leave it as it is")
+	_choice.add_item(T.t("Leave it as it is"))
 	_choice.set_item_metadata(0, KEEP)
 	if row["can"] and row.has("only_saved"):
-		_choice.add_item("Back to the file as it was saved then (now it is what was not saved at that time)")
+		_choice.add_item(T.t("Back to the file as it was saved then (now it is what was not saved at that time)"))
 		_choice.set_item_metadata(1, SAVED)
 	elif row["can"]:
-		_choice.add_item("Back to the checkpoint")
+		_choice.add_item(T.t("Back to the checkpoint"))
 		_choice.set_item_metadata(1, RESTORE)
 		if _has_unsaved_copy(row):
-			_choice.add_item("Back to the file as it was saved then (without the unsaved changes of that time)")
+			_choice.add_item(T.t("Back to the file as it was saved then (without the unsaved changes of that time)"))
 			_choice.set_item_metadata(2, SAVED)
 	else:
-		hint = "Cannot be put back: " + str(row["why_not"])
+		hint = T.t("Cannot be put back: ") + str(row["why_not"])
 	if row["who"] == "both":
 		var merged: Dictionary = checkpoints.without_tool_changes(_selected, row)
 		_merged = merged.get("text")
 		if merged.has("text"):
-			_choice.add_item("Take out only the AI tools' changes")
+			_choice.add_item(T.t("Take out only the AI tools' changes"))
 			_choice.set_item_metadata(_choice.item_count - 1, MERGE)
 		else:
-			hint = "The AI tools' changes cannot be taken out alone: %s." % merged["why"]
+			hint = T.t("The AI tools' changes cannot be taken out alone: %s.") % merged["why"]
 	if row["unsaved"] == "person":
-		hint = "It has unsaved changes of yours in the editor." + ("\n" + hint if not hint.is_empty() else "")
+		hint = T.t("It has unsaved changes of yours in the editor.") + ("\n" + hint if not hint.is_empty() else "")
 	for i in _choice.item_count:
 		if _choice.get_item_metadata(i) == _choices[path]:
 			_choice.select(i)
@@ -604,7 +615,7 @@ func _show_row() -> void:
 func _show_difference_for(row: Dictionary) -> void:
 	_diff.clear()
 	if _choices[row["path"]] == MERGE and _merged is String:
-		_diff.add_text("This is what will change in the file as it is now:\n\n")
+		_diff.add_text(T.t("This is what will change in the file as it is now:\n\n"))
 		_show_difference(checkpoints.difference_of_merge(row, _merged, 400))
 	else:
 		# "Back to the checkpoint" brings unsaved work of that time back, too.
@@ -627,7 +638,7 @@ func _show_difference(difference: Dictionary) -> void:
 		if color.a > 0:
 			_diff.pop()
 	if difference.get("cut", false):
-		_diff.add_text("… (more lines are not shown)\n")
+		_diff.add_text(T.t("… (more lines are not shown)\n"))
 	_diff.pop()
 
 
@@ -715,7 +726,7 @@ func _on_new() -> void:
 		return
 	_busy = true
 	_show_buttons()
-	var made: Dictionary = await checkpoints.begin_alone("Checkpoint", "person")
+	var made: Dictionary = await checkpoints.begin_alone(T.t("Checkpoint"), "person")
 	_busy = false
 	if not is_inside_tree():
 		return
@@ -734,7 +745,7 @@ func _on_new() -> void:
 func _on_delete() -> void:
 	if _selected.is_empty():
 		return
-	_confirm_delete.dialog_text = "\"%s\" and the copies that only it needs will be deleted.\nNo file of the project changes, but you cannot go back to this point any more." % checkpoints.store.infos[_selected].get("name", _selected)
+	_confirm_delete.dialog_text = T.t("\"%s\" and the copies that only it needs will be deleted.\nNo file of the project changes, but you cannot go back to this point any more.") % _name_shown(_selected)
 	_to_delete = _selected  # the list can change behind the question
 	_confirm_delete.popup_centered()
 
@@ -798,13 +809,13 @@ func _on_undo() -> void:
 	var chosen: Array = _rows.values().filter(func(row: Dictionary) -> bool: return _choices[row["path"]] != KEEP)
 	var back: bool = checkpoints.takes_undo_back(_selected, chosen)
 	var headings := {
-		"both": "CAREFUL: changed by AI tools AND by somebody else, perhaps you. ALL these changes go away, not only those of the AI tools:",
-		"unsaved": "CAREFUL: these have unsaved changes of yours in the editor. Your changes go away, too:",
-		"other": "CAREFUL: changed by you or outside Godot, not by AI tools. These changes go away:",
-		"undo": "Put back by you when you took an undo back. They are undone again:" if checkpoints.undoes_again(_selected, chosen) else "Put back by you with an earlier undo. That undo is taken back:",
-		"merge": "Only the AI tools' changes are taken out:",
-		"back": "Changed by AI tools, undone, and put back by you:",
-		"tool": "Changed by AI tools:",
+		"both": T.t("CAREFUL: changed by AI tools AND by somebody else, perhaps you. ALL these changes go away, not only those of the AI tools:"),
+		"unsaved": T.t("CAREFUL: these have unsaved changes of yours in the editor. Your changes go away, too:"),
+		"other": T.t("CAREFUL: changed by you or outside Godot, not by AI tools. These changes go away:"),
+		"undo": T.t("Put back by you when you took an undo back. They are undone again:") if checkpoints.undoes_again(_selected, chosen) else T.t("Put back by you with an earlier undo. That undo is taken back:"),
+		"merge": T.t("Only the AI tools' changes are taken out:"),
+		"back": T.t("Changed by AI tools, undone, and put back by you:"),
+		"tool": T.t("Changed by AI tools:"),
 	}
 	var warned := ["both", "unsaved", "other"]
 	for group: String in headings:
@@ -819,36 +830,36 @@ func _on_undo() -> void:
 		for name: String in names.slice(0, 200):
 			_confirm_text.add_text("    %s\n" % name)
 		if names.size() > 200:
-			_confirm_text.add_text("    … and %d more\n" % (names.size() - 200))
+			_confirm_text.add_text(T.t("    … and %d more\n") % (names.size() - 200))
 		_confirm_text.add_text("\n")
 	var cannot: Array = _rows.values().filter(func(row: Dictionary) -> bool: return not row["can"])
 	if not cannot.is_empty():
-		_confirm_text.add_text("Cannot be put back, and stay as they are:\n")
+		_confirm_text.add_text(T.t("Cannot be put back, and stay as they are:\n"))
 		for row: Dictionary in cannot:
 			_confirm_text.add_text("    %s: %s\n" % [_name_of(row), row["why_not"]])
 		_confirm_text.add_text("\n")
 	if using == null:
 		_confirm_text.add_text("\n" + checkpoints.NOT_SEARCHED + "\n")
 	elif not using.is_empty():
-		_confirm_text.add_text("These files use some of them, and stay as they are:\n")
+		_confirm_text.add_text(T.t("These files use some of them, and stay as they are:\n"))
 		for path: String in using.slice(0, 10):
 			_confirm_text.add_text("    %s\n" % _name_of_user(path))
 		if using.size() > 10:
-			_confirm_text.add_text("    … and more\n")
+			_confirm_text.add_text(T.t("    … and more\n"))
 		_confirm_text.add_text("\n")
-	_confirm_text.add_text("Everything is copied first, so you can take this back.\n")
+	_confirm_text.add_text(T.t("Everything is copied first, so you can take this back.\n"))
 	if scenes:
-		_confirm_text.add_text("Open scenes and scripts are loaded again: Ctrl+Z does not go further back in them.\n")
+		_confirm_text.add_text(T.t("Open scenes and scripts are loaded again: Ctrl+Z does not go further back in them.\n"))
 	_shown = asked
 	_shown["back"] = back
-	_confirm.title = "Take the undo back?" if _shown["back"] else "Undo these changes?"
-	_confirm.ok_button_text = "Take it back" if _shown["back"] else "Undo"
+	_confirm.title = T.t("Take the undo back?") if _shown["back"] else T.t("Undo these changes?")
+	_confirm.ok_button_text = T.t("Take it back") if _shown["back"] else T.t("Undo")
 	_confirm.popup_centered()
 
 
 ## A file, or a setting in project.godot, that uses something.
 func _name_of_user(path: String) -> String:
-	return "Project setting: " + path.get_slice("#", 1) if path.begins_with("res://project.godot#") else path.trim_prefix("res://")
+	return T.t("Project setting: ") + path.get_slice("#", 1) if path.begins_with("res://project.godot#") else path.trim_prefix("res://")
 
 
 ## What is marked to be undone now: {id, choices}
@@ -869,7 +880,7 @@ func _on_confirmed() -> void:
 	_shown = {}
 	_busy = true
 	_wanted += 1
-	_set_title("Putting files back…")
+	_set_title(T.t("Putting files back…"))
 	_show_buttons()
 	var answer: Dictionary = await checkpoints.restore(shown["id"], shown["choices"], true)
 	_busy = false
@@ -882,12 +893,12 @@ func _on_confirmed() -> void:
 		_picked = _picked and _rows.values().any(func(row: Dictionary) -> bool: return row["allowed"] and _choices[row["path"]] == KEEP)
 		var result: Dictionary = answer["result"]
 		var number := _count(result.get("restored", []).size(), "change")
-		var text := ("Done: the undo is taken back (%s)." if back else "Done: %s undone.") % number
+		var text := (T.t("Done: the undo is taken back (%s).") if back else T.t("Done: %s undone.")) % number
 		var broken: Array = result.get("broken_now", [])
 		if not broken.is_empty():
-			text += "\nThese files no longer load: " + ", ".join(PackedStringArray(broken.map(func(one: Variant) -> String: return str(one))))
+			text += T.t("\nThese files no longer load: ") + ", ".join(PackedStringArray(broken.map(func(one: Variant) -> String: return str(one))))
 		elif not result.get("also_look_at", []).is_empty():
-			text += " These files use them, and stayed as they are: " + ", ".join(PackedStringArray(result["also_look_at"].slice(0, 5).map(_name_of_user)))
+			text += T.t(" These files use them, and stayed as they are: ") + ", ".join(PackedStringArray(result["also_look_at"].slice(0, 5).map(_name_of_user)))
 		for note: String in result.get("notes", []):
 			text += "\n" + note.replace("The user", "You").replace("the files in still_open", ", ".join(PackedStringArray(result.get("still_open", []))))
 		if result.has("warning"):
@@ -911,7 +922,7 @@ func _on_finish(go_on: bool) -> void:
 		_tell(_text_of_error(answer), true)
 	else:
 		var left: Array = answer["result"]["left_alone"]
-		_tell(("The undo is finished." if go_on else "The project is as it was before the undo.") + (" Changed since then, and left as they are: " + ", ".join(PackedStringArray(left)) if not left.is_empty() else "") + ("\n" + answer["result"]["warning"].replace("the user can", "you can").replace("in the MCP Pro panel, tab History,", "in this list") if answer["result"].has("warning") else ""), not left.is_empty() or answer["result"].has("warning"))
+		_tell((T.t("The undo is finished.") if go_on else T.t("The project is as it was before the undo.")) + (T.t(" Changed since then, and left as they are: ") + ", ".join(PackedStringArray(left)) if not left.is_empty() else "") + ("\n" + answer["result"]["warning"].replace("the user can", "you can").replace("in the MCP Pro panel, tab History,", "in this list") if answer["result"].has("warning") else ""), not left.is_empty() or answer["result"].has("warning"))
 	_show_state()
 	_load_rows()
 

@@ -4,6 +4,7 @@ extends "res://addons/godot_mcp/commands/base_command.gd"
 const MainLoopCheck := preload("res://addons/godot_mcp/utils/main_loop_check.gd")
 const NodeUtils := preload("res://addons/godot_mcp/utils/node_utils.gd")
 const PropertyParser := preload("res://addons/godot_mcp/utils/property_parser.gd")
+const EditorCommandsScript := preload("res://addons/godot_mcp/commands/editor_commands.gd")
 
 ## How long open_scene waits for the editor to show the scene.
 const OPEN_SCENE_WAIT_SEC := 5
@@ -25,6 +26,7 @@ func get_commands() -> Dictionary:
 		"stop_scene": _stop_scene,
 		"save_scene": _save_scene,
 		"get_scene_exports": _get_scene_exports,
+		"reload_scene_from_path": _reload_scene_from_path,
 	}
 
 
@@ -494,6 +496,104 @@ func _was_saved(path: String, md5: String, time: int, announced: bool) -> bool:
 	if FileAccess.get_md5(path) != md5 or FileAccess.get_modified_time(path) != time:
 		return true
 	return announced and Time.get_unix_time_from_system() - time < 3.0
+
+
+## Loads an open scene again from its file, after the file was changed outside
+## the editor (by hand, by Git, by an AI's own file tools). Without it the
+## editor and get_scene_tree keep the old tree. Godot's reload_scene_from_path()
+## throws unsaved edits of that scene away without asking, so this refuses then
+## unless discard_unsaved is true. Contributed by Vektor8298 (GitHub PR #45).
+func _reload_scene_from_path(params: Dictionary) -> Dictionary:
+	var result := require_string(params, "path")
+	if result[1] != null:
+		return result[1]
+	var path := normalize_project_path(result[0])
+	# Is it there at all, then is it a scene: as play_scene and open_scene do.
+	if not FileAccess.file_exists(path):
+		return error_not_found("Scene file '%s'" % path, "Check the path with search_files.")
+	if not is_scene_resource_path(path):
+		return error_invalid_params("'%s' is not a scene file (.tscn or .scn)." % path)
+	# On a scene that is not open, Godot's call does nothing: it neither opens
+	# nor shows it.
+	if not path in get_open_scene_paths():
+		var out := {
+			"path": path,
+			"reloaded": false,
+			"note": "This scene is not open in the editor, so there is nothing to reload. open_scene loads it from the file.",
+		}
+		# Another spelling may be another file: this tool does not guess.
+		for one: String in get_open_scene_paths():
+			if paths_match(one, path):
+				out["note"] = "A scene is open as '%s', in other letters. Nothing was reloaded: give that path if it is the same file." % one
+		return success(out)
+	# A file that does not load would leave the tab empty, and the edits gone.
+	var packed := ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE) as PackedScene
+	if packed == null or not packed.can_instantiate():
+		return error(-32602, "'%s' cannot be loaded as a scene now (a broken text or a missing file it uses). Nothing was done: the editor keeps its tree." % path, {
+			"suggestion": "Fix the file, then call this again. get_editor_errors names what is wrong.",
+		})
+	var discard := optional_bool(params, "discard_unsaved", false)
+	# With discard_unsaved, nothing waits: what is edited meanwhile would not be in the checkpoint.
+	var unsaved: Variant = await _scene_has_unsaved_edits(path, not discard)
+	if unsaved != false and not discard:
+		var known := unsaved != null
+		return error_conflict(
+			("'%s' has unsaved changes in the editor. Reloading it from the file throws them away without asking, so nothing was done." % path) if known
+			else ("This Godot cannot tell whether '%s' has unsaved changes in the editor. Reloading it from the file would throw them away without asking, so nothing was done." % path),
+			{
+				"path": path,
+				"unsaved_known": known,
+				"suggestion": "Save the scene first (save_scene), or pass discard_unsaved=true to reload it anyway and lose the edits in the editor.",
+			}
+		)
+	var front := get_edited_root()
+	var front_path := front.scene_file_path if front != null else ""
+	EditorInterface.reload_scene_from_path(path)
+	# Godot 4.4 to 4.6 bring a tab that was behind to the front some frames later.
+	# It goes back only when that tab is the one in front then.
+	if not front_path.is_empty() and front_path != path:
+		for i in 3:
+			await get_tree().process_frame
+		var now := get_edited_root()
+		if now != null and now.scene_file_path == path and front_path in get_open_scene_paths():
+			EditorInterface.open_scene_from_path(front_path)
+			for i in 2:
+				await get_tree().process_frame
+	if not path in get_open_scene_paths():
+		return error(-32603, "Godot did not load '%s' again: the scene is not open now." % path, {"suggestion": "open_scene loads it from the file."})
+	var out :={"path": path, "reloaded": true, "discarded_unsaved": unsaved == true}
+	if unsaved == null:
+		out["unsaved_known"] = false
+		out["note"] = "This Godot could not tell whether the scene had unsaved changes. If it had, they are gone."
+	return success(out)
+
+
+## true / false, or null when this Godot cannot tell. Also an edited script
+## that is saved inside the scene counts, and a scene whose last save failed.
+func _scene_has_unsaved_edits(path: String, wait: bool = true) -> Variant:
+	for failed: String in _failed_scene_saves:
+		if paths_match(failed, path):
+			return true
+	for pair: Dictionary in get_open_script_editor_pairs():
+		var script_path := str(pair["path"])
+		var edit := (pair["editor"] as ScriptEditorBase).get_base_editor() as TextEdit
+		if script_path.contains("::") and paths_match(script_path.get_slice("::", 0), path) and edit != null \
+				and (edit.get_version() != edit.get_saved_version() or edit.text != (pair["script"] as Script).source_code):
+			return true
+	var scenes: Variant = get_unsaved_scene_paths()
+	if scenes == null:
+		# Before Godot 4.7, the "(*)" in the title of the scene's tab. It comes
+		# some frames after an edit.
+		for i in 3 if wait else 0:
+			await get_tree().process_frame
+		var editor := EditorCommandsScript.new()
+		scenes = editor._unsaved_scenes_from_tabs()
+		editor.free()
+	if scenes == null:
+		return null
+	var found := (scenes as Array).any(func(one: String) -> bool: return paths_match(one, path))
+	# Without the wait, a tab that looks clean may not show an edit yet.
+	return true if found else (false if wait or get_unsaved_scene_paths() != null else null)
 
 
 func _get_scene_exports(params: Dictionary) -> Dictionary:

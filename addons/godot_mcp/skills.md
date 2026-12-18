@@ -6,7 +6,7 @@
 
 ## What is Godot MCP Pro?
 
-You have access to 207 MCP tools that connect directly to the Godot 4 editor. You can create scenes, write scripts, simulate player input, inspect running games, and more — all without the user leaving this conversation. Every change goes through Godot's UndoRedo system, so the user can always Ctrl+Z.
+You have access to 208 MCP tools that connect directly to the Godot 4 editor. You can create scenes, write scripts, simulate player input, inspect running games, and more — all without the user leaving this conversation. Every change goes through Godot's UndoRedo system, so the user can always Ctrl+Z.
 
 ## Essential Workflows
 
@@ -31,6 +31,7 @@ create_script  → write GDScript for game logic
 attach_script  → attach script to a node
 update_property → set position, scale, modulate, etc.
 save_scene     → save to disk
+reload_scene_from_path → after you changed an open scene's file yourself: the editor shows the file again (refuses over unsaved edits unless discard_unsaved=true)
 run_gut_tests  → run the project's GUT unit tests headlessly (full suite, scripts, or single tests; structured pass/fail results)
 ```
 

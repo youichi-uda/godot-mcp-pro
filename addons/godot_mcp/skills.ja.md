@@ -31,6 +31,7 @@ create_script  → ゲームロジック用のGDScriptを作成
 attach_script  → ノードにスクリプトをアタッチ
 update_property → position、scale、modulateなどを設定
 save_scene     → ディスクに保存
+reload_scene_from_path → 開いているシーンのファイルを自分で書き換えた後に、エディタへ読み直させる（未保存の変更があれば断る。discard_unsaved=true で捨てて読み直す）
 ```
 
 **例 — プレイヤーの作成：**

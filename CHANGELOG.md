@@ -6,6 +6,29 @@ It is written for the full version. The Free Edition (63 tools, since v1.25.0) h
 
 ---
 
+## v1.26.0 — 2026-12-19
+
+**Minor** — Load an open scene again after its file was changed outside the editor (208 tools), the first checkpoint as soon as the editor has copied the project, and the MCP Pro panel in Japanese. **Update the addon and the server together.**
+
+### Added
+- **`reload_scene_from_path`** loads a scene that is open in the editor again from its file, after the `.tscn` was changed by hand, by `git checkout` or by your AI's own file tools. Until then the editor and `get_scene_tree` keep the old tree. Godot throws unsaved edits of that scene away without asking, so the tool refuses when there are some, unless `discard_unsaved: true`; those edits are in a checkpoint first, while automatic checkpoints are on. A scene that is not open is left alone. Contributed by **Vektor8298** (GitHub pull request #45), with the two points of the review by aallnneess: "not found" is told before "not a scene", and `discarded_unsaved` is only true when there really were unsaved edits. Before Godot 4.7 the title of the scene's tab tells it; when nothing can tell, the tool says so. A tab that is behind stays behind (Godot 4.4 and 4.5 brought it to the front).
+  - In Full, Lite (now 93 tools) and Code mode. Not in 3D mode, which stays at 100.
+- **The MCP Pro panel in Japanese** when Godot's editor is in Japanese. The tab History keeps its name: Godot's own History dock is called 履歴. The checkpoints that are made by themselves have a Japanese name in the panel; in the stored data and for the AI it stays "Before the AI's changes". Names that you or the AI chose are not translated, and messages that come from the plugin's tools stay English.
+
+### Checkpoints
+- **The first checkpoint is made as soon as the editor has copied the project after it started**, not only right before the first tool changes something. What an AI writes with its own file tools before it calls a tool can then be undone in the History tab. It costs the time of one checkpoint in the background (0.8 seconds with 10,000 files on our computer) and hardly any room: the copies were made at the start already.
+  - One that no tool and no undo used is not kept: it goes when it ends (after 10 minutes without tools) or at the next start. An editor that is opened often without an AI keeps none.
+  - The wait for the first copies in a large project is the same as before (30 to 50 seconds with 10,000 files).
+  - `GODOT_MCP_CHECKPOINT_AT_START=0` in the editor's environment switches this off.
+
+### Instructions for AI assistants
+- After writing the file of an open scene with its own tools, the AI calls `reload_scene_from_path`. Copy the new instruction file into your project if you use one.
+
+### Verified
+- See "What was tested" in the release notes.
+
+---
+
 ## v1.25.1 — 2026-12-18
 
 **Patch** — A History tab that shows more and lets you select nothing, a screenshot tool that says why there is no picture, and no more crash when a script ends the editor of Godot 4.4 or 4.5. No tool was added, renamed or removed. **Update the addon and the server together.**

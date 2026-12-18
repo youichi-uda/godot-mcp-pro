@@ -164,7 +164,7 @@ func _process(_delta: float) -> void:
 		_note_tool_scenes()
 	if not current.is_empty() and _busy().is_empty() and now - _last_tool > END_AFTER_SEC:
 		_last_tool = now  # not again while this one is ending
-		end_checkpoint()
+		_end_by_itself()
 
 
 ## Reads what is on the disk and makes the first copies, in the background.
@@ -183,6 +183,64 @@ func _start() -> void:
 	await _open_store()
 	if auto and is_inside_tree():
 		await _look_at_everything()
+	if auto and is_inside_tree() and _warm and OS.get_environment("GODOT_MCP_CHECKPOINT_AT_START") != "0":
+		await _begin_at_start()
+
+
+## The first checkpoint as soon as the first copies are there, not only before
+## the first tool: what an AI writes with its own file tools before it calls one
+## is after it then, and can be undone. The copies are made anyway, so it costs
+## the time of a checkpoint (0.8 s with 10,000 files, in the background) and
+## hardly any room. One that no tool and no undo used goes away when it ends,
+## and at the next start: an editor that is opened often without AI keeps none.
+func _begin_at_start() -> void:
+	_drop_unused_from_start()
+	# A tool that waited for the copies goes first, and makes its own.
+	for i in 10:
+		await get_tree().process_frame
+	while is_inside_tree() and (_beginning or _preparing > 0 or not _busy().is_empty()):
+		await get_tree().process_frame
+	if not is_inside_tree() or not current.is_empty() or restoring or not interrupted.is_empty() or not blocked.is_empty() or without or not auto:
+		return
+	_beginning = true
+	var made := await begin("", "auto")
+	_beginning = false
+	if made.has("id") and current == made["id"]:
+		store.update(current, {"at_start": true})
+		changed.emit()
+
+
+## Marks the open checkpoint as one that is needed: a tool changed something
+## since it, or a person undid something with it.
+func _note_used(id: String = current) -> void:
+	if store.infos.has(id) and store.infos[id].get("at_start", false) and not store.infos[id].get("used", false):
+		store.update(id, {"used": true})
+
+
+## Checkpoints made at the start that nothing used, and that no editor has open.
+func _drop_unused_from_start() -> void:
+	var removed := false
+	for id: String in store.ids():
+		var info: Dictionary = store.infos.get(id, {})
+		if id != current and info.get("at_start", false) and not info.get("used", false) and id != _restoring_from \
+				and (info.has("ended") or not store.is_editor_open(int(info.get("pid", 0)))) and not id in [interrupted.get("before", ""), interrupted.get("of", "")]:
+			removed = store.remove(id).is_empty() or removed
+	if removed:
+		store.prune(_needed(), index.files)
+
+
+## Ten minutes without tools: the open checkpoint ends. One from the start that
+## nothing used is not kept.
+func _end_by_itself() -> void:
+	var id := current
+	var started := _last_tool
+	await end_checkpoint()
+	# A tool that came while it ended may go on in it: then it stays.
+	if not id.is_empty() and current != id and store.infos.has(id) and store.infos[id].get("at_start", false) and not store.infos[id].get("used", false) \
+			and not restoring and not _beginning and _adding == 0 and not _looking and _preparing == 0 and _busy().is_empty() and _last_tool == started:
+		store.remove(id)
+		store.prune(_needed(), index.files)
+		changed.emit()
 
 
 func _open_store() -> void:
@@ -684,7 +742,7 @@ func _before(command: String, params: Dictionary) -> Dictionary:
 	_left_by_tool.clear()
 	var front := get_edited_root()
 	var same_front := front == front_then if front_path.is_empty() or front == null else front.scene_file_path == front_path
-	if not same_front and (command in ToolEffects.EDIT_SCENE_TOO or command == "save_scene" or (effect == ToolEffects.SCENE and not command in ["close_script", "reload_open_scripts"])):
+	if not same_front and (command in ToolEffects.EDIT_SCENE_TOO or command == "save_scene" or (effect == ToolEffects.SCENE and not command in ["close_script", "reload_open_scripts", "reload_scene_from_path"])):
 		return error_conflict("Another scene came to the front while copies were made, so nothing was changed.", {"suggestion": "Call open_scene for the scene that you mean, then try again."})
 	var scene := _path_of(front.scene_file_path) if front != null and not front.scene_file_path.is_empty() else ""
 	# A tool that saves in the editor saves what the person typed, too.
@@ -714,9 +772,10 @@ func _before(command: String, params: Dictionary) -> Dictionary:
 		ticket["unsaved_scenes"][path] = index.id_at(path)
 	# Edited before anybody listened, perhaps in a tab that is not in front.
 	ticket["scenes_of_nobody"] = ticket["unsaved_scenes"].keys().filter(func(path: String) -> bool: return not _has_known_author(path))
-	if command == "create_scene":  # it may write the same file, and the edits are gone all the same
+	if command in ["create_scene", "reload_scene_from_path"]:  # it may write the same file or read it again, and the edits are gone all the same
+		var reloaded := normalize_project_path(str(params.get("path", ""))) if command == "reload_scene_from_path" else ""
 		for path: String in unsaved_scenes():
-			if path in targets:
+			if path in targets or (not reloaded.is_empty() and paths_match(path, reloaded) and index.covers(path)):
 				ticket["unsaved_scenes"][path] = index.id_at(path)
 	if command == "execute_editor_script":
 		ticket["scenes_before"] = _hash_scenes(ticket["unsaved_scenes"].keys().filter(func(path: String) -> bool: return not _edited_by_tool.has(path)) + ([scene] if not ticket["unsaved_scenes"].has(scene) else []))
@@ -929,7 +988,8 @@ func after(ticket: Dictionary, answer: Variant) -> void:
 		if not ticket["scene"].is_empty() and not unsaved_now.has(ticket["scene"]):
 			_look_again(ticket["scene"])
 	for path: String in ticket["unsaved_scenes"]:
-		if ((command == "create_scene" and succeeded) or not unsaved_now.has(path)) and index.id_at(path) == ticket["unsaved_scenes"][path]:
+		var replaced: bool = succeeded and (command == "create_scene" or (command == "reload_scene_from_path" and result is Dictionary and result.get("reloaded") == true))
+		if (replaced or not unsaved_now.has(path)) and index.id_at(path) == ticket["unsaved_scenes"][path]:
 			var by_tool: bool = _edited_by_tool.has(path) and not _edited_by_person.has(path) and not _person_before.has(path)
 			store.append([{"p": path, "f": index.id_at(path), "o": index.id_at(path), "w": CheckpointStore.TOOL if by_tool else CheckpointStore.UNCLEAR, "n": command, "d": true}])
 	if ticket["effect"] == ToolEffects.ANY or (ToolEffects.DISCARDS.has(command) and succeeded):
@@ -944,7 +1004,7 @@ func after(ticket: Dictionary, answer: Variant) -> void:
 		# A tool that waited leaves the person time to work in the Inspector.
 		if ticket["frame"] == Engine.get_process_frames():
 			_resources.after_tool(ticket["resources_before"], index.files)
-	if not edited.is_empty() and succeeded and ticket["effect"] == ToolEffects.SCENE and not command in ["close_script", "reload_open_scripts"]:
+	if not edited.is_empty() and succeeded and ticket["effect"] == ToolEffects.SCENE and not command in ["close_script", "reload_open_scripts", "reload_scene_from_path"]:
 		var before: Dictionary = ticket.get("scenes_before", {})
 		if before.has(edited) and _hash_scenes([edited]) == before:
 			pass  # it had unsaved edits already, and the tool found nothing to do
@@ -953,6 +1013,9 @@ func after(ticket: Dictionary, answer: Variant) -> void:
 		elif not EditorInterface.has_method("get_unsaved_scenes"):
 			_look_again(edited)
 	_forget_saved_scenes()
+	# Also a tool that failed may have written something before.
+	if ticket["effect"] != ToolEffects.READ:
+		_note_used()
 	changed.emit()
 	tool_ended.emit()
 
@@ -987,7 +1050,7 @@ func _would_lose_edits(command: String, params: Dictionary) -> bool:
 				or (_throws_scripts_away.search(code) != null and _would_lose_edits("reload_open_scripts", {ToolEffects.DISCARDS["reload_open_scripts"]: true}))
 	if not ToolEffects.DISCARDS.has(command) or params.get(ToolEffects.DISCARDS[command], false) in [null, false, "", "false"]:
 		return false  # the tool refuses then
-	if command == "create_scene":  # with force it reads the open tab again
+	if command in ["create_scene", "reload_scene_from_path"]:  # with force or discard_unsaved it reads the open tab again
 		var scene := normalize_project_path(str(params.get("path", "")))
 		for path: String in unsaved_scenes():
 			if paths_match(path, scene) and index.covers(path):
@@ -1667,7 +1730,7 @@ func _begin(title: String, by: String) -> Dictionary:
 	if by != "restore" and not current.is_empty():
 		store.update(current, {"ended": Time.get_unix_time_from_system()})
 	var info := {
-		"name": title if not title.is_empty() else "Before the AI's changes",
+		"name": title if not title.is_empty() else AUTOMATIC,
 		"by": by, "pid": OS.get_process_id(),
 		"godot": get_godot_version_string(), "files": index.files.size(), "bytes": bytes,
 		"not_kept": not_kept.size(), "not_kept_files": not_kept.slice(0, 50),
@@ -2466,6 +2529,7 @@ func without_tool_changes(checkpoint: String, row: Dictionary) -> Dictionary:
 func restore(id: String, choices: Dictionary, by_person: bool) -> Dictionary:
 	if restoring or _beginning:
 		return error_conflict("Files are being put back or copied already. Nothing was changed.", {"suggestion": "Try again in a few seconds."})
+	_note_used(id)
 	_check_journal()
 	if not interrupted.is_empty():
 		return _refusal_interrupted()
@@ -2645,6 +2709,7 @@ func _restore_checked(id: String, choices: Dictionary, by_person: bool) -> Dicti
 	return success(out)
 
 
+const AUTOMATIC := "Before the AI's changes"  # the panel shows it in its own language
 const UNDOING := "Before undoing: "
 const TAKING_BACK := "Before taking an undo back: "
 

@@ -2,7 +2,7 @@
 
 > Language: English | [日本語](README.ja.md) | [Português (BR)](README.pt-br.md) | [Español](README.es.md) | [Русский](README.ru.md) | [简体中文](README.zh.md) | [हिन्दी](README.hi.md)
 >
-> This page is about the full version (207 tools, $15 once). The Free Edition (63 tools) is described in the [README of this repository](../README.md).
+> This page is about the full version (208 tools, $15 once). The Free Edition (63 tools) is described in the [README of this repository](../README.md).
 
 Premium MCP (Model Context Protocol) server for AI-powered Godot game development. Your AI assistant works in your open Godot editor: it builds scenes, writes scripts, plays the game, **records a bug and plays the same input again after the fix**.
 
@@ -31,13 +31,13 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 - **Editor Integration**: Works through Godot's editor API, scene tree and undo history
 - **JSON-RPC 2.0**: Standard protocol with proper error codes and suggestions
 
-**Platforms:** Windows 11 is tested for every version. 1.25 was not tested on macOS or Linux. There, the setup was last tested with v1.24 (Apple silicon and Ubuntu x64), and the work with a Godot editor with v1.20 (macOS and Ubuntu 26.04, Godot 4.7.2). See [INSTALL.md](../INSTALL.md#tested-on).
+**Platforms:** Windows 11 is tested for every version. 1.26 was not tested on macOS or Linux. There, the setup was last tested with v1.24 (Apple silicon and Ubuntu x64), and the work with a Godot editor with v1.20 (macOS and Ubuntu 26.04, Godot 4.7.2). See [INSTALL.md](../INSTALL.md#tested-on).
 
-**Godot versions:** 4.4 or later. 1.25.1 was tested on 4.4.1, 4.5.1, 4.6.2 and **4.8 stable**, and on 4.7.2 .NET. C# was tested on Godot .NET 4.4.1, 4.7.2 and 4.8. A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
+**Godot versions:** 4.4 or later. 1.26.0 was tested on 4.4.1, 4.5.1, 4.6.2 and **4.8 stable**, and on 4.7.2 .NET. C# was tested on Godot .NET 4.4.1, 4.7.2 and 4.8. A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
 
 ## What's in this repo
 
-> This repository holds the [Free Edition](../README.md) (63 tools: server and plugin) and the plugin, which both editions use. The server of the full version (207 tools) is in the paid package, **$15 once**, updates included:
+> This repository holds the [Free Edition](../README.md) (63 tools: server and plugin) and the plugin, which both editions use. The server of the full version (208 tools) is in the paid package, **$15 once**, updates included:
 >
 > - **itch.io**: <https://y1uda.itch.io/godot-mcp-pro>
 > - **Buy Me a Coffee**: <https://buymeacoffee.com/y1uda/extras>
@@ -73,7 +73,7 @@ Files moved or deleted outside Godot leave scenes that do not open. `find_broken
 
 ## Undo what the AI changed
 
-The plugin makes a checkpoint by itself before a tool changes your project for the first time. The **History** tab of the MCP Pro panel shows what changed since then, with the lines, and who changed it: a tool, you in the editor, or something outside Godot.
+The plugin makes a checkpoint by itself as soon as it has copied your project after the editor started (in a large project that takes a while), and otherwise before a tool changes your project for the first time. One that nothing used is not kept. The **History** tab of the MCP Pro panel shows what changed since then, with the lines, and who changed it: a tool, you in the editor, or something outside Godot.
 
 - Put back everything the tools changed, or only the files you choose. What you changed yourself is never selected for you.
 - Before anything is put back the present state is copied, so you can take the undo back.
@@ -86,15 +86,15 @@ The plugin makes a checkpoint by itself before a tool changes your project for t
 
 | Mode | Tools | For |
 |------|-------|----------|
-| **Full** (default) | 207 | Claude Code, Codex, Cursor, VS Code Copilot, Cline |
+| **Full** (default) | 208 | Claude Code, Codex, Cursor, VS Code Copilot, Cline |
 | **Code** (`--code`) | 3 | Clients that put every tool definition into the context |
 | **3D** (`--3d`) | 100 | Antigravity and other clients with a limit of 100 tools, for 3D |
-| **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
+| **Lite** (`--lite`) | 93 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode, local models with a small context |
 
 `setup.cmd setup --mode <name>` switches; by hand, put the option behind the path in `args`.
 
-- **Code** gives the AI three tools instead of 207: `godot_search` finds tools and their parameters, `godot_run` runs JavaScript that calls them, `godot_inspect` does the same with tools that change nothing. All 207 tools stay available. Your AI reads about 5,000 characters at the start (definitions and instructions) instead of about 220,000.
+- **Code** gives the AI three tools instead of 208: `godot_search` finds tools and their parameters, `godot_run` runs JavaScript that calls them, `godot_inspect` does the same with tools that change nothing. All 208 tools stay available. Your AI reads about 5,000 characters at the start (definitions and instructions) instead of about 220,000.
 - **Lite** has the project, scene, node, script, editor, input, runtime and input map tools.
 - **3D** has the Lite tools plus physics, AnimationTree and navigation, without `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `show_editor_dock`, `clear_editor_selection`, `reload_plugin` and `build_csharp`.
 - **Minimal** has 35: project info, scenes, nodes, scripts, editor errors, input and a look into the running game.
@@ -142,7 +142,7 @@ node /path/to/server/build/cli.js refs find
 
 Groups: project, scene, node, script, editor, input, repro, refs, undo, runtime. The Godot editor has to be open with the plugin on; the CLI uses ports 6510 to 6514. With several projects open, set the environment variable `GODOT_MCP_PROJECT` (see above).
 
-## All 207 Tools
+## All 208 Tools
 
 ### Project Tools (10)
 | Tool | Description |
@@ -158,7 +158,7 @@ Groups: project, scene, node, script, editor, input, repro, refs, undo, runtime.
 | `add_autoload` | Register autoload singleton |
 | `remove_autoload` | Remove autoload singleton |
 
-### Scene Tools (10)
+### Scene Tools (11)
 | Tool | Description |
 |------|-------------|
 | `get_scene_tree` | Live scene tree with hierarchy |
@@ -171,6 +171,7 @@ Groups: project, scene, node, script, editor, input, repro, refs, undo, runtime.
 | `stop_scene` | Stop running scene |
 | `save_scene` | Save current scene to disk |
 | `get_scene_exports` | List @export variables of all scripted nodes in a scene file |
+| `reload_scene_from_path` | Load an open scene again from its file after it was changed outside the editor; refuses over unsaved changes unless `discard_unsaved=true` |
 
 ### Node Tools (17)
 | Tool | Description |

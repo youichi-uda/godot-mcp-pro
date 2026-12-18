@@ -7,6 +7,7 @@ var command_router: Node = null
 const MAX_LOG_ENTRIES := 200
 const PanelColors := preload("res://addons/godot_mcp/ui/panel_colors.gd")
 const HistoryTab := preload("res://addons/godot_mcp/ui/history_tab.gd")
+const T := preload("res://addons/godot_mcp/ui/panel_text.gd")
 
 const BASE_PORT := 6505
 const MAX_PORT := 6509
@@ -38,8 +39,9 @@ var _tool_checkboxes: Dictionary = {}  # method_name -> CheckBox
 
 func _ready() -> void:
 	_colors = PanelColors.of(self)
-	# The panel is in English. Godot would translate the few words that its own
-	# editor uses as well ("History" even into the name of another dock).
+	# The panel has its own words, in English or the editor's language (panel_text.gd).
+	# Godot would translate the few words that its own editor uses as well
+	# ("History" even into the name of another dock).
 	auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	_build_ui()
 
@@ -126,7 +128,7 @@ func _build_ui() -> void:
 	header.add_child(_status_icon)
 
 	_status_label = Label.new()
-	_status_label.text = " MCP Pro: Waiting for connection..."
+	_status_label.text = T.t(" MCP Pro: Waiting for connection...")
 	header.add_child(_status_label)
 
 	var spacer := Control.new()
@@ -134,7 +136,7 @@ func _build_ui() -> void:
 	header.add_child(spacer)
 
 	_client_count_label = Label.new()
-	_client_count_label.text = "Clients: 0"
+	_client_count_label.text = T.t("Clients: %d") % 0
 	header.add_child(_client_count_label)
 
 	# Separator
@@ -151,6 +153,8 @@ func _build_ui() -> void:
 	_tab_container.add_child(_history_tab)
 	_build_clients_tab()
 	_build_tools_tab()
+	for i in _tab_container.get_tab_count():
+		_tab_container.set_tab_title(i, T.t(_tab_container.get_tab_title(i)))
 
 
 func _build_activity_tab() -> void:
@@ -164,7 +168,7 @@ func _build_activity_tab() -> void:
 	vbox.add_child(controls)
 
 	_show_details_check = CheckBox.new()
-	_show_details_check.text = "Show Response Details"
+	_show_details_check.text = T.t("Show Response Details")
 	_show_details_check.button_pressed = false
 	_show_details_check.toggled.connect(_on_show_details_toggled)
 	controls.add_child(_show_details_check)
@@ -174,7 +178,7 @@ func _build_activity_tab() -> void:
 	controls.add_child(ctrl_spacer)
 
 	var clear_btn := Button.new()
-	clear_btn.text = "Clear"
+	clear_btn.text = T.t("Clear")
 	clear_btn.pressed.connect(_on_clear_log)
 	controls.add_child(clear_btn)
 
@@ -205,7 +209,7 @@ func _build_clients_tab() -> void:
 		row.add_child(icon)
 
 		var lbl := Label.new()
-		lbl.text = "  Port %d  —  Disconnected" % p
+		lbl.text = T.t("  Port %d  —  Disconnected") % p
 		row.add_child(lbl)
 
 		_port_labels[p] = {"icon": icon, "label": lbl}
@@ -222,18 +226,18 @@ func _build_tools_tab() -> void:
 	vbox.add_child(controls)
 
 	_filter_edit = LineEdit.new()
-	_filter_edit.placeholder_text = "Filter tools..."
+	_filter_edit.placeholder_text = T.t("Filter tools...")
 	_filter_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_filter_edit.text_changed.connect(_on_filter_changed)
 	controls.add_child(_filter_edit)
 
 	var enable_all_btn := Button.new()
-	enable_all_btn.text = "Enable All"
+	enable_all_btn.text = T.t("Enable All")
 	enable_all_btn.pressed.connect(_on_enable_all)
 	controls.add_child(enable_all_btn)
 
 	var disable_all_btn := Button.new()
-	disable_all_btn.text = "Disable All"
+	disable_all_btn.text = T.t("Disable All")
 	disable_all_btn.pressed.connect(_on_disable_all)
 	controls.add_child(disable_all_btn)
 
@@ -276,7 +280,7 @@ func _process(_delta: float) -> void:
 		return
 
 	var count: int = websocket_server.get_client_count()
-	_client_count_label.text = "Clients: %d" % count
+	_client_count_label.text = T.t("Clients: %d") % count
 
 	var any_stale := false
 	if websocket_server.has_method("is_port_stale"):
@@ -287,13 +291,13 @@ func _process(_delta: float) -> void:
 
 	if count > 0:
 		_color(_status_icon, "good")
-		_status_label.text = " MCP Pro: Connected"
+		_status_label.text = T.t(" MCP Pro: Connected")
 	elif any_stale:
 		_color(_status_icon, "warning")
-		_status_label.text = " MCP Pro: ⚠ Reconnecting (stale connection detected)..."
+		_status_label.text = T.t(" MCP Pro: ⚠ Reconnecting (stale connection detected)...")
 	else:
 		_color(_status_icon, "bad")
-		_status_label.text = " MCP Pro: Waiting for connection..."
+		_status_label.text = T.t(" MCP Pro: Waiting for connection...")
 
 	# Update clients tab
 	_update_clients_tab()
@@ -326,29 +330,29 @@ func _update_clients_tab() -> void:
 			if websocket_server.has_method("get_port_idle_time"):
 				var idle: float = websocket_server.get_port_idle_time(p)
 				if idle >= 2.0:
-					idle_str = "  · idle %.0fs" % idle
+					idle_str = T.t("  · idle %.0fs") % idle
 
 			icon.text = "●"
 			_color(icon, "good")
-			lbl.text = "  Port %d  —  Connected%s%s" % [p, time_str, idle_str]
+			lbl.text = T.t("  Port %d  —  Connected%s%s") % [p, time_str, idle_str]
 		elif is_stale:
 			icon.text = "◐"
 			_color(icon, "warning")
-			lbl.text = "  Port %d  —  ⚠ Stale (reconnecting)" % p
+			lbl.text = T.t("  Port %d  —  ⚠ Stale (reconnecting)") % p
 		else:
 			icon.text = "○"
 			_color(icon, "bad")
-			lbl.text = "  Port %d  —  Disconnected" % p
+			lbl.text = T.t("  Port %d  —  Disconnected") % p
 
 
 # --- Activity callbacks ---
 
 func _on_client_connected() -> void:
-	_add_log("Client connected", "good")
+	_add_log(T.t("Client connected"), "good")
 
 
 func _on_client_disconnected() -> void:
-	_add_log("Client disconnected", "bad")
+	_add_log(T.t("Client disconnected"), "bad")
 
 
 func _on_command_executed(method: String, ok: bool) -> void:

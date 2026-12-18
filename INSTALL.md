@@ -61,10 +61,10 @@ Clients limit the number of tools or the size of their definitions in different 
 
 | Mode | Tools | For |
 |---|---|---|
-| `full` (default) | 207 | Claude Code, Codex, Cursor, VS Code, Cline: they load tool definitions only when needed, or have room for them |
-| `code` | 3 | Clients that put every definition into the context. The AI writes short JavaScript that calls the 207 tools |
+| `full` (default) | 208 | Claude Code, Codex, Cursor, VS Code, Cline: they load tool definitions only when needed, or have room for them |
+| `code` | 3 | Clients that put every definition into the context. The AI writes short JavaScript that calls the 208 tools |
 | `3d` | 100 | Clients with a limit of 100 tools, for 3D work |
-| `lite` | 92 | Clients with a limit of 100 tools (Windsurf, Junie, Gemini CLI) |
+| `lite` | 93 | Clients with a limit of 100 tools (Windsurf, Junie, Gemini CLI) |
 | `minimal` | 35 | OpenCode, local models with a small context |
 
 `setup.cmd setup --project <dir> --client cursor --mode code` switches; the same with `--mode full` switches back.

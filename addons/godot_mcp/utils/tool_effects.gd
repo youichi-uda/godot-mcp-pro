@@ -42,7 +42,7 @@ const SCENES := [
 	"add_trail_3d", "add_virtual_joystick", "apply_particle_preset", "assign_shader_material", "attach_script",
 	"bake_navigation_mesh", "batch_add_nodes", "batch_set_property", "close_script", "connect_signal",
 	"create_animation", "create_animation_tree", "create_particles", "delete_node", "disconnect_signal",
-	"duplicate_node", "move_node", "reload_open_scripts", "remove_animation", "remove_state_machine_state",
+	"duplicate_node", "move_node", "reload_open_scripts", "reload_scene_from_path", "remove_animation", "remove_state_machine_state",
 	"remove_state_machine_transition", "rename_node", "set_anchor_preset", "set_animation_keyframe",
 	"set_blend_tree_node", "set_navigation_layers", "set_node_groups", "set_particle_color_gradient",
 	"set_particle_material", "set_physics_layers", "set_shader_param", "set_theme_color", "set_theme_constant", "set_theme_font_size",
@@ -78,7 +78,7 @@ const OUTPUTS := ["save_path", "output_path", "output_dir", "save_dir"]
 ## These put a new resource in the place of the one that is in use.
 const REPLACE_RESOURCE := ["create_resource", "create_theme", "set_material_3d"]
 ## With this parameter they throw away unsaved edits of the file that is open.
-const DISCARDS := {"close_script": "discard_unsaved", "reload_open_scripts": "discard_unsaved", "create_scene": "force", "create_script": "force", "edit_script": "force",
+const DISCARDS := {"close_script": "discard_unsaved", "reload_open_scripts": "discard_unsaved", "reload_scene_from_path": "discard_unsaved", "create_scene": "force", "create_script": "force", "edit_script": "force",
 	"create_shader": "force", "edit_shader": "force"}
 const SETTINGS_TOOLS := ["add_autoload", "remove_autoload", "set_input_action", "set_project_setting"]
 const AUDIO_TOOLS := ["add_audio_bus", "add_audio_bus_effect", "set_audio_bus"]

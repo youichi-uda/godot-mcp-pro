@@ -61,10 +61,10 @@ sh setup.sh setup --project ~/games/mygame --client claude-code,codex --yes
 
 | モード | ツール数 | 向いている環境 |
 |---|---|---|
-| `full`（既定） | 207 | Claude Code、Codex、Cursor、VS Code、Cline。定義を必要なときだけ読むか、余裕があるクライアント |
-| `code` | 3 | すべての定義を最初に読み込むクライアント。AI が短い JavaScript を書いて 207 のツールを呼びます |
+| `full`（既定） | 208 | Claude Code、Codex、Cursor、VS Code、Cline。定義を必要なときだけ読むか、余裕があるクライアント |
+| `code` | 3 | すべての定義を最初に読み込むクライアント。AI が短い JavaScript を書いて 208 のツールを呼びます |
 | `3d` | 100 | ツール 100 個までのクライアントで 3D を作るとき |
-| `lite` | 92 | ツール 100 個までのクライアント（Windsurf、Junie、Gemini CLI） |
+| `lite` | 93 | ツール 100 個までのクライアント（Windsurf、Junie、Gemini CLI） |
 | `minimal` | 35 | OpenCode、文脈の小さいローカルモデル |
 
 `setup.cmd setup --project <フォルダ> --client cursor --mode code` で切り替え、`--mode full` で戻します。

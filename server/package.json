@@ -1,6 +1,6 @@
 {
   "name": "godot-mcp-pro-free",
-  "version": "1.25.1",
+  "version": "1.26.0",
   "description": "Godot MCP Pro Free Edition: an MCP server that lets AI assistants build, run and check Godot games in the open editor",
   "main": "build/index.js",
   "bin": {
@@ -34,7 +34,13 @@
   "engines": {
     "node": ">=18"
   },
-  "keywords": ["godot", "mcp", "ai", "editor", "gamedev"],
+  "keywords": [
+    "godot",
+    "mcp",
+    "ai",
+    "editor",
+    "gamedev"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/youichi-uda/godot-mcp-pro.git",
