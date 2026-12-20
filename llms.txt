@@ -6,7 +6,7 @@
 
 - Two editions with the same Godot plugin:
   - Free Edition: 63 tools, free to use, also for games that are sold. Source in this repository
-  - Full version: 208 tools, $15 once with updates included. https://godot-mcp.abyo.net/ and https://y1uda.itch.io/godot-mcp-pro. Purchased more than 3,700 times on itch.io, rated 4.7/5 from 15 ratings there (December 16, 2026)
+  - Full version: 208 tools, $15 once with updates included. https://godot-mcp.abyo.net/ and https://y1uda.itch.io/godot-mcp-pro. Purchased more than 3,700 times on itch.io, rated 4.4/5 from 16 ratings there (December 20, 2026)
 - Licenses: the plugin (`addons/godot_mcp/`) is MIT. The server of the Free Edition (`server/`) is source-available under the PolyForm Shield License 1.0.0: any use except offering a product that competes with it or with the full version. The text in `server/LICENSE` is what counts
 - Godot 4.4 or later, GDScript and C# (Godot .NET)
 - Nothing to install first: Node.js is in the Windows zip; on macOS and Linux the setup offers to fetch it. No Python or uv

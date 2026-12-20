@@ -6,7 +6,7 @@
 
 Premium MCP (Model Context Protocol) server for AI-powered Godot game development. Your AI assistant works in your open Godot editor: it builds scenes, writes scripts, plays the game, **records a bug and plays the same input again after the fix**.
 
-As of December 16, 2026, Godot MCP Pro has been purchased more than 3,700 times on itch.io and is the [#1 top-selling tool on itch.io](https://itch.io/tools/top-sellers/tag-godot) under the "godot", "mcp" and "ai" tags. It is rated 4.7/5 from 15 ratings [there](https://y1uda.itch.io/godot-mcp-pro).
+As of December 20, 2026, Godot MCP Pro has been purchased more than 3,700 times on itch.io and is the [#1 top-selling tool on itch.io](https://itch.io/tools/top-sellers/tag-mcp) under the "mcp" and "ai" tags, and #2 under "godot". It is rated 4.4/5 from 16 ratings [there](https://y1uda.itch.io/godot-mcp-pro).
 
 ## See it in action
 
