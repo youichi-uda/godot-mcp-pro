@@ -9,7 +9,10 @@ extends Node
 ## Limiting which servers this editor talks to (see README, "One editor, one
 ## server"):
 ## - Project setting godot_mcp_pro/allowed_ports (or env GODOT_MCP_ALLOWED_PORTS),
-##   e.g. "6506" or "6506,6507": only these ports are dialled.
+##   e.g. "6506" or "6506,6591": only these ports are dialled. Any port from 1
+##   to 65535 will do; the server needs the same one in GODOT_MCP_PORT. A value
+##   without a usable port connects to nothing: whoever limits the ports does
+##   not mean every server.
 ## - A server started with GODOT_MCP_EXCLUSIVE=1 marks its registry entry
 ##   exclusive; while such a server is announced, the editor talks to it alone
 ##   (the lowest such port if there are several).
@@ -55,6 +58,7 @@ const MAX_RECONNECT_INTERVAL := 30.0
 ## writes a new entry for it.
 const MAX_REGISTERED_FAILURES := 5
 const ALLOWED_PORTS_SETTING := "godot_mcp_pro/allowed_ports"
+const HIGHEST_PORT := 65535  # for allowed_ports; BASE_PORT to MAX_PORT is what is searched without it
 
 # Per-port connection state
 var _peers: Dictionary = {}  # port -> WebSocketPeer
@@ -75,7 +79,9 @@ var _registry_timer: float = 0.0
 var _retry_delay: Dictionary = {}  # port -> float (current reconnect interval)
 var _fail_streak: Dictionary = {}  # port -> int (dials in a row that never reached OPEN)
 var _entry_info: Dictionary = {}  # port -> {"exclusive": bool, "project": String} from the registry
-var _allowed_ports: Dictionary = {}  # port -> true; empty = every port allowed
+var _allowed_ports: Dictionary = {}  # port -> true; empty = no limit, unless _no_port_allowed
+var _no_port_allowed: bool = false  # allowed_ports is set, but has no usable port
+var _ports: Array[int] = []  # the ports that _process looks after
 var _ports_told: String = ""  # the allowed_ports value the last warning was about
 var _project_dir: String = ""
 
@@ -86,16 +92,18 @@ func start_server() -> void:
 	_project_dir = _normalize_project_dir(ProjectSettings.globalize_path("res://"))
 	_registered.clear()
 	_refresh_registry()
-	for p in range(BASE_PORT, MAX_PORT + 1):
+	for p in _ports:
 		_connected[p] = false
 		_timers[p] = 0.0
 		_retry_delay[p] = RECONNECT_INTERVAL
 		if _may_dial(p):
 			_try_connect(p)
-	if _registry_active:
-		print("[MCP] Connecting to MCP servers listed in the port registry (ports %d-%d)" % [BASE_PORT, MAX_PORT])
+	if _no_port_allowed:
+		print("[MCP] Connecting to no MCP server: no usable port in allowed_ports")
+	elif _registry_active:
+		print("[MCP] Connecting to MCP servers listed in the port registry (%s)" % describe_ports())
 	else:
-		print("[MCP] Connecting to ports %d-%d" % [BASE_PORT, MAX_PORT])
+		print("[MCP] Connecting to %s" % describe_ports())
 
 
 func stop_server() -> void:
@@ -135,6 +143,29 @@ func get_connected_ports() -> Array[int]:
 		if _connected[p]:
 			ports.append(p)
 	return ports
+
+
+## The ports of allowed_ports in order; empty when there is no limit (or no usable port).
+func get_allowed_ports() -> Array[int]:
+	var ports: Array[int] = []
+	ports.assign(_allowed_ports.keys())
+	ports.sort()
+	return ports
+
+
+## Whether allowed_ports is set without a usable port, so that nothing is dialled.
+func is_no_port_allowed() -> bool:
+	return _no_port_allowed
+
+
+## For the log. Only a port outside the usual range changes the wording.
+func describe_ports() -> String:
+	if _no_port_allowed:
+		return "no ports"
+	for p: int in _allowed_ports:
+		if not _is_searched(p):
+			return "%s %s" % ["port" if _allowed_ports.size() == 1 else "ports", ", ".join(get_allowed_ports().map(str))]
+	return "ports %d-%d" % [BASE_PORT, MAX_PORT]
 
 
 func get_port_connect_time(port: int) -> float:
@@ -186,6 +217,8 @@ func _registry_dirs() -> PackedStringArray:
 
 
 func _refresh_registry() -> void:
+	_allowed_ports = _read_allowed_ports()
+	_ports = _ports_to_watch()
 	var found: Dictionary = {}
 	var any_dir := false
 	for d in _registry_dirs():
@@ -197,7 +230,9 @@ func _refresh_registry() -> void:
 			if not f.is_valid_int():
 				continue
 			var p := f.to_int()
-			if p < BASE_PORT or p > MAX_PORT or found.has(p):
+			# Others are left out on purpose: an exclusive server there must not
+			# claim an editor that does not look for it.
+			if found.has(p) or not (_allowed_ports.has(p) or _is_searched(p)):
 				continue
 			found[p] = FileAccess.get_file_as_string(d.path_join(f))
 	if any_dir and not _registry_active:
@@ -214,8 +249,26 @@ func _refresh_registry() -> void:
 	_entry_info.clear()
 	for p: int in found:
 		_entry_info[p] = _parse_entry(str(found[p]))
-	_allowed_ports = _read_allowed_ports()
 	_drop_unpermitted_connections()
+
+
+## The usual range, what allowed_ports adds to it, and ports that still have a
+## socket after they were taken out of the setting.
+func _ports_to_watch() -> Array[int]:
+	var ports: Array[int] = []
+	ports.assign(range(BASE_PORT, MAX_PORT + 1))
+	for p: int in get_allowed_ports():
+		if not _is_searched(p):
+			ports.append(p)
+	for p: int in _peers:
+		if not _is_searched(p) and not _allowed_ports.has(p) and _peers[p] != null:
+			ports.append(p)
+	return ports
+
+
+## Whether the plugin looks at port p without being told to.
+func _is_searched(p: int) -> bool:
+	return p >= BASE_PORT and p <= MAX_PORT
 
 
 ## Registry entry {"pid","port"[,"exclusive"][,"project"]} -> the parts that
@@ -261,10 +314,16 @@ func _read_allowed_ports() -> Dictionary:
 		var warning := _ports_warning(from, parsed)
 		if not warning.is_empty():
 			push_warning(warning)
+	_no_port_allowed = _limits_to_nothing(parsed)
 	return parsed["ports"]
 
 
-## {"ports": port -> true, "ignored": what is no port of an MCP server}
+## A value with something in it, none of which is a port.
+func _limits_to_nothing(parsed: Dictionary) -> bool:
+	return parsed["ports"].is_empty() and not parsed["ignored"].is_empty()
+
+
+## {"ports": port -> true, "ignored": what is no port number}
 func _parse_ports(raw: String) -> Dictionary:
 	var ports := {}
 	var ignored := PackedStringArray()
@@ -272,8 +331,9 @@ func _parse_ports(raw: String) -> Dictionary:
 		var item := part.strip_edges()
 		if item.is_empty():
 			continue
-		var p := item.to_int() if item.is_valid_int() else -1
-		if p >= BASE_PORT and p <= MAX_PORT:
+		# More digits are no port, and to_int() would complain about too many.
+		var p := item.to_int() if item.is_valid_int() and item.lstrip("+-0").length() <= 5 else -1
+		if p >= 1 and p <= HIGHEST_PORT:
 			ports[p] = true
 		else:
 			ignored.append(item)
@@ -283,9 +343,9 @@ func _parse_ports(raw: String) -> Dictionary:
 func _ports_warning(from: String, parsed: Dictionary) -> String:
 	if parsed["ignored"].is_empty():
 		return ""
-	var text := "[MCP] %s: %s ignored. MCP servers only use the ports %d-%d." % [from, ", ".join(parsed["ignored"]), BASE_PORT, MAX_PORT]
-	if parsed["ports"].is_empty():
-		return text + " No port is left, so the value limits nothing: this editor connects as if it were empty. Correct it or empty it: the next version will connect to no server instead."
+	var text := "[MCP] %s: %s ignored. A port is a whole number from 1 to %d; separate several with commas." % [from, ", ".join(parsed["ignored"]), HIGHEST_PORT]
+	if _limits_to_nothing(parsed):
+		return text + " No port is left, so this editor connects to no MCP server. Write the GODOT_MCP_PORT of your server there, for example 6591, or empty it to connect to the ports %d-%d as usual." % [BASE_PORT, MAX_PORT]
 	return text + " This editor connects only to: %s." % ", ".join(parsed["ports"].keys().map(str))
 
 
@@ -311,10 +371,14 @@ func _project_matches(p: int) -> bool:
 
 ## Whether this editor may talk to port p at all, before registry/backoff.
 func _is_permitted(p: int) -> bool:
+	if _no_port_allowed:
+		return false
 	if not _project_matches(p) and not _entry_info[p]["checks_project"]:
 		return false
 	if not _allowed_ports.is_empty():
 		return _allowed_ports.has(p)
+	if not _is_searched(p):
+		return false  # was in allowed_ports until now
 	var exclusive := _exclusive_port()
 	return exclusive == -1 or exclusive == p
 
@@ -322,13 +386,26 @@ func _is_permitted(p: int) -> bool:
 ## Closes connections the rules above no longer allow — for example when an
 ## exclusive server appears after this editor already joined another one.
 func _drop_unpermitted_connections() -> void:
+	# A dial under way to a port that was taken out of the setting: it could
+	# still connect, and a command come through, before the next look here.
+	for p: int in _peers.keys():
+		if _peers[p] == null or _connected.get(p, false) or _is_permitted(p):
+			continue
+		if _no_port_allowed or not _allowed_ports.is_empty() or not _is_searched(p):
+			_peers[p].close()
+			_peers[p] = null
+			_timers[p] = 0.0
+			_handshake_timers[p] = 0.0
 	for p: int in _connected.keys():
 		if not _connected[p] or _is_permitted(p):
 			continue
 		var ws: WebSocketPeer = _peers.get(p)
 		if ws:
 			ws.close(4002, "Editor is bound to another MCP server")
-		print("[MCP] Leaving port %d: this editor is bound to another MCP server (allowed_ports / exclusive server)" % p)
+		if _no_port_allowed:
+			print("[MCP] Leaving port %d: no usable port in allowed_ports" % p)
+		else:
+			print("[MCP] Leaving port %d: this editor is bound to another MCP server (allowed_ports / exclusive server)" % p)
 		_connected[p] = false
 		_peers[p] = null
 		_timers[p] = 0.0
@@ -359,7 +436,7 @@ func _process(delta: float) -> void:
 		_registry_timer = 0.0
 		_refresh_registry()
 
-	for p in range(BASE_PORT, MAX_PORT + 1):
+	for p in _ports:
 		var ws: WebSocketPeer = _peers.get(p)
 
 		# No peer - try reconnect on timer, but only where a server may be.

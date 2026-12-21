@@ -89,7 +89,7 @@ Node.js を入れていない場合、`command` にはフォルダの中の Node
 
 モードはパスの後ろに書きます: `"args": ["/path/to/…/index.js", "--code"]`
 
-`GODOT_MCP_PORT` は、理由がなければ指定しないでください。サーバーが 6505〜6509 の空いているポートを使い、プラグインが見つけます。環境変数の一覧は [FULL-VERSION.md](docs/FULL-VERSION.md#environment-variables) にあります。
+`GODOT_MCP_PORT` は、理由がなければ指定しないでください。サーバーが 6505〜6509 の空いているポートを使い、プラグインが見つけます。プロジェクトごとに好きなポートを決めたい場合（番号は自由。AI のセッションを同時に 6 つ以上使うときは必要）は、`GODOT_MCP_PORT` と、プロジェクト設定 `godot_mcp_pro/allowed_ports` に同じ番号を書いてください。詳しくは [FULL-VERSION.md](docs/FULL-VERSION.md#environment-variables) の「A port for each project」にあります。環境変数の一覧は [FULL-VERSION.md](docs/FULL-VERSION.md#environment-variables) にあります。
 
 **Godot でプロジェクトを 2 つ以上開く場合**は、設定に `"env": { "GODOT_MCP_PROJECT": "C:/games/my-game" }` を加えてください。サーバーは、ほかのプロジェクトには何も送りません。指定しないと、先につながったエディタを使うため、目的のプロジェクトとは限りません。`GODOT_MCP_PORT` とプロジェクト設定の `godot_mcp_pro/allowed_ports` では防げません。フォルダは正しく書いてください。1.25 からは、違うフォルダを書くと必ず断り、両方のフォルダ名をエラーに出します。
 
@@ -111,8 +111,10 @@ node /path/to/godot-mcp-pro/server/build/index.js --http
 
 | 環境 | 状況 |
 |---|---|
-| Windows 11、Godot 4.4.1・4.5.1・4.6.2・4.7.2 .NET・4.8 stable | この版で確認（内容は CHANGELOG）。画面を見ての確認は 4.8 |
-| Node.js を PATH から外した状態からのセットアップ: Windows 11 | この版で確認（Godot 4.4.1・4.5.1・4.6.2・4.8 との接続まで） |
+| Windows 11、Godot 4.4.1・4.8 stable | この版で確認（全段の回帰試験）。画面を見ての確認は 4.8 |
+| Windows 11、Godot 4.6.2 | この版では新しいポートの動きだけ確認。ほかは v1.26.0 で確認 |
+| Windows 11、Godot 4.5.1・4.7.2 .NET | v1.26.0 で確認。**この版では未確認** |
+| Node.js を PATH から外した状態からのセットアップ: Windows 11 | この版で確認（Godot 4.8 で） |
 | Node.js がない状態からのセットアップ: macOS（Apple シリコン）、Ubuntu x64 | v1.24.0 で確認、この版では未実施（Node.js の取得、setup・doctor・repair・undo、サーバーの起動）。Godot との接続は含みません |
 | macOS と Godot | v1.20.2 のときに 4.7.2 で手作業で確認。**この版では未確認** |
 | Ubuntu 26.04 と Godot | v1.20.x のときに 4.7.2（X11）で 250 手順の実動作試験。**この版では未確認** |

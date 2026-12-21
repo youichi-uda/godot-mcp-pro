@@ -147,7 +147,7 @@ export function parseAllowedPorts(value: string): { ports: number[]; ignored: st
   const ignored: string[] = [];
   for (const item of value.split(/[,; ]/).map((part) => part.trim()).filter(Boolean)) {
     const port = /^[+-]?\d+$/.test(item) ? Number(item) : NaN;
-    if (port >= 6505 && port <= 6514) ports.add(port);
+    if (port >= 1 && port <= 65535) ports.add(port);
     else ignored.push(item);
   }
   return { ports: [...ports], ignored };
@@ -157,6 +157,9 @@ const unquote = (v: string | null): string => {
   const m = /^"(.*)"$/.exec(v ?? "");
   return m ? m[1].replace(/\\(["\\])/g, "$1") : "";
 };
+
+/** A setting that the plugin reads with str(): allowed_ports=6591 counts like allowed_ports="6591". */
+const asText = (v: string | null): string => (v === null || v === "null" ? "" : v.startsWith('"') ? unquote(v) : v);
 
 export function readProject(dir: string): ProjectState {
   const text = readFileSync(join(dir, "project.godot"), "utf8");
@@ -175,7 +178,7 @@ export function readProject(dir: string): ProjectState {
     pluginVersion: pluginVersionIn(addon),
     pluginEnabled: (projectValue(text, "editor_plugins", "enabled") ?? "").includes(`"${PLUGIN_CFG}"`),
     pluginIsLink: link,
-    allowedPorts: unquote(projectValue(text, "godot_mcp_pro", "allowed_ports")),
+    allowedPorts: asText(projectValue(text, "godot_mcp_pro", "allowed_ports")),
     requireToken: projectValue(text, "godot_mcp_pro", "require_connection_token") === "true",
     features: [...(projectValue(text, "application", "config/features") ?? "").matchAll(/"([^"]*)"/g)].map(
       (m) => m[1]

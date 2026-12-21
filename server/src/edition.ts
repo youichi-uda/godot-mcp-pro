@@ -1,5 +1,5 @@
 /** The version of this server; the same as the plugin it comes with (tests/package.test.ts). */
-export const VERSION = "1.26.0";
+export const VERSION = "1.27.0";
 export const LICENSE = "server: PolyForm Shield License 1.0.0 (server/LICENSE), plugin: MIT";
 
 export const PRICE = "$15 once, updates included";

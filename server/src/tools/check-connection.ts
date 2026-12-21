@@ -35,7 +35,7 @@ function older(a: string, b: string): boolean {
   return false;
 }
 
-/** The ports that the plugin dials; it ignores others in its settings. */
+/** The ports that the plugin dials by itself; others only when its setting allowed_ports has them. */
 const PLUGIN_PORTS = [6505, 6514];
 const dialed = (port: number) => port >= PLUGIN_PORTS[0] && port <= PLUGIN_PORTS[1];
 
@@ -117,17 +117,26 @@ export function whyNoAnswer(error: unknown): Problem {
 export function whyNotConnected(...args: Parameters<typeof projectReasons>): Problem[] {
   const [project, port, , , , taken = []] = args;
   const reasons = projectReasons(...args);
-  if (dialed(port)) return reasons;
   const allowed = allowedPorts(project);
-  return [...reasons, {
-    what: `This server uses port ${port}, and the plugin only looks at ${PLUGIN_PORTS[0]} to ${PLUGIN_PORTS[1]}.`,
-    fix: allowed.length > 0 ? usePort(allowed, taken) : "Remove GODOT_MCP_PORT from the client config and restart the AI client.",
-  }];
+  if (dialed(port) || allowed.includes(port) || noPortAllowed(project)) return reasons;
+  return [...reasons, allowed.length > 0
+    ? { what: onlyTo(allowed, port), fix: usePort(allowed, taken) }
+    : {
+      what: `This server uses port ${port}, and the plugin only looks at ${PLUGIN_PORTS[0]} to ${PLUGIN_PORTS[1]}.`,
+      fix: `Remove GODOT_MCP_PORT from the client config and restart the AI client. Or write ${port} into the project setting godot_mcp_pro/allowed_ports.`,
+    }];
 }
 
 /** From the project: GODOT_MCP_ALLOWED_PORTS counts in the environment of Godot, which cannot be seen from here. */
 const allowedPorts = (project: ProjectState | null) =>
   parseAllowedPorts(project?.allowedPorts ?? "").ports;
+
+/** The setting has something in it, but no port: then the plugin connects to no server. */
+const noPortAllowed = (project: ProjectState | null) =>
+  allowedPorts(project).length === 0 && parseAllowedPorts(project?.allowedPorts ?? "").ignored.length > 0;
+
+const onlyTo = (allowed: number[], port: number) =>
+  `The project only lets its plugin connect to port ${allowed.join(", ")}, and this server uses ${port}.`;
 
 /** How to get this server onto a port that the project allows. */
 function usePort(allowed: number[], taken: number[]): string {
@@ -171,17 +180,23 @@ function projectReasons(
   const allowed = allowedPorts(project);
   if (allowed.length > 0 && dialed(port) && !allowed.includes(port)) {
     out.unshift({
-      what: `The project only lets its plugin connect to port ${allowed.join(", ")}, and this server uses ${port}.`,
+      what: onlyTo(allowed, port),
       fix: `${usePort(allowed, taken)} Or clear the project setting godot_mcp_pro/allowed_ports.`,
+    });
+  }
+  if (noPortAllowed(project)) {
+    out.unshift({
+      what: `The project setting godot_mcp_pro/allowed_ports has no usable port (${project.allowedPorts}), so the plugin connects to no server.`,
+      fix: `Write the port of this server there: ${port}.${dialed(port) ? " Or clear the setting." : ""}`,
     });
   }
   if (project.requireToken && !env.GODOT_MCP_TOKEN?.trim() && !env.GODOT_MCP_TOKEN_FILE) {
     out.unshift({ what: "The project requires a connection token, and this server has none.", fix: TOKEN_FIX });
   }
-  if (exclusive !== null && allowed.length === 0) { // the setting comes before such a claim
+  if (exclusive !== null && allowed.length === 0 && !noPortAllowed(project)) { // the setting comes before such a claim
     out.unshift({ what: `Another AI session (port ${exclusive}) has the editor for itself (GODOT_MCP_EXCLUSIVE).`, fix: "Close that session, or remove GODOT_MCP_EXCLUSIVE from its config." });
   }
-  if (out.length === 0 && dialed(port)) {
+  if (out.length === 0 && (dialed(port) || allowed.includes(port))) {
     out.push({
       what: running === "yes" ? "The project is open and the plugin is enabled, but it did not connect." : "The plugin is enabled, but it did not connect. Whether the project is open in Godot could not be found out.",
       fix: "In Godot, open the MCP Pro panel at the bottom. If it is missing or shows no connection, restart the editor and look for errors in the Output panel. If GODOT_MCP_ALLOWED_PORTS is set where Godot runs, it has to contain the port of this server.",

@@ -31,9 +31,9 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 - **Editor Integration**: Works through Godot's editor API, scene tree and undo history
 - **JSON-RPC 2.0**: Standard protocol with proper error codes and suggestions
 
-**Platforms:** Windows 11 is tested for every version. 1.26 was not tested on macOS or Linux. There, the setup was last tested with v1.24 (Apple silicon and Ubuntu x64), and the work with a Godot editor with v1.20 (macOS and Ubuntu 26.04, Godot 4.7.2). See [INSTALL.md](../INSTALL.md#tested-on).
+**Platforms:** Windows 11 is tested for every version. 1.27 was not tested on macOS or Linux. There, the setup was last tested with v1.24 (Apple silicon and Ubuntu x64), and the work with a Godot editor with v1.20 (macOS and Ubuntu 26.04, Godot 4.7.2). See [INSTALL.md](../INSTALL.md#tested-on).
 
-**Godot versions:** 4.4 or later. 1.26.0 was tested on 4.4.1, 4.5.1, 4.6.2 and **4.8 stable**, and on 4.7.2 .NET. C# was tested on Godot .NET 4.4.1, 4.7.2 and 4.8. A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
+**Godot versions:** 4.4 or later. 1.27.0 was tested on 4.4.1 and **4.8 stable**, the ports of each project on 4.6.2 as well; 1.26.0 also on 4.5.1 and 4.7.2 .NET. C# was tested on Godot .NET 4.4.1 and 4.8. A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
 
 ## What's in this repo
 
@@ -128,6 +128,17 @@ Several clients can connect at the same time, and again after they have closed. 
 - **Without it**, the server uses the editor that connects first, which may not be the one you mean. The first answer after a second project has connected says so in one line.
 
 **Several AI sessions, one editor.** By default the plugin connects to every MCP server it finds (one per client session), so two sessions can drive the same editor. To keep an editor to one server, start that server with `GODOT_MCP_EXCLUSIVE=1` and `GODOT_MCP_PROJECT`. Or set the project setting `godot_mcp_pro/allowed_ports` (e.g. `6506`; the editor's environment variable `GODOT_MCP_ALLOWED_PORTS` overrides it) together with `GODOT_MCP_PORT`. This only says which servers the editor looks for, not which project a server may change: set `GODOT_MCP_PROJECT` as well.
+
+**A port for each project.** With more than five AI sessions at a time, the ports 6505 to 6509 are not enough. Give every project a port of its own, any number from 1 to 65535:
+
+1. In Godot, Project Settings > Godot MCP Pro > `allowed_ports`: for example `6591`. Several are separated by commas.
+2. In the AI client's configuration of that project: `"env": { "GODOT_MCP_PORT": "6591", "GODOT_MCP_PROJECT": "C:/games/my-game" }`
+
+- The editor connects only to the ports in the setting, within a second after you changed it. The tab Clients of the MCP Pro panel shows them. Empty means 6505 to 6514, as usual.
+- What is not a port number is ignored with a warning in Godot's output. **If nothing else is in the setting, the editor connects to no server.** Ranges such as `6505-6530` are not understood: write every port.
+- Editors without the setting still connect to every server on 6505 to 6514. A port outside that range keeps them away.
+- `godot-cli` uses 6510 to 6514, where an editor with this setting does not look. Add a second port for it, `6591,7591`, and call it with `--port 7591`. The port of a running MCP server cannot be used by both at once.
+- `setup.cmd doctor --project <dir>` says when the two numbers do not match.
 
 ## Command line
 

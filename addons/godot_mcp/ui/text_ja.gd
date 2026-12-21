@@ -16,6 +16,7 @@ const TEXT := {
 	"Show Response Details": "答えの中身も出す",
 	"Clear": "消す",
 	"  Port %d  —  Disconnected": "  ポート %d  —  切れています",
+	"  No usable port in godot_mcp_pro/allowed_ports: connecting to no server": "  godot_mcp_pro/allowed_ports に使えるポートがないので、どのサーバーにもつなぎません",
 	"  Port %d  —  Connected%s%s": "  ポート %d  —  接続中%s%s",
 	"  Port %d  —  ⚠ Stale (reconnecting)": "  ポート %d  —  ⚠ 応答なし（つなぎ直し中）",
 	"  · idle %.0fs": "  · %.0f 秒なにもなし",

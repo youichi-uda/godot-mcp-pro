@@ -29,6 +29,9 @@ var _log_scroll: ScrollContainer
 
 # Clients tab
 var _port_labels: Dictionary = {}  # port -> {icon: Label, label: Label}
+var _clients_scroll: ScrollContainer
+var _port_rows: VBoxContainer
+var _no_port_label: Label
 
 # Tools tab
 var _filter_edit: LineEdit
@@ -199,9 +202,35 @@ func _build_clients_tab() -> void:
 	vbox.name = "Clients"
 	_tab_container.add_child(vbox)
 
-	for p in range(BASE_PORT, MAX_PORT + 1):
+	_clients_scroll = ScrollContainer.new()
+	_clients_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_clients_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vbox.add_child(_clients_scroll)
+	_port_rows = VBoxContainer.new()
+	_port_rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_clients_scroll.add_child(_port_rows)
+
+	_no_port_label = Label.new()
+	_no_port_label.text = T.t("  No usable port in godot_mcp_pro/allowed_ports: connecting to no server")
+	_no_port_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART  # must not widen the dock
+	_no_port_label.visible = false
+	_port_rows.add_child(_no_port_label)
+
+	_show_ports(range(BASE_PORT, MAX_PORT + 1))
+
+
+## One row for each port.
+func _show_ports(ports: Array) -> void:
+	for info: Dictionary in _port_labels.values():
+		info["row"].queue_free()
+	_port_labels.clear()
+	# A long list must not make the panel higher than the five rows do.
+	var few := ports.size() <= MAX_PORT - BASE_PORT + 1
+	_clients_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED if few else ScrollContainer.SCROLL_MODE_AUTO
+	_clients_scroll.custom_minimum_size.y = 0.0 if few else 80 * EditorInterface.get_editor_scale()
+	for p: int in ports:
 		var row := HBoxContainer.new()
-		vbox.add_child(row)
+		_port_rows.add_child(row)
 
 		var icon := Label.new()
 		icon.text = "○"
@@ -212,7 +241,15 @@ func _build_clients_tab() -> void:
 		lbl.text = T.t("  Port %d  —  Disconnected") % p
 		row.add_child(lbl)
 
-		_port_labels[p] = {"icon": icon, "label": lbl}
+		_port_labels[p] = {"icon": icon, "label": lbl, "row": row}
+
+
+## The ports of allowed_ports, which can change while the editor runs; without it the usual ones.
+func _ports_to_show() -> Array:
+	if websocket_server.has_method("is_no_port_allowed") and websocket_server.is_no_port_allowed():
+		return []
+	var allowed: Array = websocket_server.get_allowed_ports() if websocket_server.has_method("get_allowed_ports") else []
+	return range(BASE_PORT, MAX_PORT + 1) if allowed.is_empty() else allowed
 
 
 func _build_tools_tab() -> void:
@@ -282,9 +319,14 @@ func _process(_delta: float) -> void:
 	var count: int = websocket_server.get_client_count()
 	_client_count_label.text = T.t("Clients: %d") % count
 
+	var ports := _ports_to_show()
+	if ports != _port_labels.keys():
+		_show_ports(ports)
+	_no_port_label.visible = ports.is_empty()
+
 	var any_stale := false
 	if websocket_server.has_method("is_port_stale"):
-		for p in range(BASE_PORT, MAX_PORT + 1):
+		for p: int in ports:
 			if websocket_server.is_port_stale(p):
 				any_stale = true
 				break

@@ -17,6 +17,8 @@ import { checkpointTimeMs } from "./utils/read-only.js";
 
 const BASE_PORT = 6505;
 const MAX_PORT = 6509;
+/** The plugin looks for servers on BASE_PORT to this one (the last five are for the command line), and elsewhere only where allowed_ports says so. */
+const LAST_SEARCHED_PORT = 6514;
 const COMMAND_TIMEOUT_MS = 30000;
 const HEARTBEAT_INTERVAL_MS = 10000;
 const HEARTBEAT_TIMEOUT_MS = HEARTBEAT_INTERVAL_MS * 3;
@@ -349,6 +351,9 @@ export class GodotConnection {
       `Godot editor is not connected on port ${this.port}. ` +
       (this.wanted ? `This server only takes the one with the project ${this.wanted} (GODOT_MCP_PROJECT). ` : "") +
       `Make sure the Godot MCP Pro plugin is enabled and the editor is running. ` +
+      (this.port < BASE_PORT || this.port > LAST_SEARCHED_PORT
+        ? `The editor only looks for port ${this.port} when it is in the project setting godot_mcp_pro/allowed_ports, and the plugin there has to be as new as this server. `
+        : "") +
       `Right after this server starts the editor may need a few seconds to dial in: ` +
       `call wait_for_editor, or set GODOT_MCP_CONNECT_WAIT_MS to wait automatically.`
     );

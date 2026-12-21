@@ -356,11 +356,11 @@ function pluginChecks(pkg: PackagePaths, project: ProjectState): Check[] {
       label: "Allowed ports",
       status: "warn",
       detail:
-        `${from}: ${ignored.join(", ")} ignored, MCP servers only use the ports 6505-6514` +
-        (ports.length > 0 ? `; the editor connects only to ${ports.join(", ")}` : "; no port is left, so it limits nothing and the editor connects as if it were empty"),
+        `${from}: ${ignored.join(", ")} ignored, a port is a whole number from 1 to 65535` +
+        (ports.length > 0 ? `; the editor connects only to ${ports.join(", ")}` : "; no port is left, so the editor connects to no server"),
       hint: ports.length > 0
         ? "Correct it."
-        : "Correct it or empty it: with the next version the editor will connect to no server instead.",
+        : "Write the GODOT_MCP_PORT of your server there, for example 6591, or empty it to connect to the ports 6505-6514 as usual.",
     });
   }
   return out;
@@ -430,6 +430,17 @@ async function configChecks(pkg: PackagePaths, project: ProjectState): Promise<C
           hint: "A second AI session then finds no port. To remove it: repair --unpin-port",
         });
       }
+      const missed = missedPorts(project, entry);
+      if (missed) {
+        out.push({
+          id: `allowed-ports:${where}`,
+          label: "Allowed ports",
+          status: "warn",
+          detail: `the editor only connects to port(s) ${missed.join(", ")} (godot_mcp_pro/allowed_ports), but ${where} ` +
+            (entry.env.GODOT_MCP_PORT ? `has GODOT_MCP_PORT=${entry.env.GODOT_MCP_PORT}` : "has no GODOT_MCP_PORT, so the server takes one from 6505-6509"),
+          hint: `Use the same port in both places: "env": { "GODOT_MCP_PORT": "${missed[0]}" }`,
+        });
+      }
     }
     if (state.entries.length > 1) {
       out.push({
@@ -455,6 +466,19 @@ async function configChecks(pkg: PackagePaths, project: ProjectState): Promise<C
 }
 
 const switchedOff = (entry: ServerEntry) => entry.raw.disabled === true || entry.raw.enabled === false;
+
+/** The setting names a port outside the usual range 6505-6514. */
+const beyond = (ports: number[]) => ports.some((p) => p < 6505 || p > 6514);
+
+/** The ports that the editor looks for, when this server never uses one of them; else null. */
+function missedPorts(project: ProjectState, entry: ServerEntry): number[] | null {
+  const { ports } = parseAllowedPorts(project.allowedPorts);
+  const pinned = entry.env.GODOT_MCP_PORT?.trim();
+  // An editor started with GODOT_MCP_ALLOWED_PORTS does not read the setting.
+  if (!beyond(ports) || switchedOff(entry) || pinned?.includes("${") || process.env.GODOT_MCP_ALLOWED_PORTS) return null;
+  const reached = pinned ? ports.includes(Number(pinned)) : ports.some((p) => p >= 6505 && p <= 6509);
+  return reached ? null : ports;
+}
 
 /** The folder in GODOT_MCP_PROJECT of a client's entry; null without one, or when it has variables or is switched off. */
 function projectOf(entry: ServerEntry, dir: string): string | null {
@@ -528,21 +552,28 @@ const portsHere = () => parseAllowedPorts(process.env.GODOT_MCP_ALLOWED_PORTS ??
 async function connectionChecks(project: ProjectState, connectMs: number): Promise<Check[]> {
   const out: Check[] = [];
   const owners = registeredPorts();
+  const { ports, ignored } = parseAllowedPorts(project.allowedPorts);
+  const own = beyond(ports); // then 6505-6509 say nothing about this project
+  const range = own ? ports : [6505, 6506, 6507, 6508, 6509];
   const busy: number[] = [];
-  for (let p = 6505; p <= 6509; p++) if (!(await portFree(p))) busy.push(p);
+  for (const p of range) if (!(await portFree(p))) busy.push(p);
   const who = busy
     .map((p) => {
       const o = owners.find((x) => x.port === p);
       return o ? `${p} (process ${o.pid}${o.project ? `, project ${o.project}` : ""})` : `${p}`;
     })
     .join(", ");
+  const full = !own && busy.length === range.length;
   out.push({
     id: "ports",
-    label: "Ports 6505-6509",
-    status: busy.length === 5 ? "fail" : "ok",
-    detail:
-      busy.length === 5 ? `all in use: ${who}` : busy.length > 0 ? `${5 - busy.length} free; in use: ${who}` : "all free",
-    hint: "Each running AI session keeps one port. Close the sessions you no longer need.",
+    label: own ? `Allowed ports ${ports.join(", ")}` : "Ports 6505-6509",
+    status: full ? "fail" : "ok",
+    detail: own
+      ? busy.length > 0 ? `in use: ${who}` : "no server on them now"
+      : full ? `all in use: ${who}` : busy.length > 0 ? `${5 - busy.length} free; in use: ${who}` : "all free",
+    hint: own
+      ? "A server takes such a port when its GODOT_MCP_PORT names it."
+      : "Each running AI session keeps one port. Close the sessions you no longer need.",
   });
   const exclusive = owners.find((o) => o.exclusive && busy.includes(o.port));
   if (exclusive) {
@@ -583,8 +614,7 @@ async function connectionChecks(project: ProjectState, connectMs: number): Promi
     });
     return out;
   }
-  if (connectMs <= 0 || busy.length === 5) return out;
-  const { ports } = parseAllowedPorts(project.allowedPorts);
+  if (connectMs <= 0 || full) return out;
   if (ports.length > 0) {
     out.push({
       ...editor,
@@ -599,6 +629,25 @@ async function connectionChecks(project: ProjectState, connectMs: number): Promi
       ...editor,
       status: "info",
       detail: `open; GODOT_MCP_ALLOWED_PORTS is set here, and an editor started with it only connects to port(s) ${portsHere().join(", ")}, so the connection was not tested`,
+    });
+    return out;
+  }
+
+  if (ignored.length > 0) {
+    out.push({
+      ...editor,
+      status: "fail",
+      detail: "open, but it connects to no server: no usable port in godot_mcp_pro/allowed_ports",
+      hint: "Correct or empty the setting; the editor notices it within a second when you change it in Godot.",
+    });
+    return out;
+  }
+  const here = parseAllowedPorts(process.env.GODOT_MCP_ALLOWED_PORTS ?? "");
+  if (here.ignored.length > 0) {
+    out.push({
+      ...editor,
+      status: "info",
+      detail: "open; GODOT_MCP_ALLOWED_PORTS is set here without a usable port, and an editor started with it connects to no server, so the connection was not tested",
     });
     return out;
   }

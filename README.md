@@ -103,7 +103,7 @@ How it works: the client starts the server (stdio). The server listens on the fi
 | Environment variable | |
 |---|---|
 | `GODOT_MCP_PROJECT` | the project folder: nothing is sent to an editor that has another project open. Without it, the first editor that connects is used, so **set it when you have several projects open** |
-| `GODOT_MCP_PORT` | use exactly this port |
+| `GODOT_MCP_PORT` | use exactly this port. The plugin looks at 6505 to 6514 by itself; for any other number write the same one into Project Settings > Godot MCP Pro > `allowed_ports`. The editor then connects to that port only, so every project can have its own |
 | `GODOT_MCP_CONNECT_WAIT_MS` | when a tool is called before the editor has connected, wait up to this many ms. Without this setting only calls in the first 5 seconds after the server started wait, until those are over; `0` never waits |
 | `GODOT_MCP_EXCLUSIVE` | `1`: the editor talks to this server only |
 
@@ -113,7 +113,7 @@ For clients that connect by URL: `node server/build/index.js --http` and `http:/
 
 ## Tested on
 
-Version 1.26.0 on Windows 11, with Godot 4.4.1, 4.5.1, 4.6.2, 4.7.2 .NET and 4.8: every tool was called in an editor without a window, from an empty project to a game that is played, fails, is fixed and works. The screenshots were checked with a real window on 4.4.1, 4.7.2 and 4.8. C# was built and run with Godot .NET 4.4.1, 4.7.2 and 4.8.
+Version 1.27.0 on Windows 11, with Godot 4.4.1 and 4.8: every tool was called in an editor without a window, from an empty project to a game that is played, fails, is fixed and works. The screenshots were checked with a real window on 4.8, C# was built and run with Godot .NET 4.4.1 and 4.8. Version 1.26.0 was tested with 4.5.1, 4.6.2 and 4.7.2 .NET as well.
 
 Not tested for this version: macOS and Linux with a Godot editor, Windows on Arm.
 

@@ -287,12 +287,18 @@ describe("the reasons", () => {
 
   it("goes by the ports that the plugin dials", () => {
     const some = project("A", { settings: '[godot_mcp_pro]\n\nallowed_ports="8001, 6507"\n' });
-    expect(why(some).fix).toContain("GODOT_MCP_PORT=6507");
-    expect(why(some, 6507).what).toContain("did not connect");
-    const none = project("B", { settings: '[godot_mcp_pro]\n\nallowed_ports="8001"\n' });
-    expect(why(none).what).toContain("did not connect"); // the plugin ignores this setting
-    expect(why(none, 7000).fix).toContain("Remove GODOT_MCP_PORT");
-    expect(why(some, 7000).fix).toContain("GODOT_MCP_PORT=6507");
+    expect(why(some).fix).toContain("GODOT_MCP_PORT=8001");
+    for (const port of [6507, 8001]) expect(why(some, port).what).toContain("did not connect");
+    expect(why(some, 7000)).toMatchObject({ what: expect.stringContaining("only lets its plugin connect to port 8001, 6507"), fix: expect.stringContaining("GODOT_MCP_PORT=8001") });
+    const none = project("B");
+    expect(why(none, 7000).fix).toMatch(/Remove GODOT_MCP_PORT.*7000 into the project setting/);
+    // Something that is no port: the plugin connects to nothing, whatever this server has.
+    const auto = project("D", { settings: '[godot_mcp_pro]\n\nallowed_ports="auto"\n' });
+    for (const port of [6505, 7000]) {
+      const all = whyNotConnected(readProject(auto), port, "yes", 6507, {});
+      expect(all).toHaveLength(1);
+      expect(all[0].what).toContain("no usable port (auto)");
+    }
     // Not a port that another session has.
     const two = readProject(project("C", { settings: '[godot_mcp_pro]\n\nallowed_ports="6505,6507"\n' }));
     const fix = (taken: number[], port = 6506) => whyNotConnected(two, port, "yes", null, {}, taken)[0].fix;

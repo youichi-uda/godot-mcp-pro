@@ -87,7 +87,7 @@ func _enter_tree() -> void:
 	var ver := "unknown"
 	if cfg.load("res://addons/godot_mcp/plugin.cfg") == OK:
 		ver = cfg.get_value("plugin", "version", "unknown")
-	print("[MCP] Godot MCP Pro v%s started (ports 6505-6514)" % ver)
+	print("[MCP] Godot MCP Pro v%s started (%s)" % [ver, websocket_server.describe_ports()])
 
 
 ## Called by Godot 4.6+ for every game it starts. Older versions ignore it and

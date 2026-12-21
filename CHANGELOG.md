@@ -6,6 +6,38 @@ It is written for the full version. The Free Edition (63 tools, since v1.25.0) h
 
 ---
 
+## v1.27.0 — 2026-12-21
+
+**Minor** — Every project can have a port of its own: `allowed_ports` takes any port from 1 to 65535. No tool was added, renamed or removed (208). **Update the addon and the server together.**
+
+> **Check this if you use `godot_mcp_pro/allowed_ports`** (Project Settings, or `GODOT_MCP_ALLOWED_PORTS`). With an empty setting nothing changes.
+>
+> - **If nothing in it is a port** (`auto`, `0`, `6505-6530`), the editor now connects to **no server**, as announced in 1.25.0. Until now it connected to all of them.
+>   **To fix it:** empty the setting to use every server on 6505 to 6514 again, or write the ports one by one, for example `6505,6506`.
+> - **If it has a port outside 6505-6514**, that port was ignored until now. The editor now connects to the ports in the setting only, this one included.
+>   **To fix it:** remove that port if you do not want it, or write the same number into `GODOT_MCP_PORT` of the project's server.
+>
+> The editor is not connected after the update? Godot's output names the value it could not use, and `setup doctor` compares the setting with your client's configuration.
+
+### Added
+- **Any port can be used, so every project can have a port of its own.** `godot_mcp_pro/allowed_ports` (and `GODOT_MCP_ALLOWED_PORTS`) takes every port from 1 to 65535, not only 6505-6514. Write the same number into `GODOT_MCP_PORT` of the project's server. The editor then connects to that port only. This is for people with more AI sessions at a time than the five ports 6505-6509, see "A port for each project" in the README. **Update the addon:** an older one ignores such a port.
+  - Ports outside the range are found as the others are: only when a server has announced them, less and less often when it does not answer, and given up after five tries.
+  - The tab Clients of the MCP Pro panel shows the ports of the setting, the usual ones without it. The editor's log names them when one is outside 6505-6514.
+  - `godot-cli` uses 6510-6514, where such an editor does not look: add a second port to the setting and call it with `--port`. The CLI and the MCP server say so when no editor comes.
+  - `setup doctor` warns when the setting and `GODOT_MCP_PORT` in the client's configuration do not match, and no longer reports "all ports in use" for a project that does not use them.
+
+### Changed
+- **`allowed_ports` with nothing in it that is a port: the editor connects to no server** (see above), and Godot's output says what to write. Connecting to every server also meant those of other projects. One difference from what 1.25.0 announced: ports outside 6505-6514 were to count as such values, and they work now instead. So `7000` means port 7000.
+- With ports from 6505 to 6514 in the setting, only the tab Clients is different: it shows these ports instead of 6505-6509.
+
+### Free Edition
+- The same change: it has the same addon. `check_connection` and `setup doctor` know the ports of the setting.
+
+### Verified
+- See "What was tested" in the release notes.
+
+---
+
 ## v1.26.0 — 2026-12-19
 
 **Minor** — Load an open scene again after its file was changed outside the editor (208 tools), the first checkpoint as soon as the editor has copied the project, and the MCP Pro panel in Japanese. **Update the addon and the server together.**
