@@ -17,7 +17,7 @@ export function registerScriptTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("read_script", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -37,7 +37,7 @@ export function registerScriptTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("create_script", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -53,7 +53,7 @@ export function registerScriptTools(
         .array(
           z.object({
             search: z.string().describe("Text to find"),
-            replace: z.string().describe("Replacement text"),
+            replace: z.string().describe("Replacement text. With regex, ${1} and ${name}, also without the braces, stand for what that group of the expression found, $$ for a dollar sign; any other $ ($Player) stays as it is."),
             regex: z.boolean().optional().describe("Use regex for search (default: false). Changes every match."),
             replace_all: z.boolean().optional().describe("Change every place. Without it a text that is in the file more than once is refused, with the line numbers."),
           })
@@ -70,7 +70,7 @@ export function registerScriptTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("edit_script", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -79,7 +79,7 @@ export function registerScriptTools(
 
   server.tool(
     "attach_script",
-    "Attach a script (.gd, or .cs in Godot .NET) to a node in the current scene. Refused when the script's base class does not fit the node, and for a C# class that is not in the built assembly yet (run build_csharp first).",
+    "Attach a script (.gd, or .cs in Godot .NET) to a node in the current scene. Refused when the script's base class does not fit the node, and for a C# class that is not in the built assembly yet (run build_csharp first). In place of another script, exported values stay when the new one has a variable of the same name and type; values_dropped names the others.",
     {
       node_path: z.string().describe("Path to the target node"),
       script_path: z.string().describe("Path to the script file (e.g. 'res://scripts/player.gd')"),
@@ -87,7 +87,7 @@ export function registerScriptTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("attach_script", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -106,7 +106,7 @@ export function registerScriptTools(
       try {
         const timeout = Math.min(Math.max(Number(params.timeout_sec ?? 300), 5), 1800) * 1000 + 30000;
         const result = await godot.sendCommand("build_csharp", params, timeout);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -126,7 +126,7 @@ export function registerScriptTools(
         const result = isCs
           ? await godot.sendCommand("validate_script", params, 330000)
           : await godot.sendCommand("validate_script", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -149,7 +149,7 @@ export function registerScriptTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("get_class_reference", params, 60000);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }

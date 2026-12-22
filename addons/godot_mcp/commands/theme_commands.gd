@@ -65,9 +65,11 @@ func _create_theme(params: Dictionary) -> Dictionary:
 			"suggestion": "Use another path, or pass force=true to replace the theme with an empty one.",
 		})
 
+	var used: Resource = ResourceLoader.load(path) if ResourceLoader.has_cached(path) else null
 	var failed := save_resource_checked(theme, path)
 	if not failed.is_empty():
 		return failed
+	replace_in_use(used, theme, path)
 
 	EditorInterface.get_resource_filesystem().scan()
 	return success({"path": path, "created": true})
@@ -900,6 +902,17 @@ func _set_theme_resource_sound(theme_path: String, theme_type: String, sound_nam
 		if stream == null:
 			return error_invalid_params("'%s' is not an AudioStream" % stream_path)
 
+	# Saving writes the whole theme from memory, see edit_resource.
+	var current := bring_up_to_date(theme, theme_path, true)
+	if current.has("error"):
+		return current
+	theme = current["resource"] as Theme
+	if theme == null:
+		return error_invalid_params("'%s' is not a Theme resource" % theme_path)
+	var kept := keep_references(theme, theme_path, ["%s/sounds/%s" % [theme_type, sound_name]])
+	if kept.has("error"):
+		return kept
+
 	var had_old: bool = theme.call("has_sound", sound_name, theme_type)
 	var old_stream: Variant = theme.call("get_sound", sound_name, theme_type) if had_old else null
 	if stream != null:
@@ -914,6 +927,7 @@ func _set_theme_resource_sound(theme_path: String, theme_type: String, sound_nam
 		elif theme.call("has_sound", sound_name, theme_type):
 			theme.call("clear_sound", sound_name, theme_type)
 		return failed
+	note_written(theme.resource_path)
 
 	var project_theme := file_of_setting("gui/theme/custom")
 	var res := {
@@ -927,6 +941,9 @@ func _set_theme_resource_sound(theme_path: String, theme_type: String, sound_nam
 	}
 	if project_theme != theme_path:
 		res["note"] = "Heard on controls that use this theme: set it as the project theme (set_project_setting gui/theme/custom = %s) or assign it to a Control's theme property." % theme_path
+	for note: String in [current["note"], kept.get("note", "")]:
+		if not note.is_empty():
+			res["note"] = (str(res.get("note", "")) + " " + note).strip_edges()
 	return success(res)
 
 

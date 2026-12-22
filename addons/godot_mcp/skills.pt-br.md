@@ -6,7 +6,7 @@
 
 ## O que é o Godot MCP Pro?
 
-Você tem acesso a 208 ferramentas MCP que se conectam diretamente ao editor Godot 4. Você pode criar cenas, escrever scripts, simular entrada do jogador, inspecionar jogos em execução e muito mais — tudo sem que o usuário precise sair desta conversa. Todas as alterações passam pelo sistema UndoRedo do Godot, então o usuário pode sempre usar Ctrl+Z.
+Você tem acesso a 209 ferramentas MCP que se conectam diretamente ao editor Godot 4. Você pode criar cenas, escrever scripts, simular entrada do jogador, inspecionar jogos em execução e muito mais — tudo sem que o usuário precise sair desta conversa. Todas as alterações passam pelo sistema UndoRedo do Godot, então o usuário pode sempre usar Ctrl+Z.
 
 ## Fluxos de Trabalho Essenciais
 
@@ -244,6 +244,7 @@ assert_node_state   → verificar se propriedades de nós correspondem aos valor
 assert_screen_text  → verificar se texto está exibido na tela
 compare_screenshots → teste de regressão visual (use caminhos de arquivo, não base64)
 run_stress_test     → gerar muitos nós para testar performance
+run_smoke_test      → joga o jogo inteiro uma vez sozinho: erros com arquivo e linha, botões sem efeito, quedas sem fim, travamentos, imagem das telas (inicia o jogo sozinho)
 repro_record        → grava um bug: cada entrada por quadro (inicia o jogo)
 repro_finish        → encerra a gravação, reproduz uma vez e devolve a primeira falha (passe checks)
 repro_replay        → repete a mesma entrada depois da correção: passes / still_fails / inconclusive, com imagens de antes e depois

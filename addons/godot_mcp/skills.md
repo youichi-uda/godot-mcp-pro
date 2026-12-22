@@ -6,7 +6,7 @@
 
 ## What is Godot MCP Pro?
 
-You have access to 208 MCP tools that connect directly to the Godot 4 editor. You can create scenes, write scripts, simulate player input, inspect running games, and more — all without the user leaving this conversation. Every change goes through Godot's UndoRedo system, so the user can always Ctrl+Z.
+You have access to 209 MCP tools that connect directly to the Godot 4 editor. You can create scenes, write scripts, simulate player input, inspect running games, and more — all without the user leaving this conversation. Every change goes through Godot's UndoRedo system, so the user can always Ctrl+Z.
 
 ## Essential Workflows
 
@@ -32,6 +32,7 @@ attach_script  → attach script to a node
 update_property → set position, scale, modulate, etc.
 save_scene     → save to disk
 reload_scene_from_path → after you changed an open scene's file yourself: the editor shows the file again (refuses over unsaved edits unless discard_unsaved=true)
+edit_resource → also once after you changed a .tres file yourself that an open scene uses: otherwise saving any scene can write the older state back
 run_gut_tests  → run the project's GUT unit tests headlessly (full suite, scripts, or single tests; structured pass/fail results)
 ```
 
@@ -252,6 +253,7 @@ assert_node_state   → verify node properties match expected values
 assert_screen_text  → verify text is displayed on screen
 compare_screenshots → visual regression testing (use file paths, not base64)
 run_stress_test     → spawn many nodes to test performance
+run_smoke_test      → play the whole game once by itself: errors with file and line, dead buttons, endless falls, freezes, a picture of the screens (starts the game itself)
 repro_record        → record a bug: every input by frame (starts the game itself)
 repro_finish        → end the recording, replay it once, return the first failure (pass checks)
 repro_replay        → play the same input after the fix: passes / still_fails / inconclusive, before/after pictures

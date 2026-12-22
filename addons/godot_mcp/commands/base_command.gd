@@ -6,6 +6,7 @@ var editor_plugin: EditorPlugin
 
 ## Override in subclasses: return {"method_name": Callable}
 const ValueParser := preload("res://addons/godot_mcp/utils/property_parser.gd")
+const KeptReferences := preload("res://addons/godot_mcp/utils/kept_references.gd")
 
 
 func get_commands() -> Dictionary:
@@ -430,6 +431,200 @@ static func _same_names(a: PackedStringArray, b: PackedStringArray) -> bool:
 	x.sort()
 	y.sort()
 	return x == y
+
+
+## ── Resources with a file of their own ────────────────────────────────────
+
+## What the editor itself wrote: path -> MD5. A file that differs from this, and is
+## younger than this editor, was changed by another program.
+static var _editor_wrote := {}
+
+
+func _note_written(path: String) -> void:
+	note_written(path)
+
+
+## Also for the checkpoints: what they put back is no other program's work.
+static func note_written(path: String) -> void:
+	_editor_wrote[path] = FileAccess.get_md5(path)
+
+
+## Loads what is in the file, not what the editor has in memory. A script or
+## shader is loaded as usual: Godot would update the one in use.
+func _load_from_disk(path: String) -> Resource:
+	if path.get_extension().to_lower() in ["gd", "cs", "gdshader", "gdshaderinc"]:
+		return ResourceLoader.load(path)
+	return ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+
+
+## Gives the resource that is in use the content of another one, as Godot does
+## when a file has changed: whatever uses it shows the new content. False, and
+## nothing changed, when this kind of resource cannot be made the same.
+func _take_content(used: Resource, from: Resource) -> bool:
+	if not _same_names(stored_properties(used), stored_properties(from)):
+		var trial := used.duplicate()
+		if trial == null:
+			return false
+		_copy_content(trial, from)
+		if not same_content(trial, from):
+			return false
+	_copy_content(used, from)
+	return true
+
+
+func _copy_content(to: Resource, from: Resource) -> void:
+	if to.get_script() != from.get_script():
+		to.set_script(from.get_script())
+	var wanted := stored_properties(from)
+	if not _same_names(stored_properties(to), wanted):
+		# Properties that the other one does not have: start empty.
+		if to is Theme:
+			(to as Theme).clear()
+		elif to.has_method("reset_state"):
+			to.call("reset_state")
+	for property in wanted:
+		if property != "script":
+			to.set(property, from.get(property))
+	to.emit_changed()
+
+
+## Has the resource changes that are not saved? null: this Godot (before 4.6)
+## cannot tell.
+func _is_edited(resource: Resource) -> Variant:
+	return EditorInterface.call("is_object_edited", resource) if EditorInterface.has_method("is_object_edited") else null
+
+
+## Call before a tool changes and saves a resource that is in use. Takes over what
+## another program wrote into the file since. {resource, note} or {error}.
+## guard_parts: refuse when a built-in part, like a StyleBox of a theme, may hold
+## changes of a person that would be lost by that. Godot marks these parts as
+## edited also when it has only loaded them, so nobody can tell.
+func bring_up_to_date(resource: Resource, path: String, guard_parts: bool = false) -> Dictionary:
+	var out := {"resource": resource, "note": ""}
+	var on_disk := _load_from_disk(path)
+	if on_disk != null and (on_disk == resource or same_content(resource, on_disk)):
+		return out
+	if on_disk == null:
+		return error_conflict("Godot cannot read '%s' as it is on disk, and saving would write an older state over it. Nothing was changed." % path, {
+			"suggestion": "Correct the file (get_editor_errors names the line), then repeat the call.",
+		})
+	var editor_start := Time.get_unix_time_from_system() - Time.get_ticks_msec() / 1000.0
+	if FileAccess.get_modified_time(path) <= editor_start or FileAccess.get_md5(path) == _editor_wrote.get(resource.resource_path, ""):
+		return out
+	var edited: Variant = _is_edited(resource)
+	if edited == true:
+		return error_conflict("'%s' was changed by another program, and the editor has changes of it that are not saved. Nothing was changed." % path, {
+			"suggestion": "Save the resource in Godot to keep the editor's changes, or close the scenes that use it and open them again to take the file.",
+		})
+	if guard_parts and _has_edited_part(resource, on_disk):
+		return error_conflict("'%s' was changed by another program, and a built-in part of it is different in the editor. That may be a change that was not saved, or only the older state of the file: Godot does not tell. Nothing was changed." % path, {
+			"suggestion": "To keep the editor's version, save it in Godot. To take the file, close the scenes that use it and open them again, or call edit_resource on it (that takes the file over), then repeat the call.",
+		})
+	if resource.get_class() == on_disk.get_class():
+		if not _take_content(resource, on_disk):
+			return error_conflict("'%s' was changed by another program, and the editor cannot take that over while the resource is in use. Nothing was changed." % path, {
+				"suggestion": "Reload the project in Godot (Project > Reload Current Project), then repeat the call.",
+			})
+	else:
+		on_disk.take_over_path(path)
+		out["resource"] = on_disk
+	out["note"] = "Another program had changed the file; the editor took that over before this change."
+	if edited == null:
+		out["note"] += " If the editor had changes of it that were not saved, they are gone: Godot before 4.6 cannot tell."
+	return out
+
+
+## Call after a new resource was saved over an old one, with the one that the editor
+## had in memory (or null). What uses that has to get the new content, or saving it
+## later would bring the old one back.
+func replace_in_use(used: Resource, resource: Resource, path: String) -> void:
+	note_written(path)
+	if used != null and used.get_class() == resource.get_class() and _take_content(used, resource):
+		# It is as in the file now: no unsaved changes.
+		if EditorInterface.has_method("set_object_edited"):
+			EditorInterface.call("set_object_edited", used, false)
+	elif used != null:
+		resource.take_over_path(path)
+
+
+func _has_edited_part(used: Variant, saved: Variant, depth := 0) -> bool:
+	if depth > 6 or not EditorInterface.has_method("is_object_edited"):
+		return false
+	if used is Resource:
+		if depth > 0 and (not used.resource_path.is_empty() and not used.resource_path.contains("::") or same_content(used, saved)):
+			return false
+		if depth > 0 and _is_edited(used):
+			return true
+		for property in stored_properties(used):
+			if _has_edited_part(used.get(property), saved.get(property) if saved is Resource else null, depth + 1):
+				return true
+	elif used is Array:
+		for i in used.size():
+			if _has_edited_part(used[i], saved[i] if saved is Array and i < saved.size() else null, depth + 1):
+				return true
+	elif used is Dictionary:
+		for key: Variant in used:
+			if _has_edited_part(used[key], saved.get(key) if saved is Dictionary else null, depth + 1):
+				return true
+	return false
+
+
+## Call before a resource is changed and saved: refuses when that would take
+## references out of the file, because the editor could not read what they point to.
+## replaced: the properties that are about to be set. {}, {note} or {error}.
+func keep_references(resource: Resource, path: String, replaced: Array = []) -> Dictionary:
+	var gone := KeptReferences.lost(path, resource, replaced)
+	if gone.is_empty():
+		return {}
+	var on_disk := _load_from_disk(path)
+	if on_disk == null or not KeptReferences.lost(path, on_disk, replaced).is_empty():
+		return error_references_lost("'%s' would lose references" % path, gone)
+	# They can be read by now, only the editor still has the state from before.
+	if _is_edited(resource) != true and KeptReferences.only_lost(resource, on_disk) and _take_content(resource, on_disk):
+		if EditorInterface.has_method("set_object_edited"):
+			EditorInterface.call("set_object_edited", resource, false)
+		return {"note": "The editor had '%s' in memory without %s; it took them from the file before this change." % [path, ", ".join(gone)]}
+	return error_conflict("'%s' would lose references: the file names %s, the editor's version of it does not. Nothing was changed." % [path, ", ".join(gone)], {
+		"suggestion": "If they were taken out in the editor on purpose, save that first (save_scene writes it, too), then repeat the call. If not, close the scenes that use the resource and open them again.",
+	})
+
+
+## what: "'res://a.tres' would lose references"
+func error_references_lost(what: String, files: Array) -> Dictionary:
+	return error_conflict("%s: %s. Nothing was changed." % [what, lost_references_text(files)], {
+		"references": files,
+		"suggestion": lost_references_help(files),
+	})
+
+
+func lost_references_text(files: Array) -> String:
+	var parts: PackedStringArray = []
+	var readable := files.filter(_can_be_read)
+	var unread := files.filter(func(path: String) -> bool: return FileAccess.file_exists(path) and not path in readable)
+	var missing := files.filter(func(path: String) -> bool: return not FileAccess.file_exists(path))
+	if not unread.is_empty():
+		parts.append("Godot cannot read %s yet (not imported, or broken)" % ", ".join(unread))
+	if not missing.is_empty():
+		parts.append("%s not there" % (", ".join(missing) + (" is" if missing.size() == 1 else " are")))
+	if not readable.is_empty():
+		parts.append("the file names %s in a property that does not take it any more (renamed, removed or of another type in the script or shader)" % ", ".join(readable))
+	return ", and ".join(parts)
+
+
+func _can_be_read(path: String) -> bool:
+	return FileAccess.file_exists(path) and ResourceLoader.exists(path) and ResourceLoader.load(path) != null
+
+
+func lost_references_help(files: Array) -> String:
+	var parts: PackedStringArray = []
+	var readable := files.filter(_can_be_read)
+	if not readable.is_empty():
+		parts.append("Look at the lines of the file that name %s: write the new name of the property there, or take the line out when it is not needed, then repeat the call." % ", ".join(readable))
+	if files.any(func(path: String) -> bool: return FileAccess.file_exists(path) and not path in readable):
+		parts.append("Call wait_for_import with the files that Godot cannot read (without that tool: bring the Godot window to the front and wait), then repeat the call. If it cannot import one, the file itself is broken.")
+	if files.any(func(path: String) -> bool: return not FileAccess.file_exists(path)):
+		parts.append("Put the missing files back, or correct the references: find_broken_references and repair_references do that (without these tools: edit the lines of the file that name them).")
+	return " ".join(parts)
 
 
 ## path -> SHA-256 of what a command last wrote there. The checkpoints tell by it
@@ -947,6 +1142,85 @@ func _prune_failed_scene_saves() -> void:
 	for sp: String in _failed_scene_saves.keys():
 		if not open_now.has(normalize_project_path(sp)) or not FileAccess.file_exists(sp) or FileAccess.get_md5(sp) != _failed_scene_saves[sp]:
 			_failed_scene_saves.erase(sp)
+
+
+## The open scenes as the editor last read or wrote their files: {path: hash}.
+## Static like _failed_scene_saves; scene_commands.gd keeps it up to date.
+static var _scene_files := {}
+## Set while reload_plugin switches the plugin off and on.
+static var _plugin_reloads := false
+
+
+## Notes scenes that were opened since the last look, and forgets closed ones.
+func note_open_scenes() -> void:
+	var open_now := get_open_scene_paths()
+	for path: String in _scene_files.keys():
+		if path not in open_now:
+			_scene_files.erase(path)
+	for path in open_now:
+		if not _scene_files.has(path) and FileAccess.file_exists(path):
+			_note_scene_file(path)
+
+
+func _note_scene_file(path: String) -> void:
+	var content := _scene_file_hash(path)
+	if content.is_empty():
+		_scene_files.erase(path)  # held by another program for a moment: looked at again
+	else:
+		_scene_files[path] = content
+
+
+## Empty when the file cannot be read. Other line ends, as Git makes them, are
+## no change.
+func _scene_file_hash(path: String) -> String:
+	if path.get_extension().to_lower() != "tscn":
+		return FileAccess.get_md5(path)
+	var text := FileAccess.get_file_as_string(path)
+	return "" if FileAccess.get_open_error() != OK else text.replace("\r\n", "\n").md5_text()
+
+
+## With any scene Godot also saves the scripts that are open, and with a script
+## that is saved inside a scene it writes that whole scene.
+func scenes_with_open_scripts() -> Array[String]:
+	var open_now := get_open_scene_paths()
+	var paths: Array[String] = []
+	for pair: Dictionary in get_open_script_editor_pairs():
+		var path := normalize_project_path(str(pair["path"]).get_slice("::", 0))
+		if str(pair["path"]).contains("::") and path in open_now and path not in paths:
+			paths.append(path)
+	return paths
+
+
+## Those of these open scenes whose file another program changed since the
+## editor read or wrote it. A file that is gone has nothing to lose.
+func scenes_changed_outside(paths: Array) -> Array[String]:
+	note_open_scenes()
+	var changed: Array[String] = []
+	for path: String in paths:
+		if path in changed or not _scene_files.has(path) or not FileAccess.file_exists(path):
+			continue
+		var content := _scene_file_hash(path)
+		if content.is_empty():
+			# A virus scanner holds a file that was just written for a moment.
+			OS.delay_msec(150)
+			content = _scene_file_hash(path)
+		if content != _scene_files[path]:
+			changed.append(path)
+	return changed
+
+
+func error_changed_outside(paths: Array[String]) -> Dictionary:
+	for path in paths:
+		if _scene_file_hash(path).is_empty():
+			return error(-32000, "'%s' cannot be read at the moment, so it is not known whether another program changed it. Nothing was saved." % path, {
+				"suggestion": "Another program may hold the file. Repeat the call in a few seconds.",
+			})
+	return error_conflict("%s changed outside the editor since the editor loaded or saved %s. Saving would write over that change, so nothing was saved." % [
+		", ".join(paths.map(func(path: String) -> String: return "'%s'" % path)) + (" was" if paths.size() == 1 else " were"), "it" if paths.size() == 1 else "them",
+	], {
+		"changed_outside": paths,
+		"suggestion": "To take what is in the file, call reload_scene_from_path (without that tool: Scene > Reload Saved Scene in Godot); if the editor has unsaved edits of that scene it needs discard_unsaved=true, and you make them again afterwards. To keep the editor's scene and lose the change in the file, repeat the call with discard_outside_changes=true.",
+	})
 
 
 ## Remembers that saving these scripts failed while their buffers held the
@@ -1861,3 +2135,41 @@ func find_node_by_path(node_path: String) -> Node:
 		if root.has_node(rel):
 			return root.get_node(rel)
 	return null
+
+
+# ── What the tools know about the scripts they compiled ──────────────────────
+# The Output panel keeps every message, so get_editor_errors would go on
+# reporting errors that were corrected long ago.
+
+## Scripts that did not compile at the last look: path -> true
+static var _broken_scripts := {}
+## path -> [number of the last line in the Output panel, its text] at the moment
+## when the script compiled again.
+static var _good_scripts := {}
+## Something was written since the broken scripts were looked at.
+static var _scripts_changed := false
+
+
+static func note_compiled(path: String, compiles: bool, lines: PackedStringArray) -> void:
+	if not compiles:
+		_broken_scripts[path] = true
+		_good_scripts.erase(path)
+		return
+	if _broken_scripts.erase(path) or _good_scripts.has(path):
+		var last := lines.size() - 1
+		while last > 0 and lines[last].is_empty():
+			last -= 1
+		_good_scripts[path] = [last, lines[last] if last >= 0 else ""]
+
+
+## Is this line about a script that compiled after the line was written?
+static func is_corrected_error(lines: PackedStringArray, i: int) -> bool:
+	if _good_scripts.is_empty() or not (lines[i].contains("Parse Error") or lines[i].contains("Compile Error") or lines[i].contains("Failed to load script")):
+		return false
+	for path: String in _good_scripts:
+		if not (lines[i].contains(" %s:" % path) or lines[i].contains("\"%s\"" % path)):
+			continue
+		var mark: Array = _good_scripts[path]
+		# The panel may have been cleared since: then the place says nothing.
+		return i <= int(mark[0]) and int(mark[0]) < lines.size() and lines[mark[0]] == mark[1]
+	return false

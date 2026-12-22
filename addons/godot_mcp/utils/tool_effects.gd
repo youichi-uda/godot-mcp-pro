@@ -62,7 +62,7 @@ const WRITES := [
 const ANYTHING := [
 	"build_csharp", "cross_scene_set_property", "deploy_to_android", "execute_editor_script",
 	"execute_game_script", "export_patch_pck", "play_scene",
-	"repair_references", "repro_finish", "repro_record", "repro_replay", "run_gut_tests",
+	"repair_references", "repro_finish", "repro_record", "repro_replay", "run_gut_tests", "run_smoke_test",
 	"run_headless_scene", "run_headless_script", "save_all", "stop_scene",
 ]
 

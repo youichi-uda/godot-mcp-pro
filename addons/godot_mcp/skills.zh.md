@@ -6,7 +6,7 @@
 
 ## 什么是 Godot MCP Pro？
 
-你可以使用 208 个 MCP 工具直接连接 Godot 4 编辑器。你可以创建场景、编写脚本、模拟玩家输入、检查运行中的游戏等等——所有操作都无需用户离开当前对话。每次更改都通过 Godot 的 UndoRedo 系统进行，因此用户随时可以 Ctrl+Z 撤销。
+你可以使用 209 个 MCP 工具直接连接 Godot 4 编辑器。你可以创建场景、编写脚本、模拟玩家输入、检查运行中的游戏等等——所有操作都无需用户离开当前对话。每次更改都通过 Godot 的 UndoRedo 系统进行，因此用户随时可以 Ctrl+Z 撤销。
 
 ## 核心工作流
 
@@ -244,6 +244,7 @@ assert_node_state   → 验证节点属性是否匹配预期值
 assert_screen_text  → 验证文本是否显示在屏幕上
 compare_screenshots → 视觉回归测试（使用文件路径，不要用 base64）
 run_stress_test     → 生成大量节点以测试性能
+run_smoke_test      → 自动把整个游戏玩一遍：带文件和行号的错误、无反应的按钮、无限下落、卡死、各画面截图（会自行启动游戏）
 repro_record        → 录制 bug：按帧记录所有输入（会自行启动游戏）
 repro_finish        → 结束录制，重放一次并返回首个失败处（传入 checks）
 repro_replay        → 修复后重放相同输入：passes / still_fails / inconclusive，附前后截图

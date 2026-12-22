@@ -14,11 +14,6 @@ func get_commands() -> Dictionary:
 	}
 
 
-## What the editor itself wrote: path -> MD5. A file that differs from this, and is
-## younger than this editor, was changed by another program.
-static var _written := {}
-
-
 func _ready() -> void:
 	if editor_plugin != null and editor_plugin.has_signal("resource_saved"):
 		editor_plugin.connect("resource_saved", func(resource: Resource) -> void: _note_written(resource.resource_path))
@@ -47,54 +42,6 @@ func _note_written_with_scene(since: int) -> void:
 				_note_written(path)
 
 
-func _note_written(path: String) -> void:
-	note_written(path)
-
-
-## Also for the checkpoints: what they put back is no other program's work.
-static func note_written(path: String) -> void:
-	_written[path] = FileAccess.get_md5(path)
-
-
-## Loads what is in the file, not what the editor has in memory. A script or
-## shader is loaded as usual: Godot would update the one in use.
-func _load_from_disk(path: String) -> Resource:
-	if path.get_extension().to_lower() in ["gd", "cs", "gdshader", "gdshaderinc"]:
-		return ResourceLoader.load(path)
-	return ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
-
-
-## Gives the resource that is in use the content of another one, as Godot does
-## when a file has changed: whatever uses it shows the new content. False, and
-## nothing changed, when this kind of resource cannot be made the same.
-func _take_content(used: Resource, from: Resource) -> bool:
-	if not _same_names(stored_properties(used), stored_properties(from)):
-		var trial := used.duplicate()
-		if trial == null:
-			return false
-		_copy_content(trial, from)
-		if not same_content(trial, from):
-			return false
-	_copy_content(used, from)
-	return true
-
-
-func _copy_content(to: Resource, from: Resource) -> void:
-	if to.get_script() != from.get_script():
-		to.set_script(from.get_script())
-	var wanted := stored_properties(from)
-	if not _same_names(stored_properties(to), wanted):
-		# Properties that the other one does not have: start empty.
-		if to is Theme:
-			(to as Theme).clear()
-		elif to.has_method("reset_state"):
-			to.call("reset_state")
-	for property in wanted:
-		if property != "script":
-			to.set(property, from.get(property))
-	to.emit_changed()
-
-
 func _values_of(resource: Resource) -> Dictionary:
 	var out := {}
 	for property in stored_properties(resource):
@@ -109,12 +56,6 @@ func _put_values_back(resource: Resource, values: Dictionary) -> void:
 		for property: String in values:
 			if not PropertyParser.is_same_value(resource.get(property), values[property]):
 				resource.set(property, values[property])
-
-
-## Has the resource changes that are not saved? null: this Godot (before 4.6)
-## cannot tell.
-func _is_edited(resource: Resource) -> Variant:
-	return EditorInterface.call("is_object_edited", resource) if EditorInterface.has_method("is_object_edited") else null
 
 
 func _read_resource(params: Dictionary) -> Dictionary:
@@ -189,29 +130,16 @@ func _edit_resource(params: Dictionary) -> Dictionary:
 		return error_internal("Failed to load resource: %s" % path)
 
 	# Saving writes the whole resource from memory. When another program changed
-	# the file since, take that over first.
-	var reloaded := ""
-	var on_disk := _load_from_disk(path)
-	if on_disk != null and on_disk != resource and not same_content(resource, on_disk):
-		var editor_start := Time.get_unix_time_from_system() - Time.get_ticks_msec() / 1000.0
-		var changed_outside: bool = FileAccess.get_modified_time(path) > editor_start and FileAccess.get_md5(path) != _written.get(resource.resource_path, "")
-		if changed_outside:
-			var edited: Variant = _is_edited(resource)
-			if edited == true:
-				return error_conflict("'%s' was changed by another program, and the editor has changes of it that are not saved. Nothing was changed." % path, {
-					"suggestion": "Save the resource in Godot to keep the editor's changes, or close the scenes that use it and open them again to take the file.",
-				})
-			if resource.get_class() == on_disk.get_class():
-				if not _take_content(resource, on_disk):
-					return error_conflict("'%s' was changed by another program, and the editor cannot take that over while the resource is in use. Nothing was changed." % path, {
-						"suggestion": "Reload the project in Godot (Project > Reload Current Project), then repeat the call.",
-					})
-			else:
-				on_disk.take_over_path(path)
-				resource = on_disk
-			reloaded = "Another program had changed the file; the editor took that over before this change."
-			if edited == null:
-				reloaded += " If the editor had changes of it that were not saved, they are gone: Godot before 4.6 cannot tell."
+	# the file since, take that over first. And what the editor could not read
+	# (a picture that is not imported yet) would be gone from the file.
+	var current := bring_up_to_date(resource, path)
+	if current.has("error"):
+		return current
+	resource = current["resource"]
+	var kept := keep_references(resource, path, new_props.keys())
+	if kept.has("error"):
+		return kept
+	var reloaded: String = " ".join(PackedStringArray([current["note"], kept.get("note", "")])).strip_edges()
 
 	# All or nothing: the resource is shared with whatever uses it, so one value
 	# that cannot be set puts the others back.
@@ -294,15 +222,7 @@ func _create_resource(params: Dictionary) -> Dictionary:
 	var not_saved := save_resource_checked(resource, path)
 	if not not_saved.is_empty():
 		return not_saved
-	_note_written(path)
-	# What uses the old resource has to get the new one, or saving it later would
-	# bring the old content back.
-	if replaced != null and replaced.get_class() == resource.get_class() and _take_content(replaced, resource):
-		# It is as in the file now: no unsaved changes.
-		if EditorInterface.has_method("set_object_edited"):
-			EditorInterface.call("set_object_edited", replaced, false)
-	elif replaced != null:
-		resource.take_over_path(path)
+	replace_in_use(replaced, resource, path)
 
 	# Rescan filesystem
 	EditorInterface.get_resource_filesystem().scan()

@@ -2,7 +2,7 @@
 
 > Language: English | [日本語](README.ja.md) | [Português (BR)](README.pt-br.md) | [Español](README.es.md) | [Русский](README.ru.md) | [简体中文](README.zh.md) | [हिन्दी](README.hi.md)
 >
-> This page is about the full version (208 tools, $15 once). The Free Edition (63 tools) is described in the [README of this repository](../README.md).
+> This page is about the full version (209 tools, $15 once). The Free Edition (63 tools) is described in the [README of this repository](../README.md).
 
 Premium MCP (Model Context Protocol) server for AI-powered Godot game development. Your AI assistant works in your open Godot editor: it builds scenes, writes scripts, plays the game, **records a bug and plays the same input again after the fix**.
 
@@ -31,13 +31,13 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 - **Editor Integration**: Works through Godot's editor API, scene tree and undo history
 - **JSON-RPC 2.0**: Standard protocol with proper error codes and suggestions
 
-**Platforms:** Windows 11 is tested for every version. 1.27 was not tested on macOS or Linux. There, the setup was last tested with v1.24 (Apple silicon and Ubuntu x64), and the work with a Godot editor with v1.20 (macOS and Ubuntu 26.04, Godot 4.7.2). See [INSTALL.md](../INSTALL.md#tested-on).
+**Platforms:** 1.28.0 was tested with Godot on Windows 11, macOS (Apple silicon) and Linux (Ubuntu 22.04). See [INSTALL.md](../INSTALL.md#tested-on).
 
-**Godot versions:** 4.4 or later. 1.27.0 was tested on 4.4.1 and **4.8 stable**, the ports of each project on 4.6.2 as well; 1.26.0 also on 4.5.1 and 4.7.2 .NET. C# was tested on Godot .NET 4.4.1 and 4.8. A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
+**Godot versions:** 4.4 or later. 1.28.0 was tested with 4.4.1, 4.5.1, 4.6.2, 4.7.2 and **4.8 stable** (the regression run on each, on Linux; 4.4.1 and 4.8 on Windows and macOS too). C# was tested on Godot .NET 4.4.1 and 4.8, on Windows 11. A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
 
 ## What's in this repo
 
-> This repository holds the [Free Edition](../README.md) (63 tools: server and plugin) and the plugin, which both editions use. The server of the full version (208 tools) is in the paid package, **$15 once**, updates included:
+> This repository holds the [Free Edition](../README.md) (63 tools: server and plugin) and the plugin, which both editions use. The server of the full version (209 tools) is in the paid package, **$15 once**, updates included:
 >
 > - **itch.io**: <https://y1uda.itch.io/godot-mcp-pro>
 > - **Buy Me a Coffee**: <https://buymeacoffee.com/y1uda/extras>
@@ -86,15 +86,15 @@ The plugin makes a checkpoint by itself as soon as it has copied your project af
 
 | Mode | Tools | For |
 |------|-------|----------|
-| **Full** (default) | 208 | Claude Code, Codex, Cursor, VS Code Copilot, Cline |
+| **Full** (default) | 209 | Claude Code, Codex, Cursor, VS Code Copilot, Cline |
 | **Code** (`--code`) | 3 | Clients that put every tool definition into the context |
 | **3D** (`--3d`) | 100 | Antigravity and other clients with a limit of 100 tools, for 3D |
-| **Lite** (`--lite`) | 93 | Windsurf, JetBrains Junie, Gemini CLI |
+| **Lite** (`--lite`) | 94 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode, local models with a small context |
 
 `setup.cmd setup --mode <name>` switches; by hand, put the option behind the path in `args`.
 
-- **Code** gives the AI three tools instead of 208: `godot_search` finds tools and their parameters, `godot_run` runs JavaScript that calls them, `godot_inspect` does the same with tools that change nothing. All 208 tools stay available. Your AI reads about 5,000 characters at the start (definitions and instructions) instead of about 220,000.
+- **Code** gives the AI three tools instead of 209: `godot_search` finds tools and their parameters, `godot_run` runs JavaScript that calls them, `godot_inspect` does the same with tools that change nothing. All 209 tools stay available. Your AI reads about 5,000 characters at the start (definitions and instructions) instead of about 220,000.
 - **Lite** has the project, scene, node, script, editor, input, runtime and input map tools.
 - **3D** has the Lite tools plus physics, AnimationTree and navigation, without `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `show_editor_dock`, `clear_editor_selection`, `reload_plugin` and `build_csharp`.
 - **Minimal** has 35: project info, scenes, nodes, scripts, editor errors, input and a look into the running game.
@@ -153,7 +153,7 @@ node /path/to/server/build/cli.js refs find
 
 Groups: project, scene, node, script, editor, input, repro, refs, undo, runtime. The Godot editor has to be open with the plugin on; the CLI uses ports 6510 to 6514. With several projects open, set the environment variable `GODOT_MCP_PROJECT` (see above).
 
-## All 208 Tools
+## All 209 Tools
 
 ### Project Tools (10)
 | Tool | Description |
@@ -441,6 +441,11 @@ Groups: project, scene, node, script, editor, input, repro, refs, undo, runtime.
 | `set_game_speed` | Read/set the running game's Engine.time_scale (slow motion / fast-forward) |
 | `get_test_report` | Get test results report |
 
+### Smoke Test (1)
+| Tool | Description |
+|------|-------------|
+| `run_smoke_test` | Play the whole game once by itself: press the buttons, use the input actions, open every scene. Returns script errors with file, line and the input before them, crashes, freezes, dead or covered buttons, endless falls, and a picture of the screens |
+
 ### Bug Reproduction Tools (4)
 | Tool | Description |
 |------|-------------|
@@ -494,7 +499,7 @@ Godot MCP Pro works in a Godot .NET editor with C# scripts (v1.22.0+):
 - Needs the .NET SDK: 8.0+ for Godot 4.4 to 4.7, 10.0+ for Godot 4.8 (its packages target `net10.0`). `dotnet` is looked up in its usual install folders and on PATH; pass `dotnet_path` otherwise.
 - GDScript-only: `lint_gdscript` (on a `.cs` file it points to `validate_script` / `build_csharp`), `run_gut_tests` (GUT), and the code of `execute_editor_script` / `execute_game_script`.
 
-**Verified:** Windows 11, headless Godot .NET editor 4.7.2, 4.4.1 (last tested with v1.24) and 4.8 stable with .NET SDK 10.0 (last tested with v1.23) (`addon_tests/live_csharp.mjs`: create, edit, build errors, attach, `play_scene`, then reading and writing a C# property, calling a C# method and receiving a C# signal in the running game); a standard (non-.NET) 4.7.2 or 4.8 editor answers C# requests with a clear error, and an SDK too old for the Godot version (e.g. .NET 9 with Godot 4.8) is named with the version to install.
+**Verified:** Windows 11, headless Godot .NET editor 4.4.1 and 4.8 stable with v1.28.0, 4.7.2 with v1.26.0 (`addon_tests/live_csharp.mjs`: create, edit, build errors, attach, `play_scene`, then reading and writing a C# property, calling a C# method and receiving a C# signal in the running game); a standard (non-.NET) 4.7.2 or 4.8 editor answers C# requests with a clear error, and an SDK too old for the Godot version (e.g. .NET 9 with Godot 4.8) is named with the version to install.
 
 **Not verified (未確認):** macOS and Linux; Godot 4.5 and 4.6 .NET; a GUI editor; exporting C# projects; Android/iOS with C#; `[GlobalClass]` C# types as `add_node` types; C# projects with several `.csproj` files.
 

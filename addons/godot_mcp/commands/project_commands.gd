@@ -44,6 +44,9 @@ func _get_project_info(params: Dictionary) -> Dictionary:
 	return success(info)
 
 
+const OWN_FOLDER := "res://addons/godot_mcp"
+
+
 func _get_filesystem_tree(params: Dictionary) -> Dictionary:
 	var path: String = optional_string(params, "path", "res://")
 	var filter: String = optional_string(params, "filter", "")  # e.g. "*.gd", "*.tscn"
@@ -87,7 +90,10 @@ func _scan_directory(path: String, filter: String, max_depth: int, depth: int, c
 
 		var full_path := path.path_join(file_name)
 
-		if dir.current_is_dir():
+		if full_path == OWN_FOLDER and not path.begins_with(OWN_FOLDER):
+			# Its 80 files are no part of the game, and were most of the answer.
+			children.append({"name": file_name, "path": full_path, "type": "directory", "not_listed": "Godot MCP Pro itself; pass it as path to see its files"})
+		elif dir.current_is_dir():
 			children.append(_scan_directory(full_path, filter, max_depth, depth + 1, cut))
 		else:
 			if filter.is_empty() or file_name.match(filter):
@@ -939,12 +945,23 @@ func _add_autoload(params: Dictionary) -> Dictionary:
 	blocked = save_project_settings_checked({setting_key: null})
 	if not blocked.is_empty():
 		return blocked
+	_tell_editor_about_autoloads()
 
 	return success({
 		"name": autoload_name,
 		"path": autoload_path,
 		"added": true,
 	})
+
+
+## The editor's compiler knows an autoload's name only once the page of the
+## Project Settings has read it. Before that every script that uses the name
+## "does not compile", until the project is opened again.
+func _tell_editor_about_autoloads() -> void:
+	for page in get_editor().get_base_control().get_tree().root.find_children("*", "EditorAutoloadSettings", true, false):
+		if page.has_method("update_autoload"):
+			page.call("update_autoload")
+	_scripts_changed = true
 
 
 ## The rules of Godot's own dialog (Project Settings > Globals): {} or an error.
@@ -985,6 +1002,7 @@ func _remove_autoload(params: Dictionary) -> Dictionary:
 	blocked = save_project_settings_checked({setting_key: old_value})
 	if not blocked.is_empty():
 		return blocked
+	_tell_editor_about_autoloads()
 
 	return success({
 		"name": autoload_name,

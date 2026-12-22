@@ -81,7 +81,7 @@ func _run_headless_scene(params: Dictionary) -> Dictionary:
 	var needed := {}
 	_collect_needed(scene_path, needed)
 	var broken: Array = []
-	for hit in RegEx.create_from_string("(?:Failed to load script|Failed loading resource|Cannot open file)[^\\n]*?(res://[^\"'\\n]+?)[\"']?(?: with error|\\.(?:\\s|$)|[\"'])").search_all(str(payload["output"])):
+	for hit in RegEx.create_from_string("(?:Failed to load script|Failed loading resource|Cannot open file)[^\\n]*?(res://[^\"'\\n]+?)[\"']?(?: with error|\\.(?:\\s|$)|[\"'])").search_all(without_colours(str(payload["output"]))):
 		var path := hit.get_string(1)
 		if needed.has(path) and not path in broken:
 			broken.append(path)
@@ -121,9 +121,11 @@ func _run_headless_script(params: Dictionary) -> Dictionary:
 	if answer.has("error"):
 		return answer
 	var payload: Dictionary = answer["result"]
-	if payload["exit_code"] == 1 and not payload["timed_out"]:
+	# On macOS Godot ends with 0 also when it could not load the script.
+	if (payload["exit_code"] == 1 or (payload["exit_code"] == 0 and OS.get_name() == "macOS")) and not payload["timed_out"]:
 		var reason := _why_not_loaded(script_path, str(payload["output"]))
 		if not reason.is_empty():
+			payload["success"] = false
 			payload["message"] = reason
 	return answer
 
@@ -137,9 +139,15 @@ func _wait_for_assembly() -> void:
 		await get_tree().create_timer(SETTLED_SEC - age).timeout
 
 
+## Godot 4.4 on macOS writes its errors in colours.
+static func without_colours(output: String) -> String:
+	return RegEx.create_from_string("\\x{1b}\\[[0-9;]*m").sub(output, "", true) if output.contains("\u001b[") else output
+
+
 ## What Godot printed when it could not load this script itself, as a sentence.
 ## "" when it ran: another script that it loads can have the same errors.
 static func _why_not_loaded(path: String, output: String) -> String:
+	output = without_colours(output)
 	var own := path.replace("\\", "\\\\")
 	for mark: String in "+*?[]{}()|^$.":
 		own = own.replace(mark, "\\" + mark)
@@ -467,11 +475,14 @@ func _run_headless(params: Dictionary, target_args: Array, target: String, max_t
 	var started_msec := Time.get_ticks_msec()
 	var elapsed := 0.0
 	var timed_out := false
+	var stalled := false
+	var is_stalled: Callable = options.get("is_stalled", Callable())
 	var kill_confirmed := true
 	while OS.is_process_running(pid):
 		await get_tree().create_timer(_POLL_INTERVAL_SEC).timeout
 		elapsed = (Time.get_ticks_msec() - started_msec) / 1000.0
-		if elapsed >= timeout_sec:
+		stalled = is_stalled.is_valid() and is_stalled.call()
+		if elapsed >= timeout_sec or stalled:
 			# The child may have finished during the sleep above. Deciding from
 			# the loop condition alone would report a successful run that
 			# landed on the deadline as a timeout, and kill nothing.
@@ -518,6 +529,8 @@ func _run_headless(params: Dictionary, target_args: Array, target: String, max_t
 		"timed_out": timed_out,
 		"duration_sec": snappedf(elapsed, 0.01),
 	}
+	if stalled and timed_out:
+		payload["stalled"] = true
 	if truncated:
 		payload["output_truncated"] = true
 		payload["note"] = "Output exceeded %d characters; only the tail is returned." % _MAX_OUTPUT_CHARS

@@ -61,10 +61,10 @@ sh setup.sh setup --project ~/games/mygame --client claude-code,codex --yes
 
 | モード | ツール数 | 向いている環境 |
 |---|---|---|
-| `full`（既定） | 208 | Claude Code、Codex、Cursor、VS Code、Cline。定義を必要なときだけ読むか、余裕があるクライアント |
-| `code` | 3 | すべての定義を最初に読み込むクライアント。AI が短い JavaScript を書いて 208 のツールを呼びます |
+| `full`（既定） | 209 | Claude Code、Codex、Cursor、VS Code、Cline。定義を必要なときだけ読むか、余裕があるクライアント |
+| `code` | 3 | すべての定義を最初に読み込むクライアント。AI が短い JavaScript を書いて 209 のツールを呼びます |
 | `3d` | 100 | ツール 100 個までのクライアントで 3D を作るとき |
-| `lite` | 93 | ツール 100 個までのクライアント（Windsurf、Junie、Gemini CLI） |
+| `lite` | 94 | ツール 100 個までのクライアント（Windsurf、Junie、Gemini CLI） |
 | `minimal` | 35 | OpenCode、文脈の小さいローカルモデル |
 
 `setup.cmd setup --project <フォルダ> --client cursor --mode code` で切り替え、`--mode full` で戻します。
@@ -89,7 +89,7 @@ Node.js を入れていない場合、`command` にはフォルダの中の Node
 
 モードはパスの後ろに書きます: `"args": ["/path/to/…/index.js", "--code"]`
 
-`GODOT_MCP_PORT` は、理由がなければ指定しないでください。サーバーが 6505〜6509 の空いているポートを使い、プラグインが見つけます。プロジェクトごとに好きなポートを決めたい場合（番号は自由。AI のセッションを同時に 6 つ以上使うときは必要）は、`GODOT_MCP_PORT` と、プロジェクト設定 `godot_mcp_pro/allowed_ports` に同じ番号を書いてください。詳しくは [FULL-VERSION.md](docs/FULL-VERSION.md#environment-variables) の「A port for each project」にあります。環境変数の一覧は [FULL-VERSION.md](docs/FULL-VERSION.md#environment-variables) にあります。
+`GODOT_MCP_PORT` は、理由がなければ指定しないでください。サーバーが 6505〜6509 の空いているポートを使い、プラグインが見つけます。プロジェクトごとに好きなポートを決めたい場合（番号は自由。AI のセッションを同時に 6 つ以上使うときは必要）は、`GODOT_MCP_PORT` と、プロジェクト設定 `godot_mcp_pro/allowed_ports` に同じ番号を書いてください。詳しくは [README.md](README.md#environment-variables) の「A port for each project」にあります。環境変数の一覧は [README.md](README.md#environment-variables) にあります。
 
 **Godot でプロジェクトを 2 つ以上開く場合**は、設定に `"env": { "GODOT_MCP_PROJECT": "C:/games/my-game" }` を加えてください。サーバーは、ほかのプロジェクトには何も送りません。指定しないと、先につながったエディタを使うため、目的のプロジェクトとは限りません。`GODOT_MCP_PORT` とプロジェクト設定の `godot_mcp_pro/allowed_ports` では防げません。フォルダは正しく書いてください。1.25 からは、違うフォルダを書くと必ず断り、両方のフォルダ名をエラーに出します。
 
@@ -111,13 +111,12 @@ node /path/to/godot-mcp-pro/server/build/index.js --http
 
 | 環境 | 状況 |
 |---|---|
-| Windows 11、Godot 4.4.1・4.8 stable | この版で確認（全段の回帰試験）。画面を見ての確認は 4.8 |
-| Windows 11、Godot 4.6.2 | この版では新しいポートの動きだけ確認。ほかは v1.26.0 で確認 |
-| Windows 11、Godot 4.5.1・4.7.2 .NET | v1.26.0 で確認。**この版では未確認** |
-| Node.js を PATH から外した状態からのセットアップ: Windows 11 | この版で確認（Godot 4.8 で） |
-| Node.js がない状態からのセットアップ: macOS（Apple シリコン）、Ubuntu x64 | v1.24.0 で確認、この版では未実施（Node.js の取得、setup・doctor・repair・undo、サーバーの起動）。Godot との接続は含みません |
-| macOS と Godot | v1.20.2 のときに 4.7.2 で手作業で確認。**この版では未確認** |
-| Ubuntu 26.04 と Godot | v1.20.x のときに 4.7.2（X11）で 250 手順の実動作試験。**この版では未確認** |
+| Ubuntu 22.04 x64、Godot 4.4.1・4.5.1・4.6.2・4.7.2・4.8 stable | この版で確認: C# を除く回帰試験（コンテナーの中、仮想の X11 画面、ソフトウェア描画）。1.27.0 からの上書きは 4.4.1 と 4.8 で確認 |
+| macOS 27（Apple シリコン）、Godot 4.4.1・4.8 stable | この版で確認: C# を除く回帰試験 |
+| Windows 11 x64、Godot 4.4.1・4.8 stable | この版で確認: 回帰試験と、1.27.0 からの上書き。4.6.2 は v1.27.0、4.5.1・4.7.2 .NET は v1.26.0 で確認し、この版では未実施 |
+| C# と Godot .NET 4.4.1・4.8、Windows 11 | この版で確認。macOS と Linux では**未確認** |
+| Node.js を PATH から外した状態からのセットアップ: Windows 11 | この版で確認（setup・doctor・undo・サーバーの起動）。Godot との接続は含みません |
+| Node.js がない状態からのセットアップ: macOS（Apple シリコン）、Ubuntu x64 | v1.24.0 で確認、この版では未実施（Node.js の取得、setup・doctor・repair・undo、サーバーの起動） |
 | Node.js がない状態からのセットアップ: macOS（Intel）、Linux arm64 | **未確認** |
 | ARM 版 Windows | **未確認**。同梱の Node.js は x64 版で、Windows 11 のエミュレーションで動く想定です |
 

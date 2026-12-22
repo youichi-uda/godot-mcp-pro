@@ -23,7 +23,7 @@ export function registerTilemapTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("tilemap_set_cell", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -48,7 +48,7 @@ export function registerTilemapTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("tilemap_fill_rect", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -64,7 +64,7 @@ export function registerTilemapTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("tilemap_get_info", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }

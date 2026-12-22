@@ -17,7 +17,7 @@ export function registerInputMapTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("get_input_actions", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -47,7 +47,7 @@ export function registerInputMapTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("set_input_action", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }

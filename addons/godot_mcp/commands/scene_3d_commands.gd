@@ -497,6 +497,10 @@ func _set_material_3d(params: Dictionary) -> Dictionary:
 			var there: Resource = load(save_path)
 			if there != null and not there is Material:
 				return error_conflict("Nothing was changed. '%s' holds a %s; saving the material would overwrite it." % [save_path, there.get_class()])
+		if FileAccess.file_exists(save_path):
+			return error_conflict("Nothing was changed. '%s' exists already, and this tool makes a new material: all other values in the file would be lost, for everything that uses it." % save_path, {
+				"suggestion": "To change that material for all that use it, call edit_resource. To give it to this mesh, call update_property with surface_material_override/%d (or material_override) = \"%s\". For a new material, pass another save_path." % [surface_index, save_path],
+			})
 
 	var mat := StandardMaterial3D.new()
 	var missing_textures: Array = []

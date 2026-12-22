@@ -3,6 +3,7 @@ extends "res://addons/godot_mcp/commands/base_command.gd"
 
 const RuntimeCommands := preload("res://addons/godot_mcp/commands/runtime_commands.gd")
 const LintCommands := preload("res://addons/godot_mcp/commands/gdscript_lint_commands.gd")
+const ScriptCommands := preload("res://addons/godot_mcp/commands/script_commands.gd")
 const CodeLines := preload("res://addons/godot_mcp/utils/code_lines.gd")
 
 
@@ -37,6 +38,9 @@ func _get_editor_errors(params: Dictionary) -> Dictionary:
 	# 1. Read from the editor's Output panel (EditorLog RichTextLabel)
 	#    This captures runtime errors, warnings, and print output
 	var older := 0
+	var corrected := 0
+	var times := {}  # line -> how often
+	await _check_scripts_again()
 	var log_text := _find_log_text()
 	if log_text != null:
 		var lines: PackedStringArray = log_text.get_parsed_text().split("\n")
@@ -44,10 +48,15 @@ func _get_editor_errors(params: Dictionary) -> Dictionary:
 		for i in lines.size():
 			var line: String = lines[i]
 			if line.contains("ERROR:") or line.contains("Parse Error") or line.contains("WARNING:"):
-				if i < start:
+				if is_corrected_error(lines, i):
+					corrected += 1
+				elif i < start:
 					older += 1
 				else:
-					errors.append(line.strip_edges())
+					line = line.strip_edges()
+					times[line] = int(times.get(line, 0)) + 1
+	for line: String in times:
+		errors.append(line if times[line] == 1 else "%s (%d times)" % [line, times[line]])
 
 	# 2. (Removed.) Earlier versions inferred "compile errors" from lines with a
 	#    red-ish background in the first CodeEdit found under the ScriptEditor.
@@ -125,6 +134,8 @@ func _get_editor_errors(params: Dictionary) -> Dictionary:
 	if older > 0:
 		result["older_errors"] = older
 		notes.append("Only the last %d lines of the Output panel were searched; the older ones have %d more errors and warnings. Raise max_lines to see them." % [max_lines, older])
+	if corrected > 0:
+		notes.append("Left out: %d older lines about scripts that compile by now." % corrected)
 	if log_text == null:
 		notes.append("The Output panel was not found, so errors printed there are missing.")
 	if tree == null:
@@ -132,6 +143,25 @@ func _get_editor_errors(params: Dictionary) -> Dictionary:
 	if not notes.is_empty():
 		result["note"] = " ".join(notes)
 	return success(result)
+
+
+## Scripts that a tool wrote and that did not compile then: what they needed may
+## have come since (an autoload, a class, a scene).
+func _check_scripts_again() -> void:
+	if not _scripts_changed or _broken_scripts.is_empty():
+		return
+	_scripts_changed = false
+	var scripts: Node = ScriptCommands.new()
+	scripts.editor_plugin = editor_plugin
+	scripts.without_reasons = true
+	add_child(scripts)
+	for path: String in _broken_scripts.keys().slice(0, 20):
+		if FileAccess.file_exists(path):
+			await scripts._validate_script({"path": path})
+		else:
+			_broken_scripts.erase(path)
+	if is_instance_valid(scripts):
+		scripts.queue_free()
 
 
 func _tree_item_text(item: TreeItem) -> String:
@@ -183,6 +213,9 @@ func _get_editor_screenshot(params: Dictionary) -> Dictionary:
 	var source := optional_string(params, "source", "editor").to_lower()
 	if source not in ["editor", "viewport_3d", "viewport_2d"]:
 		return error_invalid_params("source must be 'editor', 'viewport_3d' or 'viewport_2d'")
+	var wrong := _guard_picture_path(params)
+	if not wrong.is_empty():
+		return wrong
 
 	# Wait out a filesystem scan or an import progress dialog first, so the
 	# capture does not show the "(Re)Importing Assets" dialog. An idle editor
@@ -226,6 +259,7 @@ func _get_editor_screenshot(params: Dictionary) -> Dictionary:
 	var save_path: String = params.get("save_path", "")
 	if save_path != "":
 		var abs_path := _resolve_save_path(save_path)
+		_make_folder_for(save_path)
 		var err := image.save_png(abs_path)
 		if err != OK:
 			return error_internal("Failed to save screenshot: %s" % error_string(err))
@@ -251,7 +285,16 @@ func _get_editor_screenshot(params: Dictionary) -> Dictionary:
 	return success(payload)
 
 
+## The picture is a PNG: under the name of a script it would destroy that.
+func _guard_picture_path(params: Dictionary) -> Dictionary:
+	var path := optional_string(params, "save_path", "")
+	return {} if path.is_empty() else guard_expected_extension(path, ["png"], "a PNG picture")
+
+
 func _get_game_screenshot(params: Dictionary) -> Dictionary:
+	var wrong := _guard_picture_path(params)
+	if not wrong.is_empty():
+		return wrong
 	var ei := get_editor()
 	if not ei.is_playing_scene():
 		return error(-32000, "No scene is currently playing", {"suggestion": "Use play_scene first"})
@@ -318,6 +361,7 @@ func _get_game_screenshot(params: Dictionary) -> Dictionary:
 	var save_path_param: String = params.get("save_path", "")
 	if save_path_param != "":
 		var abs_path := _resolve_save_path(save_path_param)
+		_make_folder_for(save_path_param)
 		var save_err := image.save_png(abs_path)
 		if save_err != OK:
 			return error_internal("Failed to save screenshot: %s" % error_string(save_err))
@@ -357,6 +401,13 @@ func _resolve_save_path(path: String) -> String:
 	return path
 
 
+## In the project and in user:// a missing folder is made. A wrong path outside
+## of them stays an error.
+func _make_folder_for(path: String) -> void:
+	if (path.begins_with("res://") or path.begins_with("user://")) and not path.contains(".."):
+		ensure_parent_dir(path)
+
+
 func _execute_editor_script(params: Dictionary) -> Dictionary:
 	var result := require_string(params, "code")
 	if result[1] != null:
@@ -367,7 +418,10 @@ func _execute_editor_script(params: Dictionary) -> Dictionary:
 	if not unsafe_guard.is_empty():
 		return unsafe_guard
 
-	# Wrap user code in a @tool script.
+	# Wrap user code in a @tool script. Its own functions stay functions.
+	var parts := CodeLines.split_functions(CodeLines.with_tabs(code))
+	if parts["nothing_to_run"]:
+		return error_invalid_params(CodeLines.NOTHING_TO_RUN)
 	# The wrapper returns a sentinel rather than _mcp_output, so a caller that
 	# never returns anything of its own does not get the printed output echoed
 	# back a second time as an escaped string in return_value.
@@ -382,12 +436,13 @@ var _mcp_sentinel := RefCounted.new()
 func _mcp_print(value: Variant) -> void:
 	_mcp_output.append(str(value))
 
-func run() -> Variant:
+%s
+func _mcp_run() -> Variant:
 	# User code begins
 %s
 	# User code ends
 	return self._mcp_sentinel
-""" % _indent_code(code)
+""" % [parts["functions"], CodeLines.one_tab_more(parts["body"])]
 
 	# Create a temporary script
 	var script := GDScript.new()
@@ -401,7 +456,6 @@ func run() -> Variant:
 			why = await _ask_language_server(wrapped_code)
 		return error(-32002, "Script compilation failed: %s" % (why[0]["text"] if not why.is_empty() else "get_editor_errors has the reason"), {
 			"error": error_string(err),
-			"code": wrapped_code,
 		})
 
 	# Create temp node and execute
@@ -446,7 +500,7 @@ func run() -> Variant:
 	# logger (before Godot 4.5) that is only certain if nothing returns a value.
 	var stopped := ""
 	for one: Dictionary in script_errors:
-		if one["function"] == "run":
+		if one["function"] == "_mcp_run":
 			stopped = one["text"]
 	if stopped.is_empty() and output == null and logger == null and not code.contains("return"):
 		stopped = "a script error, see get_editor_errors"
@@ -472,7 +526,7 @@ const EDITOR_SCRIPT_WAIT_SEC := 25
 
 
 func _run_code(node: Node, state: Dictionary) -> void:
-	state["value"] = await node.call("run")
+	state["value"] = await node.call("_mcp_run")
 	state["done"] = true
 	if state.has("abandoned") and is_instance_valid(node):
 		node.queue_free()
@@ -578,15 +632,6 @@ func _contains_any(value: String, needles: Array[String]) -> bool:
 	return false
 
 
-func _indent_code(code: String) -> String:
-	var lines := code.split("\n")
-	var indented: PackedStringArray = []
-	var in_text := CodeLines.begin_in_text(code)
-	for i in lines.size():
-		indented.append(lines[i] if in_text[i] else "\t" + lines[i])
-	return "\n".join(indented)
-
-
 func _clear_output(params: Dictionary) -> Dictionary:
 	var log_text := _find_log_text()
 	if log_text == null:
@@ -614,8 +659,10 @@ func _reload_plugin(params: Dictionary) -> Dictionary:
 
 
 func _deferred_reload_plugin(ei: EditorInterface, plugin_name: String) -> void:
+	_plugin_reloads = true
 	ei.set_plugin_enabled(plugin_name, false)
 	ei.set_plugin_enabled(plugin_name, true)
+	_plugin_reloads = false
 	# Godot writes project.godot at once when a plugin is disabled but only
 	# after a delay when it is enabled, so for a second or more (longer in a
 	# busy editor) the file on disk says this plugin is off. An editor crash in
@@ -1411,6 +1458,18 @@ func _save_all(params: Dictionary) -> Dictionary:
 		if unsaved_scripts == null:
 			notes.append("Godot saves modified script-editor buffers whenever it saves scenes, so scripts=false cannot keep them unsaved. This Godot version cannot report which buffers are modified.")
 
+
+	# Before Godot 4.5 saving all scenes also writes those without edits.
+	var changed_outside: Array[String] = []
+	if save_scenes:
+		var written := get_open_scene_paths()
+		if before["unsaved_scenes"] is Array and Engine.get_version_info().hex >= 0x040500:
+			written = written.filter(func(path: String) -> bool: return path in before["unsaved_scenes"])
+		changed_outside = scenes_changed_outside(written + scenes_with_open_scripts())
+		if not changed_outside.is_empty():
+			if not optional_bool(params, "discard_outside_changes", false):
+				return error_changed_outside(changed_outside)
+			notes.append("Changes that were made to these files outside the editor were written over: %s" % ", ".join(changed_outside))
 
 	# Register every buffer whose edits are not on disk as protected BEFORE
 	# saving: Godot clears the modified flag even when the write fails, and

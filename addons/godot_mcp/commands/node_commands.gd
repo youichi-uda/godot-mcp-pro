@@ -598,7 +598,7 @@ func _duplicate_node(params: Dictionary) -> Dictionary:
 	var dup := node.duplicate()
 	dup.name = new_name
 	var copies: Array[Node] = [dup]
-	_collect_copies(dup, copies)
+	_collect_copies(node, dup, copies)
 
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action("MCP: Duplicate %s" % node.name)
@@ -616,14 +616,15 @@ func _duplicate_node(params: Dictionary) -> Dictionary:
 	})
 
 
-## The nodes below a copy that the scene has to own. Not those of an instanced
-## scene, see NodeUtils.set_owner_recursive().
-func _collect_copies(node: Node, out: Array[Node]) -> void:
-	if not node.scene_file_path.is_empty():
-		return
-	for child in node.get_children():
-		out.append(child)
-		_collect_copies(child, out)
+## The nodes below a copy that the scene has to own. Not those that come with an
+## instance inside the copied branch, and not those that a script made.
+func _collect_copies(node: Node, copy: Node, out: Array[Node]) -> void:
+	for original in node.find_children("*", "", true, false):
+		if original.owner == null or original.owner == node or node.is_ancestor_of(original.owner):
+			continue
+		var twin := copy.get_node_or_null(node.get_path_to(original))
+		if twin != null:
+			out.append(twin)
 
 
 func _move_node(params: Dictionary) -> Dictionary:

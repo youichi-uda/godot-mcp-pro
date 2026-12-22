@@ -60,10 +60,10 @@ export function registerInputTools(
           return { content: [{ type: "text", text: JSON.stringify({
             event: { keycode: params.keycode, duration, shift: params.shift, ctrl: params.ctrl, alt: params.alt, auto_released: true },
             sent: true
-          }, null, 2) }] };
+          }) }] };
         }
         const result = await godot.sendCommand("simulate_key", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -84,7 +84,7 @@ export function registerInputTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("simulate_mouse_click", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -105,7 +105,7 @@ export function registerInputTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("simulate_mouse_move", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -123,7 +123,7 @@ export function registerInputTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("simulate_action", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -169,7 +169,7 @@ export function registerInputTools(
           result.note =
             "The add-on in this project is older than the server and did not wait; the input may still be playing.";
         }
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }

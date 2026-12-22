@@ -1,6 +1,7 @@
 import { WebSocketServer, WebSocket } from "ws";
 import { randomUUID } from "crypto";
 import { existsSync, readFileSync } from "fs";
+import type { IncomingMessage } from "http";
 import { join } from "path";
 import {
   JsonRpcRequest,
@@ -12,6 +13,7 @@ import {
   GodotCommandError,
   TimeoutError,
 } from "./utils/errors.js";
+import { isLocalUrl } from "./utils/http-host.js";
 import { claimsFromEnv, registerPort, RegistryClaims, sameProject, unregisterPort } from "./utils/port-registry.js";
 import { checkpointTimeMs } from "./utils/read-only.js";
 
@@ -138,6 +140,7 @@ export class GodotConnection {
   private connectWaitMs: number;
   private startWaitMs: number;
   private boundAt = 0; // when the port was taken
+  private refused = ""; // the last connection that was refused, to say it once
 
   /**
    * `connectWaitMs`: when a command arrives while the port is bound but the
@@ -600,7 +603,16 @@ export class GodotConnection {
    */
   private bindWebSocketServer(port: number): Promise<WebSocketServer> {
     return new Promise<WebSocketServer>((resolve, reject) => {
-      const wss = new WebSocketServer({ port, host: "127.0.0.1" });
+      const wss = new WebSocketServer({
+        port,
+        host: "127.0.0.1",
+        verifyClient: ({ req }: { req: IncomingMessage }, answer: (ok: boolean, status?: number, text?: string) => void) => {
+          const why = this.noEditor(req);
+          if (why && why !== this.refused) this.log(`[MCP] Refused a connection that is not from Godot: ${why}`);
+          this.refused = why ?? this.refused;
+          answer(!why, 403, "Forbidden");
+        },
+      });
 
       const timer = setTimeout(() => {
         wss.off("listening", onListening);
@@ -631,6 +643,17 @@ export class GodotConnection {
       wss.once("error", onError);
       wss.once("listening", onListening);
     });
+  }
+
+  /**
+   * Why a connection cannot be an editor's, or null. A browser reaches this
+   * address, too, but it always says which page a connection comes from. Godot
+   * says nothing like that, and dials 127.0.0.1 under this name.
+   */
+  private noEditor({ headers }: IncomingMessage): string | null {
+    if (headers.origin !== undefined) return `it came from a web page (${JSON.stringify(headers.origin.slice(0, 200))}).`;
+    if (!isLocalUrl(`http://${headers.host}`)) return `it asked for ${JSON.stringify(String(headers.host).slice(0, 200))}, which is not this computer.`;
+    return null;
   }
 
   private attachConnectionHandler(wss: WebSocketServer): void {

@@ -486,7 +486,7 @@ func _run_replay(meta: Dictionary, dir: String, params: Dictionary, as_baseline:
 	var foreign: Dictionary = end.get("foreign_input", {})
 	run["foreign_presses"] = int(foreign.get("keys", 0)) + int(foreign.get("buttons", 0))
 	if not bool(end.get("errors_captured", true)):
-		run["errors"] = _errors_from_output(str(payload["output"]))
+		run["errors"] = _errors_from_output(without_colours(str(payload["output"])))
 	# The game may end where the recording ended by itself.
 	if run["ended_by"] == "quit" and str(meta.get("ended_by", "")) == "quit" and end_frame - int(run["last_frame"]) < 30:
 		run["complete"] = true
@@ -1037,9 +1037,19 @@ func _prune_runs(dir: String) -> void:
 		_remove_tree(dir.path_join(names.pop_front()))
 
 
-## Only ever called for folders below ROOT.
+## Is this folder a link to another place? Then only the link goes: what is in the
+## other folder is not ours.
+func _remove_link(dir: String) -> bool:
+	var parent := DirAccess.open(dir.get_base_dir())
+	if parent == null or not parent.is_link(dir.get_file()):
+		return false
+	parent.remove(dir.get_file())
+	return true
+
+
+## Only ever called for folders below ROOT or that of the smoke test.
 func _remove_tree(dir: String) -> void:
-	if not dir.begins_with(ROOT + "/") or dir.contains(".."):
+	if not (dir.begins_with(ROOT + "/") or dir.begins_with("res://.godot_mcp/smoke/")) or dir.contains("..") or _remove_link(dir):
 		return
 	var d := DirAccess.open(dir)
 	if d == null:

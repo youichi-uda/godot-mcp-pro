@@ -14,7 +14,7 @@ export function registerProjectTools(
     async () => {
       try {
         const result = await godot.sendCommand("get_project_info");
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -32,7 +32,7 @@ export function registerProjectTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("get_filesystem_tree", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -52,7 +52,7 @@ export function registerProjectTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("search_files", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -73,7 +73,7 @@ export function registerProjectTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("search_in_files", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -91,7 +91,7 @@ export function registerProjectTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("get_project_settings", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -130,7 +130,7 @@ export function registerProjectTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("set_project_setting", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }

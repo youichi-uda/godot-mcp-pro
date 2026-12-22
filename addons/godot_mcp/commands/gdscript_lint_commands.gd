@@ -159,6 +159,8 @@ func _lint_gdscript(params: Dictionary) -> Dictionary:
 			out["apply_refused"] = "The fixed text would not parse while the original does, so nothing was written. This is a bug in lint_gdscript; please report it with the file."
 		else:
 			var guard := guard_text_resource_write(path, false)
+			if guard.is_empty():
+				guard = guard_writable(path)
 			if not guard.is_empty():
 				return guard
 			var written: Dictionary = await run_path_serialized(path, _write_fixed.bind(path, code, fixed_text))

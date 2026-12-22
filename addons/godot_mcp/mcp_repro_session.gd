@@ -256,7 +256,7 @@ func _end(reason: String) -> void:
 		"divergence": _divergence,
 	})
 	_flush_file()
-	if replaying and reason == "end":
+	if replaying and reason != "quit":
 		_request_shot(f)
 		_quit_at = f + 5
 

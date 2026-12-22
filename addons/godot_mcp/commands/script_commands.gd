@@ -3,6 +3,10 @@ extends "res://addons/godot_mcp/commands/base_command.gd"
 
 const CSharp := preload("res://addons/godot_mcp/commands/csharp_commands.gd")
 
+## For who only wants to know whether a script compiles: the reasons may take
+## seconds to get.
+var without_reasons := false
+
 
 func get_commands() -> Dictionary:
 	return {
@@ -490,7 +494,16 @@ func _apply_replacements(content: String, replacements: Array, one_kind: bool) -
 			if found == 0:
 				problems.append(name + "the regular expression '%s' matches nothing" % search.left(200))
 				continue
-			content = regex.sub(content, replace.replace("\r\n", "\n") if one_kind else replace, true)
+			var template := _regex_template(replace.replace("\r\n", "\n") if one_kind else replace, regex)
+			if template["error"] != "":
+				problems.append(name + template["error"])
+				continue
+			var after := regex.sub(content, template["text"], true)
+			# Godot returns nothing when it cannot do the replacement.
+			if after.is_empty() and not content.is_empty():
+				problems.append(name + "it would leave the file empty")
+				continue
+			content = after
 			places += found
 			continue
 		if one_kind:
@@ -512,6 +525,30 @@ func _apply_replacements(content: String, replacements: Array, one_kind: bool) -
 	if not problems.is_empty():
 		return error_invalid_params("Nothing was changed. %s." % ". ".join(PackedStringArray(problems)))
 	return {"content": content, "places": places}
+
+
+## The replacement as RegEx.sub() wants it. In GDScript a "$" mostly means a node
+## ($Player, $"UI/Bar"), and one that is not understood there would empty the whole
+## text. So only $1, ${1}, and a name that the expression has are references, "$$"
+## is a "$" as before, and any other "$" stands for itself. {text, error}
+func _regex_template(replace: String, regex: RegEx) -> Dictionary:
+	var reference := RegEx.create_from_string("\\$(?:\\$|(\\d+)|\\{(\\w+)\\}|(\\w+))?")
+	var names := regex.get_names()
+	var text := ""
+	var at := 0
+	for found in reference.search_all(replace):
+		text += replace.substr(at, found.get_start() - at)
+		at = found.get_end()
+		var key := found.get_string(1) + found.get_string(2) + found.get_string(3)
+		if key.is_valid_int():
+			if int(key) > regex.get_group_count():
+				return {"text": "", "error": "'replace' uses %s, but the regular expression has %d groups. Write $$ for a dollar sign" % [found.get_string(), regex.get_group_count()]}
+			text += found.get_string()
+		elif found.get_string() == "$$" or key in names:
+			text += found.get_string()
+		else:
+			text += "$" + found.get_string()
+	return {"text": text + replace.substr(at), "error": ""}
 
 
 ## The line numbers at which a text begins.
@@ -836,6 +873,8 @@ func _report_compile(path: String, payload: Dictionary, key: String, message: St
 		result = check.get("result", {})
 	if result.get("valid") is bool:
 		payload[key] = result["valid"]
+		if result["valid"]:
+			_scripts_changed = true  # scripts that needed it may compile now
 	if result.get("valid") == false:
 		payload["message"] = message
 		if result.has("parse_errors"):
@@ -895,6 +934,32 @@ func _attach_script(params: Dictionary) -> Dictionary:
 	undo_redo.create_action("MCP: Attach script to %s" % node.name)
 	undo_redo.add_do_method(node, "set_script", script)
 	undo_redo.add_undo_method(node, "set_script", old_script)
+	# set_script() forgets the values of the exported variables. As when a script is
+	# dropped on the node in Godot, those that the new one has, too, are kept.
+	var dropped := {}
+	if old_script is Script and old_script != script:
+		var wanted := {}
+		for info in script.get_script_property_list():
+			wanted[info["name"]] = info
+		# Not the node's list: that has no mark for them while the game does not run.
+		for info in (old_script as Script).get_script_property_list():
+			if not (info["usage"] & PROPERTY_USAGE_SCRIPT_VARIABLE and info["usage"] & PROPERTY_USAGE_STORAGE):
+				continue
+			var variable: String = info["name"]
+			var value: Variant = node.get(variable)
+			if ValueParser.is_same_value(value, (old_script as Script).get_property_default_value(variable)):
+				continue
+			# Lists of their own: a setter may change the one that it gets.
+			var copy := func(of: Variant) -> Variant:
+				if of is Array or of is Dictionary:
+					return of.duplicate(true)
+				return of.duplicate() if typeof(of) > TYPE_ARRAY else of
+			undo_redo.add_undo_property(node, variable, copy.call(value))
+			var there: Dictionary = wanted.get(variable, {})
+			if there.get("type") == info["type"] and (not info["type"] in [TYPE_OBJECT, TYPE_ARRAY, TYPE_DICTIONARY] or there["hint_string"] == info["hint_string"]):
+				undo_redo.add_do_property(node, variable, copy.call(value))
+			else:
+				dropped[variable] = ValueParser.serialize_value(value)
 	undo_redo.commit_action()
 
 	var payload := {
@@ -902,6 +967,9 @@ func _attach_script(params: Dictionary) -> Dictionary:
 		"script_path": script_path,
 		"attached": true,
 	}
+	if not dropped.is_empty():
+		payload["values_dropped"] = dropped
+		payload["note"] = "The new script has no exported variable of the same name and type for these values. Undo brings them back."
 	if script is GDScript:
 		await _report_compile(script_path, payload, "valid", "The script is attached, but it does not compile, so it will not run. Correct it with edit_script.")
 	return success(payload)
@@ -951,6 +1019,10 @@ func _validate_script(params: Dictionary) -> Dictionary:
 	var err := script.reload(true)
 
 	if err == OK:
+		if _broken_scripts.has(path):
+			_scripts_changed = true  # others may have waited for it
+			await get_tree().process_frame  # its last messages reach the panel late
+		note_compiled(path, true, _output_lines())
 		return success({"path": path, "valid": true, "message": "Script compiles successfully"})
 
 	if err == ERR_ALREADY_IN_USE:
@@ -970,7 +1042,10 @@ func _validate_script(params: Dictionary) -> Dictionary:
 	# is not there yet on the frame the reload failed.
 	await get_tree().process_frame
 
+	note_compiled(path, false, [])
 	var parse_errors := _collect_parse_errors(path, log_mark)
+	if parse_errors.is_empty() and not without_reasons:
+		parse_errors = await _ask_language_server(path)
 	var result_payload := {
 		"path": path,
 		"valid": false,
@@ -979,8 +1054,24 @@ func _validate_script(params: Dictionary) -> Dictionary:
 		"message": "Compilation failed. Use get_output_log or get_editor_errors for details.",
 	}
 	if not parse_errors.is_empty():
+		result_payload["message"] = "The script does not compile, see parse_errors."
 		result_payload["parse_errors"] = parse_errors
 	return success(result_payload)
+
+
+## The reasons, from the editor's own analyser: Godot 4.4 prints them without
+## the file, so they cannot be found in the Output panel.
+func _ask_language_server(path: String) -> Array:
+	var lint: Node = load("res://addons/godot_mcp/commands/gdscript_lint_commands.gd").new()
+	add_child(lint)
+	var read: Dictionary = await lint._lsp_diagnostics(FileAccess.get_file_as_string(path), path, 5.0, 0)
+	if is_instance_valid(lint):
+		lint.queue_free()
+	var found: Array = []
+	for one: Dictionary in read.get("diagnostics", []):
+		if int(one.get("severity", 1)) == 1:
+			found.append("%s:%d - %s" % [path, int((one.get("range", {}) as Dictionary).get("start", {}).get("line", -1)) + 1, one.get("message", "")])
+	return found
 
 
 ## validate_script for a .cs file: compiles the C# project (build_csharp) and
@@ -1039,11 +1130,7 @@ func _validate_csharp(path: String, params: Dictionary) -> Dictionary:
 ## failures of the same file are not re-reported as if they were current.
 func _collect_parse_errors(path: String, since_line: int) -> Array:
 	var found: Array = []
-	var rtl := _output_label()
-	if rtl == null:
-		return found
-
-	var lines: PackedStringArray = rtl.get_parsed_text().split("\n")
+	var lines := _output_lines()
 	# The panel can be cleared between the mark and now, which would leave the
 	# mark past the end; fall back to scanning the tail in that case.
 	var start: int = since_line if since_line <= lines.size() else maxi(0, lines.size() - 40)
@@ -1056,17 +1143,24 @@ func _collect_parse_errors(path: String, since_line: int) -> Array:
 		# genuine messages for this script always carry it in full.
 		if line.contains(path) and not found.has(line):
 			found.append(line)
-	return found
+	# That it could not be loaded is no news next to the reason.
+	var reasons := found.filter(func(line: String) -> bool: return not line.contains("Failed to load script"))
+	return reasons if not reasons.is_empty() else found
+
+
+func _output_lines() -> PackedStringArray:
+	var rtl := _output_label()
+	return rtl.get_parsed_text().split("\n") if rtl != null else PackedStringArray()
 
 
 func _output_label() -> RichTextLabel:
 	var base: Control = get_editor().get_base_control()
 	if base == null:
 		return null
-	var editor_log: Node = base.find_child("Output", true, false)
-	if editor_log == null:
-		return null
-	return _find_rtl_node(editor_log)
+	# By class: the node is only named "Output" in newer versions of Godot.
+	for panel in base.find_children("*", "EditorLog", true, false):
+		return _find_rtl_node(panel)
+	return null
 
 
 ## Index where the next appended line will land. Output entries end with a

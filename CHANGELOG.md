@@ -6,6 +6,55 @@ It is written for the full version. The Free Edition (63 tools, since v1.25.0) h
 
 ---
 
+## v1.28.0 — 2026-12-23
+
+**Minor** — `run_smoke_test` plays your whole game once by itself and lists what breaks. The most used answers are shorter. One new tool (209), none renamed or removed. **Update the addon and the server together.**
+
+### Added
+- **`run_smoke_test`: the game is played through once, without a test script.** It presses the buttons a player could press, uses the project's input actions, opens every scene and loads every script. Then it reports:
+  - script errors with file, line and the input before them; crashes; a game that does not react any more, with the button that caused it
+  - signals that a scene connects to a function that does not exist (Godot says nothing about those), buttons that nothing is connected to, buttons under another control, bodies that fall without end, a pause that nothing ends, screens of one colour
+  - scenes and scripts that do not load, for example because a file was renamed
+  - one picture with the screens it saw, what is new since the last call, and what was **not** tested
+
+  It takes about 30 seconds (`max_sec`). The game runs in a process and window of its own, muted, and gets an empty `user://`: save games are not read or changed (`use_saves: true` uses the real ones). Files that the game itself writes into `res://` are changed, as when you play it. **What it does not find:** wrong rules, numbers, words and sounds, a level that cannot be won, collisions that let things through, saves that get lost, and errors that need skill, a certain order of inputs or more than 90 seconds of play. "No errors seen" is not "the game works", and an error that does not show again is not proven to be gone. In Full, Code and Lite mode; `--3d` is at its limit of 100 tools and does not have it. Command line: `godot-cli smoke run`.
+
+### Changed
+- **Shorter answers.** JSON is sent without indentation. `get_filesystem_tree` names the folder of Godot MCP Pro without listing its files (pass the folder as `path` to see them). `get_editor_errors` leaves out errors of scripts that compile by now, and writes a repeated line once with its count. `execute_game_script` returns `return_value` only when the code returned something.
+- **`edit_script` and `edit_shader` also take the names that other editing tools use:** `search` / `replace`, `find` / `replace` and `old_string` / `new_string`, alone or in the list, and `edits` for the list. Until now such a call was refused and had to be sent again.
+- **`execute_editor_script` takes functions of its own and code indented with spaces**, as `execute_game_script` did. Both also run code that consists only of functions, one of them named `run`, `_run` or `main`. When nothing calls the functions, the answer says so: until now such a call failed, or did nothing and reported success.
+- **The instructions for the AI begin with the four rules that matter most.** Some clients cut long instructions, and the part about testing was behind the cut.
+- `validate_script` returns the reasons in `parse_errors` instead of sending the AI to the log. `execute_game_script` names the line when the code does not compile.
+
+### Fixed
+- **Another running game of the same project no longer answers in place of yours.** Games of one project share `user://`, where the requests for pictures, input and scripts are written. A second game (a forgotten window, another editor, a test run) took some of them: a key was pressed in the wrong game, or a picture came from it. Now only the game that the asking editor started answers. Found and first solved by **aallnneess** in pull request 46 of the public repository.
+- **The server refuses connections that come from a page in the browser.** Only Godot connects to it. Nothing to set, and editors with an older addon connect as before.
+- **`save_scene` and `save_all` no longer write over a change that was made to the `.tscn` outside the editor** (by Git, a text editor, or the AI's own file tools) since the editor loaded or saved it. They stop, save nothing and name the two ways on: `reload_scene_from_path` (in the Free Edition Scene > Reload Saved Scene in Godot) takes the file, `discard_outside_changes: true` keeps the editor's scene. Not covered: when a game is started, Godot saves the open scenes by itself, as before.
+- **Tools that write a file again no longer drop references that Godot could not read.** A picture that was just copied into the project and is not imported yet, one that came with `git pull`, or a missing file has nothing in its place in the editor's memory, and saving took the reference out of the file without a word.
+  - `edit_resource`, `cross_scene_set_property` and `set_theme_sound` (with `theme_path`) now leave such a file as it is, name what cannot be read and say what to do. A call that replaces the broken reference itself works.
+  - `reload_scene_from_path` waits for the import of new files that the scene uses (up to 15 seconds). When one still cannot be read, it does not load the scene, because the next `save_scene` would have written the gap into the file.
+- **`edit_script` with `regex: true` no longer empties a script** when the replacement has a `$` that is no reference, for example `$"$1"` or `$Player`. Only `$1`, `${1}` and the names of groups in the expression are references, `$$` is a dollar sign as before, and any other `$` stays as it is.
+- **`attach_script` in place of another script keeps the exported values** that both scripts have (same name and type), as Godot does when a script is dropped on a node. Until now all of them were lost, node references included, and undo did not bring them back. The answer names in `values_dropped` what the new script has no variable for.
+- **`duplicate_node` also copies nodes that this scene added below an instance.** They were visible in the editor and missing in the saved file.
+- **A list for one kind of resource** (`Array[Texture2D]`) **is no longer emptied** when one of the given items is of another kind. The call is refused and names the item.
+- **`set_material_3d` with the `save_path` of a file that exists is refused.** It replaced the whole material, shader materials included, for everything that uses it. To change a material, use `edit_resource`.
+- **A theme does not go back to an older state** when a scene is saved after `create_theme` with `force`, or by `set_theme_sound` after another program changed the file.
+- `get_editor_screenshot` and `get_game_screenshot` only write to files that end in `.png`. With the path of a script they replaced it with the picture.
+- `repro_record` and `run_smoke_test`: when one of their own folders in `.godot_mcp/` is a link to another place, only the link is removed, not what it points to.
+- `set_animation_keyframe`: the description of `easing` had ease-in and ease-out the wrong way round. Between 0 and 1 is ease-out, above 1 is ease-in. What a value does has not changed.
+- After `add_autoload`, correct scripts that use the new autoload were reported as not compiling until the editor was opened again.
+- On macOS, `run_headless_script` said `success` for a script that does not compile: Godot ends with exit code 0 there. With Godot 4.4 it did not say why, because of the colours in the output.
+- On Linux, `create_shader`, `edit_shader` and `lint_gdscript` with `apply_fixes` overwrote files that are write-protected.
+- `get_editor_screenshot` and `get_game_screenshot` make the folder of `save_path` when it is in `res://` or `user://`.
+
+### Free Edition
+- The changes and fixes above for the tools it has. `run_smoke_test` is in the full version only.
+
+### Verified
+- See "What was tested" in the release notes.
+
+---
+
 ## v1.27.0 — 2026-12-21
 
 **Minor** — Every project can have a port of its own: `allowed_ports` takes any port from 1 to 65535. No tool was added, renamed or removed (208). **Update the addon and the server together.**
@@ -1004,7 +1053,7 @@ This release is a coordinated overhaul of how the addon interacts with editor-ow
 **Animation Easing & Mouse Drag Simulation** — Community-requested fixes
 
 ### New
-- **`set_animation_keyframe` easing parameter**: Optional `easing` param (default 1.0) to control keyframe transition curves. Values: 1.0=linear, <1.0=ease-in, >1.0=ease-out, negative=in-out variants.
+- **`set_animation_keyframe` easing parameter**: Optional `easing` param (default 1.0) to control keyframe transition curves. Values: 1.0=linear, >1.0=ease-in, between 0 and 1=ease-out, below -1=ease-in-out, between -1 and 0=ease-out-in. (Corrected in 1.28: ease-in and ease-out were the wrong way round here.)
 - **`get_animation_info` easing field**: Each keyframe now returns its `easing` value.
 - **`simulate_mouse_move` button_mask**: New `button_mask` parameter (1=left, 2=right, 4=middle) enables drag simulation. Required for games that check `InputEventMouseMotion.button_mask` (e.g. camera pan with mouse drag).
 - **`simulate_sequence` button_mask**: Sequence events also support `button_mask` for drag operations.

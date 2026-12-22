@@ -48,6 +48,7 @@ func _register_commands() -> void:
 		preload("res://addons/godot_mcp/commands/gdscript_lint_commands.gd"),
 		preload("res://addons/godot_mcp/commands/csharp_commands.gd"),
 		preload("res://addons/godot_mcp/commands/repro_commands.gd"),
+		preload("res://addons/godot_mcp/commands/smoke_commands.gd"),
 		preload("res://addons/godot_mcp/commands/reference_commands.gd"),
 		preload("res://addons/godot_mcp/commands/checkpoint_commands.gd"),
 	]

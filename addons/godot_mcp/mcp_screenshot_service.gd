@@ -5,6 +5,9 @@ extends Node
 const REQUEST_PATH := "user://mcp_screenshot_request"
 const SCREENSHOT_PATH := "user://mcp_screenshot.png"
 const FIRST_FRAMES := 3
+const RequestOwner := preload("res://addons/godot_mcp/utils/request_owner.gd")
+
+var _requests := RequestOwner.new()
 
 
 func _ready() -> void:
@@ -19,14 +22,11 @@ func _ready() -> void:
 
 
 func _process(_delta: float) -> void:
-	if FileAccess.file_exists(REQUEST_PATH):
+	if not _requests.read(REQUEST_PATH).is_empty():
 		_take_screenshot()
 
 
 func _take_screenshot() -> void:
-	# Delete request file immediately to avoid re-triggering
-	DirAccess.remove_absolute(REQUEST_PATH)
-
 	# Wait one frame so the viewport has a fully rendered image
 	# process_always=true (default) so the timer ticks even when tree is paused;
 	# and in real time, or a game in slow motion (a small Engine.time_scale)

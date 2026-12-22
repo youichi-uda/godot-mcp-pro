@@ -399,6 +399,7 @@ func _cross_scene_set_property(params: Dictionary) -> Dictionary:
 	var scenes_affected: Array = []
 	var skipped_open_scenes: Array = []
 	var errors: Array = []
+	var unread: Array[String] = []
 	var total_nodes: int = 0
 	var scene_files: Array = []
 	if FileAccess.file_exists(path_filter):
@@ -450,6 +451,15 @@ func _cross_scene_set_property(params: Dictionary) -> Dictionary:
 		if not found["error"].is_empty():
 			errors.append({"scene": normalized_scene_path, "error": found["error"]})
 		elif not affected_nodes.is_empty():
+			# What Godot could not read is not in what would be written.
+			var gone := KeptReferences.lost(normalized_scene_path, packed, affected_nodes.map(func(node: String) -> String: return "%s:%s" % [node, property]))
+			if not gone.is_empty():
+				errors.append({"scene": normalized_scene_path, "error": "it would lose references: " + lost_references_text(gone), "references": gone})
+				for file in gone:
+					if file not in unread:
+						unread.append(file)
+				instance.free()
+				continue
 			if not dry_run:
 				var failed := _pack_and_save(instance, normalized_scene_path)
 				if not failed.is_empty():
@@ -471,7 +481,7 @@ func _cross_scene_set_property(params: Dictionary) -> Dictionary:
 		EditorInterface.get_resource_filesystem().scan()
 
 	if scenes_affected.is_empty() and not errors.is_empty():
-		return error_invalid_params("No scene was changed. " + "; ".join(PackedStringArray(errors.map(func(e: Dictionary) -> String: return "%s: %s" % [e["scene"], e["error"]]))).left(1500))
+		return error(-32602, "No scene was changed. " + "; ".join(PackedStringArray(errors.map(func(e: Dictionary) -> String: return "%s: %s" % [e["scene"], e["error"]]))).left(1500), {} if unread.is_empty() else {"references": unread, "suggestion": lost_references_help(unread)})
 	var message := "Dry run only. Re-run with force=true and dry_run=false to write closed scenes and live-edit the active open scene."
 	if not dry_run:
 		message = "Nothing was changed: no closed scene and not the active one has such a node." if scenes_affected.is_empty() else "Changes applied."
@@ -490,6 +500,8 @@ func _cross_scene_set_property(params: Dictionary) -> Dictionary:
 	}
 	if not errors.is_empty():
 		payload["errors"] = errors
+		if not unread.is_empty():
+			payload["suggestion"] = lost_references_help(unread)
 	return success(payload)
 
 

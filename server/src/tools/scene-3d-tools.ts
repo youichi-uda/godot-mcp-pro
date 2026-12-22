@@ -114,13 +114,13 @@ export function registerScene3DTools(
       save_path: z
         .string()
         .optional()
-        .describe("Also save the material to this res:// path (.tres/.res/.material) and reference it from the node instead of embedding it in the scene"),
+        .describe("Also save the material to this new res:// path (.tres/.res/.material; a file that exists is refused, change it with edit_resource) and reference it from the node instead of embedding it in the scene"),
     },
     async (params) => {
       try {
         const result = await godot.sendCommand("set_material_3d", params);
         return {
-          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+          content: [{ type: "text", text: JSON.stringify(result) }],
         };
       } catch (e) {
         return {

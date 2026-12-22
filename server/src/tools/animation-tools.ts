@@ -20,7 +20,7 @@ export function registerAnimationTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("create_animation", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -44,7 +44,7 @@ export function registerAnimationTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("add_animation_track", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -60,12 +60,12 @@ export function registerAnimationTools(
       track_index: z.number().describe("Track index"),
       time: z.number().describe("Time position in seconds"),
       value: z.union([z.string(), z.number(), z.boolean()]).describe("Keyframe value. Strings auto-parsed for Vector2, Color, etc."),
-      easing: z.number().optional().describe("Easing/transition value. 1.0=linear, <1.0=ease-in, >1.0=ease-out. Use negative for in-out variants. (default: 1.0)"),
+      easing: z.number().optional().describe("Curve from this key to the next one, as in Godot's ease(). 1.0=linear, >1.0=ease-in (slow start), between 0 and 1=ease-out (slow end), 0=stays until the next key. Negative: below -1=ease-in-out, between -1 and 0=ease-out-in. (default: 1.0; a key that is already there keeps its curve)"),
     },
     async (params) => {
       try {
         const result = await godot.sendCommand("set_animation_keyframe", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -82,7 +82,7 @@ export function registerAnimationTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("get_animation_info", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }

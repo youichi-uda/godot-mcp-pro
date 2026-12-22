@@ -19,7 +19,7 @@ export function registerNodeTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("add_node", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -35,7 +35,7 @@ export function registerNodeTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("delete_node", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -52,7 +52,7 @@ export function registerNodeTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("duplicate_node", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -69,7 +69,7 @@ export function registerNodeTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("move_node", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -87,7 +87,7 @@ export function registerNodeTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("update_property", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -104,7 +104,7 @@ export function registerNodeTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("get_node_properties", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -123,7 +123,7 @@ export function registerNodeTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("add_resource", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -140,7 +140,7 @@ export function registerNodeTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("rename_node", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -161,7 +161,7 @@ export function registerNodeTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("connect_signal", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -180,7 +180,7 @@ export function registerNodeTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("disconnect_signal", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }

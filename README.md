@@ -78,7 +78,7 @@ Copy `addons/godot_mcp` into your project, enable it in *Project > Project Setti
 
 ## The full version
 
-[Godot MCP Pro](https://godot-mcp.abyo.net/), the full version, costs $15 once, updates included. It has 208 tools, among them all of the above except `check_connection` (there `setup.cmd doctor` does this) and `get_edition_info`. What it has tools for and the Free Edition does not:
+[Godot MCP Pro](https://godot-mcp.abyo.net/), the full version, costs $15 once, updates included. It has 209 tools, among them all of the above except `check_connection` (there `setup.cmd doctor` does this) and `get_edition_info`. What it has tools for and the Free Edition does not:
 
 - **Bug replay**: records a bug with its input and plays the same input again after the fix; the answer is passes, still fails or inconclusive, with pictures
 - **Testing**: test scenarios with pass/fail checks, random input stress tests, comparing screenshots, running GUT suites
@@ -113,9 +113,9 @@ For clients that connect by URL: `node server/build/index.js --http` and `http:/
 
 ## Tested on
 
-Version 1.27.0 on Windows 11, with Godot 4.4.1 and 4.8: every tool was called in an editor without a window, from an empty project to a game that is played, fails, is fixed and works. The screenshots were checked with a real window on 4.8, C# was built and run with Godot .NET 4.4.1 and 4.8. Version 1.26.0 was tested with 4.5.1, 4.6.2 and 4.7.2 .NET as well.
+Version 1.28.0: the addon, which both editions share, with Godot 4.4.1, 4.5.1, 4.6.2, 4.7.2 and 4.8 on Ubuntu 22.04 and with 4.4.1 and 4.8 on Windows 11 and macOS (Apple silicon). The Free Edition itself with 4.4.1 and 4.8 on Windows 11, C# with Godot .NET included, and with 4.8 on macOS: every tool was called in an editor without a window, from an empty project to a game that is played, fails, is fixed and works. The setup was tested on Windows 11 without Node.js.
 
-Not tested for this version: macOS and Linux with a Godot editor, Windows on Arm.
+Not tested for this version: C# on macOS and Linux, Windows on Arm.
 
 ## Help and contributing
 

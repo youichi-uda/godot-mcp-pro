@@ -3,6 +3,7 @@
 extends Node
 
 const CodeLines := preload("res://addons/godot_mcp/utils/code_lines.gd")
+const RequestOwner := preload("res://addons/godot_mcp/utils/request_owner.gd")
 
 const REQUEST_PATH := "user://mcp_game_request"
 const RESPONSE_PATH := "user://mcp_game_response"
@@ -11,6 +12,7 @@ const FIRST_FRAMES := 3  # drawn before the first picture shows the game
 enum State { IDLE, CAPTURING_FRAMES, MONITORING, MOVING_TO, WATCHING_SIGNALS }
 
 var _state := State.IDLE
+var _requests := RequestOwner.new()
 var _pending_command: bool = false  # Crash recovery flag
 ## While execute_script waits for code that uses `await`, no response exists
 ## yet and that is not a crash. Unix time until which the crash recovery
@@ -71,8 +73,8 @@ var _moveto_look_at: bool = true
 var _moveto_keys_held: Array = []  # Track injected keys for guaranteed release
 
 
-## The running repro_record / repro_replay session, or null. See
-## mcp_repro_session.gd.
+## The running repro_record / repro_replay / run_smoke_test session, or null. See
+## mcp_repro_session.gd and mcp_smoke_session.gd.
 var repro: Node = null
 
 
@@ -91,7 +93,8 @@ func _enter_tree() -> void:
 	DirAccess.remove_absolute(path)
 	if not parsed is Dictionary or Time.get_unix_time_from_system() > float(parsed.get("expires_unix", 0.0)):
 		return
-	var session: Node = load("res://addons/godot_mcp/mcp_repro_session.gd").new()
+	var part := "smoke" if str(parsed.get("mode", "")) == "smoke" else "repro"
+	var session: Node = load("res://addons/godot_mcp/mcp_%s_session.gd" % part).new()
 	if session.setup(self, parsed):
 		repro = session
 		add_child(session)
@@ -130,8 +133,9 @@ func _process(_delta: float) -> void:
 
 	match _state:
 		State.IDLE:
-			if FileAccess.file_exists(REQUEST_PATH):
-				_handle_request()
+			var text := _requests.read(REQUEST_PATH)
+			if not text.is_empty():
+				_handle_request(text)
 		State.CAPTURING_FRAMES:
 			_process_capture()
 		State.MONITORING:
@@ -144,14 +148,7 @@ func _process(_delta: float) -> void:
 
 # ── Request handling ──────────────────────────────────────────────────────────
 
-func _handle_request() -> void:
-	var file := FileAccess.open(REQUEST_PATH, FileAccess.READ)
-	if file == null:
-		return
-	var text := file.get_as_text()
-	file.close()
-	DirAccess.remove_absolute(REQUEST_PATH)
-
+func _handle_request(text: String) -> void:
 	var parsed = JSON.parse_string(text)
 	if parsed == null or not parsed is Dictionary:
 		_write_response({"error": "Invalid request JSON"})
@@ -464,9 +461,10 @@ func _capture_first_frame() -> void:
 
 
 func _process_capture() -> void:
-	if FileAccess.file_exists(REQUEST_PATH):
+	var next_request := _requests.read(REQUEST_PATH)
+	if not next_request.is_empty():
 		_state = State.IDLE
-		_handle_request()
+		_handle_request(next_request)
 		return
 
 	if _capture_starts_by > 0:
@@ -580,9 +578,10 @@ func _cmd_monitor_properties(params: Dictionary) -> void:
 
 
 func _process_monitor() -> void:
-	if FileAccess.file_exists(REQUEST_PATH):
+	var next_request := _requests.read(REQUEST_PATH)
+	if not next_request.is_empty():
 		_state = State.IDLE
-		_handle_request()
+		_handle_request(next_request)
 		return
 
 	_monitor_frame_counter += 1
@@ -719,10 +718,11 @@ func _make_signal_callback(node_path_str: String, sig_name: String, arg_count: i
 
 func _process_watch_signals() -> void:
 	# Check for abort (new request)
-	if FileAccess.file_exists(REQUEST_PATH):
+	var next_request := _requests.read(REQUEST_PATH)
+	if not next_request.is_empty():
 		_finish_watch_signals()
 		_state = State.IDLE
-		_handle_request()
+		_handle_request(next_request)
 		return
 
 	var elapsed: int = Time.get_ticks_msec() - _watch_start_msec
@@ -898,6 +898,9 @@ func _cmd_execute_script(params: Dictionary) -> void:
 		_write_response({"error": "code is required"})
 		return
 
+	if CodeLines.split_functions(CodeLines.with_tabs(code))["nothing_to_run"]:
+		_write_response({"error": CodeLines.NOTHING_TO_RUN})
+		return
 	var wrapped := build_execute_script_source(code)
 
 	var script := GDScript.new()
@@ -919,8 +922,8 @@ func _cmd_execute_script(params: Dictionary) -> void:
 	var request_id := _request_id
 	var expires: Variant = params.get("_mcp_expires_unix")
 	_awaiting_script_until = float(expires) if (expires is float or expires is int) else Time.get_unix_time_from_system() + 10.0
-	if temp_node.has_method("run"):
-		output = await temp_node.run()
+	if temp_node.has_method("_mcp_run"):
+		output = await temp_node._mcp_run()
 	_awaiting_script_until = 0.0
 
 	# Another request arrived while the code awaited (the editor gave up on
@@ -935,10 +938,11 @@ func _cmd_execute_script(params: Dictionary) -> void:
 	var mcp_output: Array = temp_node.get("_mcp_output") if temp_node.get("_mcp_output") is Array else []
 	temp_node.queue_free()
 
-	_write_response({
-		"output": mcp_output,
-		"return_value": str(output) if output != null else null,
-	})
+	var answer := {"output": mcp_output}
+	# Code without a `return` gives its own output back: nothing new.
+	if not (output is Array and is_same(output, mcp_output)):
+		answer["return_value"] = str(output) if output != null else null
+	_write_response(answer)
 
 
 ## Builds the GDScript that execute_game_script compiles: top-level `func`
@@ -947,50 +951,7 @@ func _cmd_execute_script(params: Dictionary) -> void:
 ## must not declare a member it never uses, which raised
 ## UNUSED_PRIVATE_CLASS_VARIABLE in the debugger on every call (issue #43).
 static func build_execute_script_source(code: String) -> String:
-	# Normalize indentation: convert leading spaces to tabs
-	var raw_lines := code.split("\n")
-	var in_text := CodeLines.begin_in_text(code)  # these lines stay as they are
-	var indent_size := 0
-	for raw_index in raw_lines.size():
-		if in_text[raw_index]:
-			continue
-		var raw_line := raw_lines[raw_index]
-		var spaces := 0
-		while spaces < raw_line.length() and raw_line[spaces] == " ":
-			spaces += 1
-		if spaces > 0 and (indent_size == 0 or spaces < indent_size):
-			indent_size = spaces
-	if indent_size > 0:
-		var space_unit := " ".repeat(indent_size)
-		for idx in raw_lines.size():
-			if in_text[idx]:
-				continue
-			var rl: String = raw_lines[idx]
-			var tabs := ""
-			while rl.begins_with(space_unit):
-				tabs += "\t"
-				rl = rl.substr(indent_size)
-			raw_lines[idx] = tabs + rl
-
-	# Separate top-level func definitions (place at class level, not inside run())
-	var class_funcs: PackedStringArray = []
-	var body_lines: PackedStringArray = []
-	var i := 0
-	while i < raw_lines.size():
-		var line: String = raw_lines[i]
-		if not in_text[i] and line.begins_with("func "):
-			class_funcs.append(line)
-			i += 1
-			while i < raw_lines.size():
-				var next_line: String = raw_lines[i]
-				if in_text[i] or next_line.is_empty() or next_line.begins_with("\t"):
-					class_funcs.append(next_line)
-					i += 1
-				else:
-					break
-		else:
-			body_lines.append(line if in_text[i] else "\t" + line)
-			i += 1
+	var parts := CodeLines.split_functions(CodeLines.with_tabs(code))
 
 	var wrapped := """extends Node
 
@@ -1005,15 +966,12 @@ func _safe_get(node: Node, prop: String, default: Variant = null) -> Variant:
 	return node.get(prop) if prop in node else default
 
 """
-	# Add user's top-level functions at class level
-	for func_line in class_funcs:
-		wrapped += func_line + "\n"
-	if class_funcs.size() > 0:
-		wrapped += "\n"
+	# The user's top-level functions at class level
+	if not str(parts["functions"]).is_empty():
+		wrapped += parts["functions"] + "\n\n"
 
-	wrapped += "func run() -> Variant:\n"
-	for line in body_lines:
-		wrapped += line + "\n"
+	wrapped += "func _mcp_run() -> Variant:\n"
+	wrapped += CodeLines.one_tab_more(parts["body"]) + "\n"
 	wrapped += "\treturn _mcp_output\n"
 	return wrapped
 
@@ -1348,7 +1306,7 @@ func _is_tiny_headless(viewport: Viewport) -> bool:
 
 
 ## "" when a click in the middle of the button would reach it.
-func _why_not_clickable(btn: Button) -> String:
+func _why_not_clickable(btn: BaseButton) -> String:
 	if btn.disabled:
 		return "is disabled"
 	var viewport := btn.get_viewport()
@@ -1792,10 +1750,11 @@ const MOVETO_HEIGHT := 2.0
 
 func _process_move_to(delta: float) -> void:
 	# Check for abort (new command arrived)
-	if FileAccess.file_exists(REQUEST_PATH):
+	var next_request := _requests.read(REQUEST_PATH)
+	if not next_request.is_empty():
 		_finish_move_to(false, "Aborted by new command")
 		_state = State.IDLE
-		_handle_request()
+		_handle_request(next_request)
 		return
 
 	_moveto_elapsed = (Time.get_ticks_msec() - _moveto_started_ms) / 1000.0

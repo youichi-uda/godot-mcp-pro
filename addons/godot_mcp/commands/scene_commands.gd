@@ -5,9 +5,12 @@ const MainLoopCheck := preload("res://addons/godot_mcp/utils/main_loop_check.gd"
 const NodeUtils := preload("res://addons/godot_mcp/utils/node_utils.gd")
 const PropertyParser := preload("res://addons/godot_mcp/utils/property_parser.gd")
 const EditorCommandsScript := preload("res://addons/godot_mcp/commands/editor_commands.gd")
+const ResourceCommands := preload("res://addons/godot_mcp/commands/resource_commands.gd")
 
 ## How long open_scene waits for the editor to show the scene.
 const OPEN_SCENE_WAIT_SEC := 5
+## How long reload_scene_from_path waits for the import of what the scene uses.
+const IMPORT_WAIT_SEC := 15
 
 ## Counts the scenes asked for. Commands run side by side, so an open_scene that
 ## is still waiting must not take the editor back from a newer one.
@@ -28,6 +31,35 @@ func get_commands() -> Dictionary:
 		"get_scene_exports": _get_scene_exports,
 		"reload_scene_from_path": _reload_scene_from_path,
 	}
+
+
+func _ready() -> void:
+	if editor_plugin == null:
+		return
+	# After reload_plugin what was noted still holds. While somebody else had the
+	# plugin switched off, the scenes may have been saved without it.
+	if not _plugin_reloads:
+		_scene_files.clear()
+	editor_plugin.connect("scene_changed", func(_root: Node) -> void: note_open_scenes())
+	editor_plugin.connect("scene_closed", func(path: String) -> void: _scene_files.erase(normalize_project_path(path)))
+	editor_plugin.connect("scene_saved", _on_scene_saved)
+
+
+## Godot also announces a save that failed. Then the file is as it was before,
+## and what another program did to it is still not in the editor.
+func _on_scene_saved(scene_path: String) -> void:
+	var path := normalize_project_path(scene_path)
+	if _scene_files.has(path) and Time.get_unix_time_from_system() - FileAccess.get_modified_time(path) > 5.0:
+		var file := FileAccess.open(path, FileAccess.READ_WRITE)
+		if file == null:
+			return
+		file.close()
+	_note_scene_file(path)
+
+
+func _process(_delta: float) -> void:
+	if editor_plugin != null:
+		note_open_scenes()
 
 
 func _get_scene_tree(params: Dictionary) -> Dictionary:
@@ -446,6 +478,14 @@ func _save_scene(params: Dictionary) -> Dictionary:
 	if not blocked.is_empty():
 		return blocked
 
+	var same_file := paths_match(normalize_project_path(root.scene_file_path), normalized_path)
+	var written := scenes_with_open_scripts()
+	if same_file:
+		written.push_front(normalize_project_path(root.scene_file_path))
+	var changed_outside := scenes_changed_outside(written)
+	if not changed_outside.is_empty() and not optional_bool(params, "discard_outside_changes", false):
+		return error_changed_outside(changed_outside)
+
 	# The editor reports OK also when it did not save: see _was_saved().
 	var md5 := FileAccess.get_md5(normalized_path) if existed else ""
 	var time := FileAccess.get_modified_time(normalized_path) if existed else 0
@@ -460,7 +500,8 @@ func _save_scene(params: Dictionary) -> Dictionary:
 	# that write fails (see protect_script_buffers_before_save).
 	protect_script_buffers_before_save()
 	var was_playing := EditorInterface.is_playing_scene()
-	if root.scene_file_path.is_empty() or not paths_match(normalize_project_path(root.scene_file_path), normalized_path):
+	var file_before: Variant = _scene_files.get(normalized_path)
+	if root.scene_file_path.is_empty() or not same_file:
 		EditorInterface.save_scene_as(normalized_path)
 		save_method = "EditorInterface.save_scene_as"
 		replaced = existed
@@ -477,6 +518,8 @@ func _save_scene(params: Dictionary) -> Dictionary:
 			message += " It showed a dialog: \"%s\"." % ("%s: %s" % [dialog["title"], dialog["text"]]).trim_prefix(": ").trim_suffix(": ")
 		if existed:
 			_failed_scene_saves[normalized_path] = md5
+			if file_before != null:
+				_scene_files[normalized_path] = file_before
 		return error(-32000, message, {"path": normalized_path, "dialogs": dialogs, "suggestion": "See get_editor_errors. A scene that contains itself cannot be saved, and neither can a file that another program holds open."})
 
 	_failed_scene_saves.erase(normalized_path)
@@ -484,6 +527,8 @@ func _save_scene(params: Dictionary) -> Dictionary:
 	if replaced:
 		payload["replaced"] = true
 		payload["note"] = "Another scene was at this path; it was replaced."
+	elif not changed_outside.is_empty():
+		payload["note"] = "Changes that were made to these files outside the editor were written over: %s" % ", ".join(changed_outside)
 	return success(payload)
 
 
@@ -526,11 +571,26 @@ func _reload_scene_from_path(params: Dictionary) -> Dictionary:
 			if paths_match(one, path):
 				out["note"] = "A scene is open as '%s', in other letters. Nothing was reloaded: give that path if it is the same file." % one
 		return success(out)
+	var in_memory := _resource_files_in_memory(path)
 	# A file that does not load would leave the tab empty, and the edits gone.
 	var packed := ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE) as PackedScene
 	if packed == null or not packed.can_instantiate():
 		return error(-32602, "'%s' cannot be loaded as a scene now (a broken text or a missing file it uses). Nothing was done: the editor keeps its tree." % path, {
 			"suggestion": "Fix the file, then call this again. get_editor_errors names what is wrong.",
+		})
+	# What Godot cannot read (a picture that was just put there) would be empty in the
+	# tree, and the next save would take it out of the file.
+	var gone := _references_lost(path, packed, in_memory)
+	if gone.any(func(file: String) -> bool: return FileAccess.file_exists(file)):
+		packed = null
+		await _import_and_wait(gone)
+		packed = ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE) as PackedScene
+		gone = _references_lost(path, packed, in_memory) if packed != null else gone
+	if not gone.is_empty():
+		return error_conflict("'%s' was not loaded again: %s. The editor keeps its tree." % [path, lost_references_text(gone)], {
+			"path": path,
+			"references": gone,
+			"suggestion": lost_references_help(gone) + " Do not save the scene until then: that would write the editor's older tree over the file.",
 		})
 	var discard := optional_bool(params, "discard_unsaved", false)
 	# With discard_unsaved, nothing waits: what is edited meanwhile would not be in the checkpoint.
@@ -543,7 +603,8 @@ func _reload_scene_from_path(params: Dictionary) -> Dictionary:
 			{
 				"path": path,
 				"unsaved_known": known,
-				"suggestion": "Save the scene first (save_scene), or pass discard_unsaved=true to reload it anyway and lose the edits in the editor.",
+				"suggestion": "Save the scene first (save_scene), or pass discard_unsaved=true to reload it anyway and lose the edits in the editor." if scenes_changed_outside([path]).is_empty()
+					else "The file was changed outside the editor, so only one of the two can stay. Pass discard_unsaved=true to take the file and make the edits again, or save_scene with discard_outside_changes=true to keep the editor's scene.",
 			}
 		)
 	var front := get_edited_root()
@@ -566,6 +627,45 @@ func _reload_scene_from_path(params: Dictionary) -> Dictionary:
 		out["unsaved_known"] = false
 		out["note"] = "This Godot could not tell whether the scene had unsaved changes. If it had, they are gone."
 	return success(out)
+
+
+## The .tres files that a scene uses, also through each other, and that the editor
+## has in memory already: {path: true}
+func _resource_files_in_memory(path: String) -> Dictionary:
+	var out := {}
+	var todo := [path]
+	while not todo.is_empty():
+		for dependency in ResourceLoader.get_dependencies(todo.pop_back()):
+			var file := KeptReferences.target_of(dependency)
+			if file.get_extension().to_lower() == "tres" and not out.has(file) and ResourceLoader.has_cached(file):
+				out[file] = true
+				todo.append(file)
+	return out
+
+
+## What the editor would not have after loading this scene, in the scene itself or in
+## a resource file that comes into the memory with it. One that was there before
+## gets no worse; when only the editor's state of it is too old, it is renewed.
+func _references_lost(path: String, packed: PackedScene, known: Dictionary) -> Array[String]:
+	var out: Array[String] = []
+	var lost := KeptReferences.lost_below(path, packed)
+	for file: String in lost:
+		if file != path and (not keep_references(ResourceLoader.load(file), file).has("error") or known.has(file)):
+			continue
+		for reference: String in lost[file]:
+			if reference not in out:
+				out.append(reference)
+	return out
+
+
+## Not for those that Godot has tried to import and could not.
+func _import_and_wait(files: Array[String]) -> void:
+	var resources := ResourceCommands.new()
+	add_child(resources)
+	var waiting := files.filter(func(file: String) -> bool: return resources._import_status(file)["state"] in ["pending", "stale"])
+	if not waiting.is_empty():
+		await resources._wait_for_import({"paths": waiting, "timeout_sec": IMPORT_WAIT_SEC})
+	resources.queue_free()
 
 
 ## true / false, or null when this Godot cannot tell. Also an edited script

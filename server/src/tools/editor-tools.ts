@@ -16,7 +16,7 @@ export function registerEditorTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("get_editor_errors", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -33,7 +33,7 @@ export function registerEditorTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("get_output_log", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -44,7 +44,7 @@ export function registerEditorTools(
     "get_editor_screenshot",
     "Capture a screenshot of the Godot editor window, or only its 3D or 2D viewport (source). By default it first waits while the editor is scanning the filesystem or showing an import/progress dialog (up to idle_timeout_sec), so the capture does not show the '(Re)Importing Assets' dialog. With source 'viewport_3d' or 'viewport_2d' it captures what that viewport shows at the moment.",
     {
-      save_path: z.string().optional().describe("Optional res:// or user:// path to save the screenshot as PNG file (e.g. 'res://screenshot.png'). When provided, the image is saved to disk and the file path is returned instead of base64 data."),
+      save_path: z.string().optional().describe("Optional res:// or user:// path to save the screenshot as PNG file (e.g. 'res://screenshot.png'). It has to end in .png; a picture that is there is replaced. When provided, the image is saved to disk and the file path is returned instead of base64 data."),
       source: z.enum(["editor", "viewport_3d", "viewport_2d"]).optional().describe("What to capture: the whole editor window (default), only the 3D viewport, or only the 2D canvas viewport. The 3D/2D viewports only render while their main screen is shown in the editor."),
       viewport_index: z.number().optional().describe("3D viewport index 0-3 for source 'viewport_3d' (default: 0)"),
       wait_for_idle: z.boolean().optional().describe("Wait for filesystem scans and progress dialogs (e.g. asset import) to finish before capturing (default: true)"),
@@ -87,7 +87,7 @@ export function registerEditorTools(
             ],
           };
         }
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -98,7 +98,7 @@ export function registerEditorTools(
     "get_game_screenshot",
     "Capture a single screenshot of the running game (requires a scene to be playing). Good for checking static visual state (UI layout, scene composition, colors). One picture cannot show whether something moves: take two with a pause between them, or read the position twice with get_game_node_properties.",
     {
-      save_path: z.string().optional().describe("Optional res:// or user:// path to save the screenshot as PNG file (e.g. 'res://screenshot.png'). When provided, the image is saved to disk and the file path is returned instead of base64 data."),
+      save_path: z.string().optional().describe("Optional res:// or user:// path to save the screenshot as PNG file (e.g. 'res://screenshot.png'). It has to end in .png; a picture that is there is replaced. When provided, the image is saved to disk and the file path is returned instead of base64 data."),
     },
     async (params) => {
       try {
@@ -128,7 +128,7 @@ export function registerEditorTools(
             ],
           };
         }
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -144,7 +144,7 @@ export function registerEditorTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("get_signals", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -158,7 +158,7 @@ export function registerEditorTools(
     async () => {
       try {
         const result = await godot.sendCommand("reload_project");
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }

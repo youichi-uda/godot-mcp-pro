@@ -16,7 +16,7 @@ export function registerSceneTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("get_scene_tree", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -36,7 +36,7 @@ export function registerSceneTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("create_scene", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -52,7 +52,7 @@ export function registerSceneTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("open_scene", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -70,7 +70,7 @@ export function registerSceneTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("add_scene_instance", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -86,7 +86,7 @@ export function registerSceneTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("play_scene", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -100,7 +100,7 @@ export function registerSceneTools(
     async () => {
       try {
         const result = await godot.sendCommand("stop_scene");
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -109,14 +109,15 @@ export function registerSceneTools(
 
   server.tool(
     "save_scene",
-    "Save the currently edited scene to disk",
+    "Save the currently edited scene to disk. Refuses when another program changed the file since the editor loaded or saved it, because saving would write over that change: Scene > Reload Saved Scene in Godot takes the file (ask the user), discard_outside_changes=true keeps the editor's scene. Resource files (.tres) are not checked: when one that an open scene uses was changed outside the editor, saving any scene can write the older state back. Change them with edit_resource; one call of it after an outside change also makes the editor take over the file.",
     {
       path: z.string().optional().describe("Optional path to save to (defaults to current scene path)"),
+      discard_outside_changes: z.boolean().optional().describe("Save even if the file was changed outside the editor, losing that change (default: false)"),
     },
     async (params) => {
       try {
         const result = await godot.sendCommand("save_scene", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }

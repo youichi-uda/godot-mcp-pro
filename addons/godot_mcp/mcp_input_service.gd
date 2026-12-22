@@ -7,7 +7,9 @@ const COMMANDS_PATH := "user://mcp_input_commands"
 ## {"width", "height"}, both 0 when it has no edges. Until it is there, the game
 ## is not ready for input. The name ends with the process id of that editor.
 const VIEW_FILE := "mcp_game_view_"
-const EDITOR_PID := "GODOT_MCP_EDITOR_PID"
+const EDITOR_PID := RequestOwner.EDITOR_PID
+const RequestOwner := preload("res://addons/godot_mcp/utils/request_owner.gd")
+var _requests := RequestOwner.new()
 
 var _sequence_queue: Array = []  # Array of event dicts
 ## Payloads that arrived while a sequence was still running, in order. Each is
@@ -118,12 +120,9 @@ func _process(_delta: float) -> void:
 
 
 func _process_commands() -> void:
-	var file := FileAccess.open(COMMANDS_PATH, FileAccess.READ)
-	if file == null:
+	var text := _requests.read(COMMANDS_PATH)
+	if text.is_empty():
 		return
-	var text := file.get_as_text()
-	file.close()
-	DirAccess.remove_absolute(COMMANDS_PATH)
 
 	var parsed = JSON.parse_string(text)
 	if parsed == null:

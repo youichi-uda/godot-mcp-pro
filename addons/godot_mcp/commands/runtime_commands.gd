@@ -4,6 +4,7 @@ extends "res://addons/godot_mcp/commands/base_command.gd"
 ## Editor-side commands for runtime game inspection.
 ## Communicates with MCPGameInspector autoload via file-based IPC.
 
+const CodeLines := preload("res://addons/godot_mcp/utils/code_lines.gd")
 const Inspector := preload("res://addons/godot_mcp/mcp_game_inspector_service.gd")
 
 
@@ -97,6 +98,10 @@ func _execute_game_script(params: Dictionary) -> Dictionary:
 		"code": result[0],
 	}, timeout_sec)
 	watch["running"] = false
+	if answer.has("error") and str(answer["error"]["message"]).contains("Script compilation failed"):
+		var why := await _why_not_compiled(result[0])
+		if not why.is_empty():
+			answer["error"]["message"] = "Script compilation failed: %s" % why
 	return _with_script_errors(answer, watch["stops"], result[0])
 
 
@@ -169,6 +174,24 @@ func _watch_for_errors(watch: Dictionary) -> void:
 			try_debugger_continue()
 
 
+## The game only knows that code does not compile; the editor's own analyser says
+## why. The line is quoted, because the code was put into a function.
+func _why_not_compiled(code: String) -> String:
+	var source := Inspector.build_execute_script_source(code)
+	var lint: Node = load("res://addons/godot_mcp/commands/gdscript_lint_commands.gd").new()
+	add_child(lint)
+	var read: Dictionary = await lint._lsp_diagnostics(source, "res://__mcp_game_script__.gd", 5.0, 0)
+	if is_instance_valid(lint):
+		lint.queue_free()
+	var lines := source.split("\n")
+	for one: Dictionary in read.get("diagnostics", []):
+		if int(one.get("severity", 1)) == 1:
+			var line := int((one.get("range", {}) as Dictionary).get("start", {}).get("line", -1))
+			var text := str(one.get("message", "")).trim_suffix(".")
+			return "%s, at the line '%s'" % [text, lines[line].strip_edges()] if line >= 0 and line < lines.size() else text
+	return ""
+
+
 ## The answer of the game, with the script errors that were seen meanwhile.
 func _with_script_errors(answer: Dictionary, stops: Array, code: String) -> Dictionary:
 	var lines := Inspector.build_execute_script_source(code).split("\n")
@@ -183,16 +206,16 @@ func _with_script_errors(answer: Dictionary, stops: Array, code: String) -> Dict
 		var text := "%s, at %s" % [stop["reason"].trim_suffix("."), where]
 		if not text in told:
 			told.append(text)
-		if ours and stop["function"] == "run" and not stop["reason"].begins_with("Breakpoint"):
+		if ours and stop["function"] == "_mcp_run" and not stop["reason"].begins_with("Breakpoint"):
 			fatal = text
 	if answer.has("error"):
 		if not told.is_empty():
 			answer["error"]["message"] = "%s. %s" % [str(answer["error"]["message"]).trim_suffix("."), "; ".join(told)]
 		return answer
 	var result: Dictionary = answer["result"]
-	# Code that gets to its end returns its output, so null comes from a
+	# Code that gets to its end has no return_value, so null comes from a
 	# `return`, or from an error that did not halt the game.
-	if fatal.is_empty() and result.get("return_value") == null and not code.contains("return"):
+	if fatal.is_empty() and result.has("return_value") and result["return_value"] == null and not code.contains("return"):
 		fatal = "a script error, see get_editor_errors"
 	if not fatal.is_empty():
 		return error(-32000, "The code stopped before its end: %s. What it did until then stays done. Output until then: %s" % [fatal, result.get("output", [])])

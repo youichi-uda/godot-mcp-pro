@@ -29,7 +29,7 @@ export function registerPhysicsTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("setup_collision", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }

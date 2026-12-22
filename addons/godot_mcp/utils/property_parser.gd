@@ -123,6 +123,31 @@ static func convert_items(items: Array, type: int) -> Dictionary:
 	return _ok(out)
 
 
+## Godot makes an empty list out of one with a single item of the wrong class.
+static func _fitting_items(items: Array, like: Array) -> Dictionary:
+	if like.get_typed_builtin() != TYPE_OBJECT:
+		return _ok(items)
+	var script: Script = like.get_typed_script()
+	var needed := str(like.get_typed_class_name())
+	if script != null:
+		needed = str(script.get_global_name()) if not script.get_global_name().is_empty() else script.resource_path
+	for i in items.size():
+		var item: Object = items[i]
+		if item == null:
+			continue
+		var own: Script = item.get_script()
+		var fits := like.get_typed_class_name().is_empty() or item.is_class(like.get_typed_class_name())
+		if fits and script != null:
+			var base := own
+			while base != null and base != script:
+				base = base.get_base_script()
+			fits = base != null
+		if not fits:
+			var kind := str(own.get_global_name()) if own != null and not own.get_global_name().is_empty() else item.get_class()
+			return {"ok": false, "value": null, "error": "item %d: a %s does not fit, it needs %s" % [i, kind, needed]}
+	return _ok(items)
+
+
 static func _guess(value: Variant) -> Dictionary:
 	if not value is String:
 		return _ok(value)
@@ -285,6 +310,8 @@ static func assign(target: Object, property: String, raw: Variant, root: Node = 
 		if wanted["ok"] and wanted["value"] is Array and old is Array and (old as Array).is_typed():
 			var like: Array = old
 			wanted = convert_items(wanted["value"], like.get_typed_builtin())
+			if wanted["ok"]:
+				wanted = _fitting_items(wanted["value"], like)
 			if wanted["ok"]:
 				wanted["value"] = Array(wanted["value"], like.get_typed_builtin(), like.get_typed_class_name(), like.get_typed_script())
 		# A packed export variable with a plain list as default holds an Array in

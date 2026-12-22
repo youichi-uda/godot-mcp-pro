@@ -16,7 +16,7 @@ export function registerResourceTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("read_resource", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -25,7 +25,7 @@ export function registerResourceTools(
 
   server.tool(
     "edit_resource",
-    "Edit properties of an existing .tres resource file. Changes are saved to disk immediately.",
+    "Edit properties of an existing .tres resource file. Changes are saved to disk immediately. Refuses when the file names something that Godot cannot read (missing, or not imported yet), because saving would drop that reference; a call that replaces it is fine.",
     {
       path: z.string().describe("Path to the resource file (e.g. 'res://themes/main_theme.tres')"),
       properties: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).describe("Properties to set as key-value pairs. Values auto-parsed for Vector2, Color, etc."),
@@ -33,7 +33,7 @@ export function registerResourceTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("edit_resource", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -52,7 +52,7 @@ export function registerResourceTools(
     async (params) => {
       try {
         const result = await godot.sendCommand("create_resource", params);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }

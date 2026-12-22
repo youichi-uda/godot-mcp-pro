@@ -61,10 +61,10 @@ Clients limit the number of tools or the size of their definitions in different 
 
 | Mode | Tools | For |
 |---|---|---|
-| `full` (default) | 208 | Claude Code, Codex, Cursor, VS Code, Cline: they load tool definitions only when needed, or have room for them |
-| `code` | 3 | Clients that put every definition into the context. The AI writes short JavaScript that calls the 208 tools |
+| `full` (default) | 209 | Claude Code, Codex, Cursor, VS Code, Cline: they load tool definitions only when needed, or have room for them |
+| `code` | 3 | Clients that put every definition into the context. The AI writes short JavaScript that calls the 209 tools |
 | `3d` | 100 | Clients with a limit of 100 tools, for 3D work |
-| `lite` | 93 | Clients with a limit of 100 tools (Windsurf, Junie, Gemini CLI) |
+| `lite` | 94 | Clients with a limit of 100 tools (Windsurf, Junie, Gemini CLI) |
 | `minimal` | 35 | OpenCode, local models with a small context |
 
 `setup.cmd setup --project <dir> --client cursor --mode code` switches; the same with `--mode full` switches back.
@@ -89,7 +89,7 @@ Without an installed Node.js, `command` is the full path of the copy in the pack
 
 A mode goes behind the path: `"args": ["/path/to/…/index.js", "--code"]`.
 
-Do not set `GODOT_MCP_PORT` unless you have a reason: the server takes a free port from 6505 to 6509 and the plugin finds it. For a port of your own choice per project (any number; needed for more than five AI sessions at a time), put the same number into `GODOT_MCP_PORT` and into the project setting `godot_mcp_pro/allowed_ports`: see "A port for each project" in [FULL-VERSION.md](docs/FULL-VERSION.md#environment-variables). All variables are in [FULL-VERSION.md](docs/FULL-VERSION.md#environment-variables).
+Do not set `GODOT_MCP_PORT` unless you have a reason: the server takes a free port from 6505 to 6509 and the plugin finds it. For a port of your own choice per project (any number; needed for more than five AI sessions at a time), put the same number into `GODOT_MCP_PORT` and into the project setting `godot_mcp_pro/allowed_ports`: see "A port for each project" in [README.md](README.md#environment-variables). All variables are in [README.md](README.md#environment-variables).
 
 **Several projects open in Godot?** Add `"env": { "GODOT_MCP_PROJECT": "C:/games/my-game" }` to the entry. The server then sends nothing to any other project. Without it, it uses the editor that connects first, which may not be the one you mean. `GODOT_MCP_PORT` and the project setting `godot_mcp_pro/allowed_ports` do not protect against that. The folder has to be right: since 1.25 a wrong one is refused in every case, and the error names both folders.
 
@@ -111,13 +111,12 @@ There is no authentication: whoever can reach that address can control the open 
 
 | Platform | Status |
 |---|---|
-| Windows 11, Godot 4.4.1 and 4.8 stable | Verified for this version (the whole regression run). The panel was looked at on 4.8 |
-| Windows 11, Godot 4.6.2 | Only the new ports for this version; the rest with v1.26.0 |
-| Windows 11, Godot 4.5.1 and 4.7.2 .NET | Verified with v1.26.0. **Not repeated for this version** |
-| Setup without Node.js in the PATH: Windows 11 | Verified for this version with Godot 4.8 |
-| Setup without Node.js: macOS on Apple silicon, Ubuntu x64 | Verified with v1.24.0, not repeated for this version: fetching Node.js, setup, doctor, repair, undo, server start. Not with Godot |
-| macOS with Godot | 4.7.2 with v1.20.2, by hand. **Not repeated for this version** |
-| Ubuntu 26.04 with Godot | 4.7.2 (X11) with v1.20.x, 250-step live test. **Not repeated for this version** |
+| Ubuntu 22.04 x64, Godot 4.4.1, 4.5.1, 4.6.2, 4.7.2 and 4.8 stable | Verified for this version: the regression run without C#, in a container with a virtual X11 display and software rendering. Upgrading from 1.27.0 with 4.4.1 and 4.8 |
+| macOS 27 on Apple silicon, Godot 4.4.1 and 4.8 stable | Verified for this version: the regression run without C# |
+| Windows 11 x64, Godot 4.4.1 and 4.8 stable | Verified for this version: the regression run, and upgrading from 1.27.0. 4.6.2 with v1.27.0, 4.5.1 and 4.7.2 .NET with v1.26.0, not repeated for this version |
+| C# with Godot .NET 4.4.1 and 4.8, Windows 11 | Verified for this version. **Not tried** on macOS and Linux |
+| Setup without Node.js in the PATH: Windows 11 | Verified for this version: setup, doctor, undo, server start. Not with Godot |
+| Setup without Node.js: macOS on Apple silicon, Ubuntu x64 | Verified with v1.24.0, not repeated for this version: fetching Node.js, setup, doctor, repair, undo, server start |
 | Setup without Node.js: macOS on Intel, Linux arm64 | **Not tried** |
 | Windows on ARM | **Not tried**. The included Node.js is the x64 one, which Windows 11 emulates |
 

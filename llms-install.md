@@ -91,4 +91,4 @@ When the user has several Godot projects open at the same time, add `"env": { "G
 - The server runs on the user's computer. It listens on the first free port from 6505 to 6509 on 127.0.0.1, and the plugin connects to it. No account, no telemetry.
 - The server can run code in the project. See [server/SECURITY.md](server/SECURITY.md).
 - Updating: extract the new zip over the same folder and run the setup again.
-- A paid full version with 208 tools uses the same plugin; see the [README](README.md#the-full-version). This file installs the Free Edition only.
+- A paid full version with 209 tools uses the same plugin; see the [README](README.md#the-full-version). This file installs the Free Edition only.

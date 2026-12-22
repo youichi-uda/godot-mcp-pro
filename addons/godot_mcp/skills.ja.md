@@ -32,6 +32,7 @@ attach_script  → ノードにスクリプトをアタッチ
 update_property → position、scale、modulateなどを設定
 save_scene     → ディスクに保存
 reload_scene_from_path → 開いているシーンのファイルを自分で書き換えた後に、エディタへ読み直させる（未保存の変更があれば断る。discard_unsaved=true で捨てて読み直す）
+edit_resource → 開いているシーンが使う .tres を自分で書き換えた後にも 1 回呼ぶ。呼ばないと、どのシーンの保存でも古い中身に戻ることがある
 ```
 
 **例 — プレイヤーの作成：**
@@ -250,6 +251,7 @@ assert_node_state   → ノードプロパティが期待値と一致するか�
 assert_screen_text  → 画面にテキストが表示されているか検証
 compare_screenshots → ビジュアル回帰テスト（base64ではなくファイルパスを使用）
 run_stress_test     → 多数のノードを生成してパフォーマンスをテスト
+run_smoke_test      → ゲーム全体をひとりでに一通り遊ぶ: エラーのファイルと行、押しても何も起きないボタン、落ち続ける物、固まり、画面の一覧(ゲームの起動も行う)
 repro_record        → 不具合を録画する。入力をフレーム単位で記録(ゲームの起動も行う)
 repro_finish        → 録画を終えて 1 回再生し、最初に失敗した所を返す(checks を渡す)
 repro_replay        → 修正後に同じ入力を再生: passes / still_fails / inconclusive と前後の画像

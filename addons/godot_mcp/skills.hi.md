@@ -6,7 +6,7 @@
 
 ## Godot MCP Pro क्या है?
 
-आपके पास 208 MCP tools उपलब्ध हैं जो सीधे Godot 4 editor से कनेक्ट होते हैं। आप scenes बना सकते हैं, scripts लिख सकते हैं, player input simulate कर सकते हैं, running games को inspect कर सकते हैं, और बहुत कुछ — सब कुछ बिना user को इस conversation से बाहर जाए। हर बदलाव Godot के UndoRedo system से होता है, इसलिए user हमेशा Ctrl+Z कर सकता है।
+आपके पास 209 MCP tools उपलब्ध हैं जो सीधे Godot 4 editor से कनेक्ट होते हैं। आप scenes बना सकते हैं, scripts लिख सकते हैं, player input simulate कर सकते हैं, running games को inspect कर सकते हैं, और बहुत कुछ — सब कुछ बिना user को इस conversation से बाहर जाए। हर बदलाव Godot के UndoRedo system से होता है, इसलिए user हमेशा Ctrl+Z कर सकता है।
 
 ## ज़रूरी Workflows
 
@@ -244,6 +244,7 @@ assert_node_state   → verify करें कि node properties expected valu
 assert_screen_text  → verify करें कि text screen पर display हो रहा है
 compare_screenshots → visual regression testing (file paths use करें, base64 नहीं)
 run_stress_test     → performance test के लिए बहुत सारे nodes spawn करें
+run_smoke_test      → पूरा गेम एक बार अपने आप खेलता है: फ़ाइल और लाइन के साथ त्रुटियाँ, बेअसर बटन, अंतहीन गिरना, फ़्रीज़, स्क्रीन की तस्वीर (गेम खुद शुरू करता है)
 repro_record        → bug record करता है: हर input frame के हिसाब से (game खुद शुरू करता है)
 repro_finish        → recording खत्म करके एक बार replay करता है और पहली failure लौटाता है (checks दें)
 repro_replay        → fix के बाद वही input चलाता है: passes / still_fails / inconclusive, पहले/बाद की तस्वीरें

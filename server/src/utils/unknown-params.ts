@@ -77,12 +77,58 @@ function distance(a: string, b: string): number {
   return row[b.length];
 }
 
+const REPLACING_TOOLS = new Set(["edit_script"]);
+
+/**
+ * One replacement as other editing tools take it, {search, replace} or
+ * {old_string, new_string} or {find, replace} next to the path or in the list, is what
+ * `replacements` holds. The call means nothing else, so it is understood.
+ * Anything that is not plain stays as it is, and is refused as before.
+ */
+export function understood(tool: string, args: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!args || !REPLACING_TOOLS.has(tool)) return args;
+  const one = (given: Record<string, unknown>): Record<string, unknown> | null => {
+    // Another type of edit is not a replacement; see refusal().
+    if (given.type !== undefined && given.type !== "replace") return null;
+    const { type, ...from } = given;
+    if (typeof from.find === "string" && typeof from.replace === "string" && from.search === undefined && from.old_string === undefined && from.new_string === undefined) {
+      const { search: _s, old_string: _o, new_string: _n, find, replace, ...rest } = from;
+      return { ...rest, search: find, replace };
+    }
+    if (type !== undefined && typeof from.search === "string" && typeof from.replace === "string") return from;
+    const { search, find, replace, old_string: before, new_string: after, ...rest } = from;
+    if (typeof before !== "string" || typeof after !== "string" || search !== undefined || find !== undefined || replace !== undefined) return null;
+    return { ...rest, search: before, replace: after };
+  };
+  // `edits` is what others call the list. Some send it as JSON in a string.
+  if (args.edits !== undefined && args.replacements === undefined) {
+    let edits = args.edits;
+    try { if (typeof edits === "string") edits = JSON.parse(edits); } catch { /* refused as it is */ }
+    if (Array.isArray(edits)) {
+      const { edits: _, ...others } = args;
+      args = { ...others, replacements: edits };
+    }
+  }
+  if (Array.isArray(args.replacements)) {
+    return { ...args, replacements: args.replacements.map((r) => (r && typeof r === "object" && !Array.isArray(r) && one(r as Record<string, unknown>)) || r) };
+  }
+  if (args.replacements !== undefined || args.content !== undefined || args.insert_at_line !== undefined || args.text !== undefined) return args;
+  const { type, search, find, replace, old_string, new_string, regex, replace_all, ...others } = args;
+  if (type !== undefined && type !== "replace") return args;
+  const plain = one({ old_string, new_string, search, find, replace }) ??
+    (typeof search === "string" && find === undefined && typeof replace === "string" && old_string === undefined && new_string === undefined ? { search, replace } : null);
+  if (!plain) return args;
+  if (regex !== undefined) plain.regex = regex;
+  if (replace_all !== undefined) plain.replace_all = replace_all;
+  return { ...others, replacements: [plain] };
+}
+
 /** These do more when a parameter is missing, so they run with none that they do not know. */
 const STRICT = new Set<string>();
 
 /** The text of the refusal, or null when nothing given looks like a misspelt parameter. */
 export function refusal(tool: string, schema: Schema, unknown: UnknownParam[]): string | null {
-  const misspelt = STRICT.has(tool) ? unknown : unknown.filter((u) => u.meant.length > 0);
+  const misspelt = STRICT.has(tool) ? unknown : unknown.filter((u) => u.meant.length > 0 || (REPLACING_TOOLS.has(tool) && /^(type|replacements\[\d+\]\.type)$/.test(u.path)));
   if (misspelt.length === 0) return null;
   const what = misspelt.map((u) => `'${u.path}'${u.meant.length > 0 ? ` (did you mean ${u.meant.map((m) => `'${m}'`).join(" or ")}?)` : ""}`).join(", ");
   return `Nothing was done. ${tool} has no parameter ${what}. Its parameters: ${Object.keys(schema.properties ?? {}).join(", ")}`;
@@ -115,7 +161,9 @@ export function checkParamNames(server: McpServer, connection?: Pick<GodotConnec
   };
 
   server.server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-    const { name, arguments: args } = request.params;
+    const { name } = request.params;
+    const args = understood(name, request.params.arguments);
+    if (args !== request.params.arguments) request = { ...request, params: { ...request.params, arguments: args } };
     const schema = schemaOf(name);
     const unknown = schema ? unknownParams(schema, args ?? {}) : [];
     const refused = schema ? refusal(name, schema, unknown) : null;

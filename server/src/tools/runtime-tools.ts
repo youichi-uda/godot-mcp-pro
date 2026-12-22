@@ -40,7 +40,7 @@ export function registerRuntimeTools(
         const result = await godot.sendCommand("get_game_scene_tree", params);
         return {
           content: [
-            { type: "text", text: JSON.stringify(result, null, 2) },
+            { type: "text", text: JSON.stringify(result) },
           ],
         };
       } catch (e) {
@@ -75,7 +75,7 @@ export function registerRuntimeTools(
         );
         return {
           content: [
-            { type: "text", text: JSON.stringify(result, null, 2) },
+            { type: "text", text: JSON.stringify(result) },
           ],
         };
       } catch (e) {
@@ -111,7 +111,7 @@ export function registerRuntimeTools(
         );
         return {
           content: [
-            { type: "text", text: JSON.stringify(result, null, 2) },
+            { type: "text", text: JSON.stringify(result) },
           ],
         };
       } catch (e) {
@@ -139,7 +139,7 @@ export function registerRuntimeTools(
         const result = await godot.sendCommand("find_ui_elements", params);
         return {
           content: [
-            { type: "text", text: JSON.stringify(result, null, 2) },
+            { type: "text", text: JSON.stringify(result) },
           ],
         };
       } catch (e) {

@@ -53,10 +53,11 @@ func _create_shader(params: Dictionary) -> Dictionary:
 			"suggestion": "Use edit_shader to change it, or force=true to replace it.",
 		})
 
-	# Ensure directory exists
-	var dir_path := path.get_base_dir()
-	if not DirAccess.dir_exists_absolute(dir_path):
-		DirAccess.make_dir_recursive_absolute(dir_path)
+	var blocked := guard_writable(path)
+	if blocked.is_empty():
+		blocked = ensure_parent_dir(path)
+	if not blocked.is_empty():
+		return blocked
 
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
@@ -167,6 +168,9 @@ func _edit_shader_write(path: String, params: Dictionary) -> Dictionary:
 			return error_invalid_params("Nothing to change: give 'content' or 'replacements'")
 		return error_invalid_params("Nothing was changed. Not in '%s': %s" % [path, JSON.stringify(not_found)])
 	else:
+		var blocked := guard_writable(path)
+		if not blocked.is_empty():
+			return blocked
 		var file := FileAccess.open(path, FileAccess.WRITE)
 		if file == null:
 			return error_internal("Cannot write shader: %s" % error_string(FileAccess.get_open_error()))
