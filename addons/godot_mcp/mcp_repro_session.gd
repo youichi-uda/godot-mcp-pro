@@ -11,6 +11,7 @@
 ## network, the system clock, and files the game finds in user://.
 extends Node
 
+const ScreenshotService := preload("res://addons/godot_mcp/mcp_screenshot_service.gd")
 const FPS := 60
 ## A recording is stopped here (10 minutes of game time).
 const MAX_FRAMES := FPS * 600
@@ -860,6 +861,7 @@ func _on_frame_drawn() -> void:
 		return
 	if image.get_width() > 960:
 		image.resize(960, maxi(1, roundi(image.get_height() * 960.0 / image.get_width())), Image.INTERPOLATE_BILINEAR)
+	image = ScreenshotService.as_shown(image, get_tree().root)
 	var file := "f%06d.png" % f
 	if image.save_png(str(request.get("shot_dir", "")).path_join(file)) == OK:
 		_shots.append(file)

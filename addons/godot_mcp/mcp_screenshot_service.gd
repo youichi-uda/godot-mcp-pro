@@ -47,4 +47,15 @@ func _take_screenshot() -> void:
 	if image == null:
 		return
 
+	image = as_shown(image, viewport)
 	image.save_png(SCREENSHOT_PATH)
+
+
+## The picture with the brightness that the player sees. With HDR 2D on, Forward+ and Mobile draw in linear
+## colors, and a PNG of them is much too dark. Compatibility draws in sRGB, also with that setting on.
+static func as_shown(image: Image, viewport: Viewport) -> Image:
+	if not viewport.use_hdr_2d or RenderingServer.get_current_rendering_method() == "gl_compatibility":
+		return image
+	# RGBE9995 keeps the dark shades, which 8 bits of linear color would lose.
+	image.convert(Image.FORMAT_RGBE9995)
+	return image.rgbe_to_srgb()

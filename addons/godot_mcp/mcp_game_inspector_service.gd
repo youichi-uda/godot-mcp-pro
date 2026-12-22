@@ -4,6 +4,7 @@ extends Node
 
 const CodeLines := preload("res://addons/godot_mcp/utils/code_lines.gd")
 const RequestOwner := preload("res://addons/godot_mcp/utils/request_owner.gd")
+const ScreenshotService := preload("res://addons/godot_mcp/mcp_screenshot_service.gd")
 
 const REQUEST_PATH := "user://mcp_game_request"
 const RESPONSE_PATH := "user://mcp_game_response"
@@ -491,6 +492,7 @@ func _capture_one_frame() -> void:
 		var new_size := image.get_size() / 2
 		image.resize(new_size.x, new_size.y, Image.INTERPOLATE_BILINEAR)
 
+	image = ScreenshotService.as_shown(image, viewport)
 	if _capture_folder.is_empty():
 		_captured_images.append(Marshalls.raw_to_base64(image.save_png_to_buffer()))
 	else:
