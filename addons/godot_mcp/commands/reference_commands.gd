@@ -14,10 +14,15 @@ const BINARY_RESOURCES := ["scn", "res"]
 const CODE := ["gd", "cs", "gdshader", "gdshaderinc"]
 const MAX_FILE_BYTES := 8 * 1024 * 1024
 const MAX_FILES := 20000
+## Godot loads what these name when the game starts.
+const LOADED_SETTINGS := ["application/run/main_scene", "application/config/icon", "application/boot_splash/image",
+	"audio/buses/default_bus_layout", "gui/theme/custom", "gui/theme/custom_font",
+	"display/mouse_cursor/custom_image", "rendering/environment/defaults/default_environment"]
 const INCOMPLETE_NOTE := "The project has more files than are looked at (%d). Candidates may be missing, so nothing is decided by file name alone." % MAX_FILES
 const GIT_HISTORY := 500  # commits searched for renames
 
 var _not_read: Array = []  # files the last scan could not look into
+var _values_not_read: Array = []  # too large: only the files they are made of were looked at
 var _planned := {}  # what the running repair has decided: lower case path -> [edits of a file]
 var _planned_files := 0  # how many of them are in it
 var _built_on_read := {}  # see _built_on()
@@ -28,6 +33,9 @@ var _attribute := RegEx.create_from_string("\\b(type|path|uid)=\"((?:[^\"\\\\]|\
 var _loads := RegEx.create_from_string("(\\b(load|preload|Load|load_threaded_request|change_scene_to_file|ChangeSceneToFile)(<[\\w.]+>)?\\(|^\\s*(class_name\\s+\\w+\\s+)?extends|^\\s*#include)\\s*[r@]?$")
 var _code_path := RegEx.create_from_string("\"((?:res|uid)://(?:[^\"\\\\\\n]|\\\\.)*)\"|'((?:res|uid)://(?:[^'\\\\\\n]|\\\\.)*)'")
 
+## A whole string of a scene or resource file that is a path, or a path in quotes in
+## a longer one, which is the source of a built-in script.
+var _value_path := RegEx.create_from_string("(?<!\\\\)\"((?:res|uid)://(?:[^\"\\\\\\n]|\\\\.)*)\"|\\\\\"((?:res|uid)://[^\"\\\\\\n]*)\\\\\"|'((?:res|uid)://[^'\"\\\\\\n]*)'")
 var _texts := RegEx.create_from_string("\"(?:\\\\[\\s\\S]|[^\"\\\\])*+\"|;[^\\n]*")
 ## Not inside of strings and remarks; also the quote of a string without an end.
 var _any_tag := RegEx.create_from_string("(?:\"(?:\\\\[\\s\\S]|[^\"\\\\])*+\"|;[^\\n]*)(*SKIP)(*FAIL)|\"|(?m)^[ \\t]*\\[(?:node|connection|editable|sub_resource|ext_resource|resource)\\b")
@@ -71,6 +79,11 @@ func _find_broken_references(params: Dictionary) -> Dictionary:
 	if not _not_read.is_empty():
 		out["not_read"] = _not_read.slice(0, 20)
 		out["not_read_means"] = "These files could not be opened, are damaged (no Godot scene or resource is in them), or are too large to look into. Nothing is known about their references."
+	if not _values_not_read.is_empty():
+		out["values_not_read"] = _values_not_read.slice(0, 20)
+		out["values_not_read_means"] = "Too large to look through: the scenes and resources that these files are made of were checked, but not the paths in the values of their nodes."
+	if broken.any(func(ref: Dictionary) -> bool: return ref["kind"] == "string"):
+		out["string_means"] = "kind string: a path in a text or in the value of a property. It may name a file that is only written later. repair_references changes it only when fixes says so."
 	if not (found["outdated"] as Array).is_empty():
 		out["outdated_count"] = found["outdated"].size()
 		out["outdated"] = found["outdated"].slice(0, 20)
@@ -91,6 +104,7 @@ func _scan(scope: String, include_addons: bool) -> Dictionary:
 		by_name[key].append(path)
 	_incomplete = files.size() >= MAX_FILES
 	_not_read = []
+	_values_not_read = []
 	var context := {"by_name": by_name, "git": null, "cache": {}}
 	var broken: Array = []
 	var outdated: Array = []
@@ -187,6 +201,7 @@ func _references_of(path: String) -> Array:
 			parents[m.get_end()] = true
 	var line_start := 0
 	var next_start := 0
+	var last_head := -1  # the last line that has been looked at
 	for i in lines.size():
 		var line := lines[i]
 		line_start = next_start
@@ -199,6 +214,7 @@ func _references_of(path: String) -> Array:
 			for m in _attribute.search_all(tag.get_string()):
 				ref[m.get_string(1)] = m.get_string(2).c_unescape()
 			out.append(ref)
+			last_head = i
 			continue
 		if not line.contains("://"):
 			continue
@@ -223,6 +239,48 @@ func _references_of(path: String) -> Array:
 			ref["column"] = m.get_start() + 2  # of the path, after the quote
 			ref["length"] = written.length()
 			out.append(ref)
+	if ext in TEXT_RESOURCES and not path in _not_read:
+		out.append_array(_references_in_values(path, last_head))
+	return out
+
+
+## Paths in the properties of nodes and resources, such as those of @export_file,
+## and in built-in scripts. What they are for is not known, so all are "string".
+func _references_in_values(path: String, after_line: int) -> Array:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return []
+	if file.get_length() > MAX_FILE_BYTES:
+		_values_not_read.append(path)
+		return []
+	var text := file.get_as_text()
+	var out: Array = []
+	var line := 0
+	var counted := 0
+	var start := 0  # of this line
+	for m: RegExMatch in _value_path.search_all(text):
+		var further := text.count("\n", counted, m.get_start())
+		if further > 0:
+			line += further
+			start = text.rfind("\n", m.get_start()) + 1
+		counted = m.get_start()
+		if line <= after_line:
+			continue
+		if text.substr(start, 4) in ["[gd_", "[ext"]:
+			continue  # its own UID
+		var in_script := m.get_start(1) < 0
+		var group := 1 if not in_script else (2 if m.get_start(2) >= 0 else 3)
+		var target := m.get_string(group).c_unescape()
+		if target.begins_with("res://") and not _names_a_file(target):
+			continue
+		var ref := {"kind": "string", "path": "", "uid": "", "type": "", "line": line + 1}
+		ref["uid" if target.begins_with("uid://") else "path"] = target
+		if in_script:
+			ref["by_hand"] = "This path stands in a built-in script. Change it there in Godot, and save the scene."
+		else:
+			ref["column"] = m.get_start(group) - start + 1
+			ref["length"] = m.get_string(group).length()
+		out.append(ref)
 	return out
 
 
@@ -271,7 +329,7 @@ func _short_references(file: String, code: String, quotes: Dictionary) -> Array:
 				counted = at
 			out.append({
 				"kind": "code" if quotes.has(at - 1) and (ext != "gd" or way != ways[0] or sure.has(m.get_start())) else "string", "uid": "", "type": "", "written": written,
-				"path": str(way[1]).path_join(path_in_code(code, m)).simplify_path(),
+				"path": str(way[1]).path_join(path_in_code(code, m, ext == "cs")).simplify_path(),
 				"line": line,
 				"column": at - code.rfind("\n", at - 1),
 				"length": written.length(),
@@ -296,15 +354,40 @@ func _project_settings_references() -> Array:
 	var out: Array = []
 	for prop in ProjectSettings.get_property_list():
 		var key: String = prop["name"]
-		if not (key.begins_with("autoload/") or key in ["application/run/main_scene", "application/config/icon", "audio/buses/default_bus_layout", "gui/theme/custom"]):
+		var setting: Variant = ProjectSettings.get_setting(key) if ProjectSettings.has_setting(key) else null
+		# Those of the editor name what is written later, and an override file is optional.
+		if key.begins_with("editor/") or key == "application/config/project_settings_override":
 			continue
-		var value := str(ProjectSettings.get_setting(key, "")).trim_prefix("*")
-		if not (value.begins_with("res://") or value.begins_with("uid://")) or value.begins_with("res://addons/godot_mcp/"):
-			continue
-		if key == "audio/buses/default_bus_layout" and value == "res://default_bus_layout.tres":
-			continue  # the default, optional
-		out.append({"kind": "setting", "setting": key, "type": "", "path": "" if value.begins_with("uid://") else value, "uid": value if value.begins_with("uid://") else ""})
+		var values: Array = []
+		_strings_in(setting, values)
+		for written: String in values:
+			var value := written.trim_prefix("*")
+			if key.begins_with("internationalization/") and value.rfind(":") > 5:
+				value = value.left(value.rfind(":"))  # "res://logo_ja.png:ja"
+			if not (value.begins_with("res://") or value.begins_with("uid://")) or value.begins_with("res://addons/godot_mcp/"):
+				continue
+			if value == str(ProjectSettings.property_get_revert(key)) or (key == "audio/buses/default_bus_layout" and value == "res://default_bus_layout.tres"):
+				continue  # the default, optional
+			var known := key.begins_with("autoload/") or key.get_slice(".", 0) in LOADED_SETTINGS
+			if value.begins_with("res://") and not known and not _names_a_file(value):
+				continue
+			var ref := {"kind": "setting" if known else "string", "setting": key, "type": "", "path": "" if value.begins_with("uid://") else value, "uid": value if value.begins_with("uid://") else ""}
+			if not setting is String:
+				ref["by_hand"] = "This setting is a list. Change it in Project > Project Settings, or with set_project_setting."
+			out.append(ref)
 	return out
+
+
+func _strings_in(value: Variant, into: Array) -> void:
+	if value is String or value is StringName:
+		into.append(str(value))
+	elif value is Array or value is PackedStringArray:
+		for one: Variant in value:
+			_strings_in(one, into)
+	elif value is Dictionary:
+		for key: Variant in value:
+			_strings_in(key, into)
+			_strings_in(value[key], into)
 
 
 ## "" when the UID leads nowhere.
@@ -346,12 +429,16 @@ func _candidates(ref: Dictionary, context: Dictionary) -> Array:
 	if context["cache"].has(key):
 		return context["cache"][key]
 	var out: Array = []
-	var add := func(to: String, evidence: String, why: String) -> void:
+	var add := func(to: String, evidence: String, why: String, doubt := "") -> void:
 		for c: Dictionary in out:
 			if c["path"] == to:
 				c["why"] += "; " + why
+				if not doubt.is_empty():
+					c["doubt"] = doubt
 				return
 		out.append({"path": to, "evidence": evidence, "why": why})
+		if not doubt.is_empty():
+			out[-1]["doubt"] = doubt
 	if not path.is_empty():
 		var git := _git_moves(context)
 		var moved := _follow(path, git["renamed"])
@@ -361,7 +448,7 @@ func _candidates(ref: Dictionary, context: Dictionary) -> Array:
 			if same.to_lower() == path.to_lower():
 				add.call(same, "letter_case", "Same path, but other upper and lower case letters")
 			else:
-				add.call(same, "same_name", "Same file name in another folder")
+				add.call(same, "same_name", "Same file name in another folder", _why_another_file(ref, same, git))
 		if out.is_empty():
 			for name: String in context["by_name"]:
 				if name.get_extension() != path.get_extension().to_lower():
@@ -375,6 +462,22 @@ func _candidates(ref: Dictionary, context: Dictionary) -> Array:
 			out.append({"path": "", "evidence": "git_deleted", "why": "Deleted in commit %s. To get it back: git checkout %s^ -- %s" % [git["deleted"][path], git["deleted"][path], git["prefix"] + path.trim_prefix("res://")]})
 	context["cache"][key] = out
 	return out
+
+
+## Many projects have a state.gd or an icon.png in several folders. What says that the
+## file of this name is not the one that is gone; "" when nothing does.
+func _why_another_file(ref: Dictionary, path: String, git: Dictionary) -> String:
+	# One that is moved without its .uid or .import file gets a new UID. Scenes and
+	# resources have theirs inside, so there another UID is another file.
+	if not path.get_extension().to_lower() in ["tscn", "tres", "scn", "res"] and _follow(ref["path"], git["renamed"]) == path:
+		return ""
+	var id := ResourceLoader.get_resource_uid(path)
+	var wanted := str(ref["uid"])
+	if id != ResourceUID.INVALID_ID and not wanted.is_empty():
+		return "" if ResourceUID.id_to_text(id) == wanted else "It may be another file: its UID is %s, not %s" % [ResourceUID.id_to_text(id), wanted]
+	if git["deleted"].has(ref["path"]):
+		return "Git recorded %s as deleted in commit %s, not as moved" % [ref["path"], git["deleted"][ref["path"]]]
+	return ""
 
 
 ## One rename may follow another.
@@ -481,8 +584,13 @@ func _repair_references(params: Dictionary) -> Dictionary:
 				return error_invalid_params("Nothing was changed: two fixes say something different for %s in %s, line %s: %s and %s" % [ref["path"] if not str(ref["path"]).is_empty() else ref["uid"], ref["file"], ref.get("line", "?"), to, fix["to"]])
 			to = fix["to"]
 			fix["fits"] = true
+		if ref.has("by_hand"):
+			ref["note"] = ref["by_hand"] if to.is_empty() else "%s The new one: %s" % [ref["by_hand"], to]
+			ref.erase("by_hand")
+			undecided.append(ref)
+			continue
 		if to.is_empty() and not only_chosen and ref["kind"] != "string":
-			var sure: Array = ref["candidates"].filter(func(c: Dictionary) -> bool: return c["evidence"] in ["git_rename", "letter_case", "same_name"])
+			var sure: Array = ref["candidates"].filter(func(c: Dictionary) -> bool: return c["evidence"] in ["git_rename", "letter_case", "same_name"] and not c.has("doubt"))
 			# Several candidates, only a vague one, or a string that may not be
 			# a reference at all: that is for a person. So is one that would lead
 			# a file back to itself.
@@ -684,6 +792,8 @@ func _built_on(file: String) -> Variant:
 func _is_built_on(ref: Dictionary) -> bool:
 	match str(ref["file"]).get_extension().to_lower():
 		"tscn", "scn":
+			if ref["kind"] == "string":
+				return false  # a door names the next level
 			# A binary file may not say the type.
 			var path := _uid_path(str(ref["uid"]))
 			return ref["type"] == "PackedScene" or (path if not path.is_empty() else str(ref["path"])).get_extension().to_lower() in ["tscn", "scn"]
@@ -815,7 +925,7 @@ func _refresh_and_verify(files: Array, reimport: Array) -> Array:
 			r["loads"] = false
 			r["note"] = "The import failed: see get_editor_errors. The file itself may be damaged."
 		else:
-			var missing := _references_of(file).filter(func(ref: Dictionary) -> bool: return _status(ref) in ["missing", "not_imported"])
+			var missing := _references_of(file).filter(func(ref: Dictionary) -> bool: return ref["kind"] != "string" and _status(ref) in ["missing", "not_imported"])
 			var resource := ResourceLoader.load(file, "", ResourceLoader.CACHE_MODE_IGNORE) if missing.is_empty() else null
 			r["loads"] = resource != null and (not resource is PackedScene or (resource as PackedScene).can_instantiate())
 			if not missing.is_empty():

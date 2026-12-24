@@ -19,7 +19,7 @@ func get_commands() -> Dictionary:
 
 ## Scan project for resources not referenced by any .tscn, .gd, or .tres file.
 func _find_unused_resources(params: Dictionary) -> Dictionary:
-	var path: String = optional_string(params, "path", "res://")
+	var path: String = folder_param(params)
 	var include_addons: bool = optional_bool(params, "include_addons", false)
 
 	var blocked := guard_folder(path)
@@ -35,58 +35,21 @@ func _find_unused_resources(params: Dictionary) -> Dictionary:
 
 	# Step 2: Everything that can name a resource, in the whole project and the
 	# add-ons: what another folder uses is in use.
-	var ref_extensions: Array = resource_extensions.filter(func(ext: String) -> bool: return not ext in _MEDIA) + [
-		"res", "scn", "gd", "cs", "gdshaderinc", "cfg", "godot", "json", "csv", "txt", "ini", "xml", "yaml", "yml", "toml"]
-	var ref_files: Array = []
-	_collect_files_by_ext("res://", ref_extensions, ref_files, true)
+	var ref_files := _files_that_name_others("res://", true)
 	ref_files = ref_files.filter(func(file: String) -> bool: return not file.begins_with("res://addons/godot_mcp/"))
 
 	# Step 3: Build a set of all referenced paths
 	var referenced: Dictionary = {}  # path -> true
-	var loads := RegEx.create_from_string(LOAD_IN_CODE)
-	var csharp_loads := RegEx.create_from_string(LOAD_IN_CSHARP)
-	var beside := RegEx.create_from_string("(?|\"([^\":\\n]+\\.(?:%s))\"|'([^':\\n]+\\.(?:%s))')".replace("%s", "|".join(PackedStringArray(resource_extensions))))
 	for ref_file: String in ref_files:
-		if _is_binary_resource(ref_file):
-			for dependency in ResourceLoader.get_dependencies(ref_file):
-				for part in dependency.split("::"):
-					_add_reference(part, ref_file, referenced)
-			continue
-		var content := _read_file_text(ref_file)
-		for prefix: String in ["res://", "uid://"]:
-			var found := content.find(prefix)
-			while found != -1:
-				# In quotes the path ends with the quote; a space or a bracket may be
-				# part of the name. Without quotes it ends there.
-				var before := content[found - 1] if found > 0 else ""
-				if before == "*" and found > 1:
-					before = content[found - 2]  # autoloads
-				var end := found + prefix.length()
-				var quoted := before == "\"" or before == "'"
-				if quoted:
-					while end < content.length() and content[end] != before and content[end] != "\n":
-						end += 2 if content[end] == "\\" else 1
-					_add_reference(content.substr(found, end - found).c_unescape(), ref_file, referenced)
-				end = found + prefix.length()
-				while end < content.length() and not content[end] in _PATH_ENDS:
-					end += 1
-				_add_reference(content.substr(found, end - found), ref_file, referenced)
-				found = content.find(prefix, found + prefix.length())
-		if ref_file.get_extension() == "cs":
-			var csharp := code_without_comments(content, "//")
-			for hit: RegExMatch in csharp_loads.search_all(csharp):
-				_add_reference("res://".path_join(path_in_code(csharp, hit)).simplify_path(), ref_file, referenced)
-		if ref_file.get_extension() in ["gd", "gdshader", "gdshaderinc"]:
-			# preload("near.png") means the file beside the script
-			var from_root := {}  # load("near.png") means the one in res://
-			var code := code_without_comments(content, "#" if ref_file.get_extension() == "gd" else "//")
-			for hit: RegExMatch in loads.search_all(code):
-				from_root[hit.get_start(1)] = true
-				_add_reference("res://".path_join(path_in_code(code, hit)).simplify_path(), ref_file, referenced)
-			for hit: RegExMatch in beside.search_all(code):
-				if from_root.has(hit.get_start(1)):
-					continue
-				_add_reference(ref_file.get_base_dir().path_join(hit.get_string(1)).simplify_path(), ref_file, referenced)
+		for used: String in _files_named_in(ref_file):
+			referenced[used] = true
+	# Godot takes the pictures out of a 3D file and puts them beside it. Only what it
+	# made of the file names them.
+	var models: Array = []
+	_collect_files_by_ext("res://", ["glb", "gltf", "blend", "fbx", "dae"], models, true)
+	for model: String in models:
+		for dependency in ResourceLoader.get_dependencies(model):
+			referenced[KeptReferences.target_of(dependency)] = true
 
 	# Step 3b: Seed references held by the engine via ProjectSettings
 	# (main scene, audio bus layout, icon, autoloads…) — these may be default
@@ -121,10 +84,118 @@ func _find_unused_resources(params: Dictionary) -> Dictionary:
 
 
 const _MEDIA := ["png", "jpg", "jpeg", "svg", "wav", "ogg", "mp3", "ttf", "otf"]
-const _PATH_ENDS := ["\"", "'", " ", "\n", "\r", ")", "]", "}", "[", "<", ",", ";"]
+const _PATH_ENDS := ["\"", "'", " ", "\n", "\r", ")", "]", "}", "[", "<", ",", ";", ":"]
+## Files that are looked into whatever their size.
+const _KNOWN_TEXT := ["tres", "tscn", "material", "theme", "stylebox", "font", "anim", "res", "scn", "gd", "cs", "gdshader",
+	"gdshaderinc", "cfg", "godot", "json", "csv", "txt", "ini", "xml", "yaml", "yml", "toml", "gltf", "fnt", "tmx", "import"]
+const _NO_TEXT := ["uid", "translation", "bin", "glb", "blend", "fbx", "webp", "bmp", "tga", "exr", "hdr", "ktx", "dds", "woff", "woff2",
+	"mp4", "ogv", "webm", "zip", "pck", "dll", "so", "dylib", "exe", "wasm", "psd", "kra", "aseprite", "ase"]
+const _OTHER_TEXT_BYTES := 1024 * 1024
 
 
-func _add_reference(written: String, from: String, referenced: Dictionary) -> void:
+## Every file that can name another one. Add-ons have formats of their own, such as
+## dialogues and maps, so a small file of any other kind counts when it is text.
+func _files_that_name_others(path: String, include_addons: bool) -> Array:
+	var out: Array = []
+	var dirs: Array = [path]
+	while not dirs.is_empty():
+		var folder: String = dirs.pop_back()
+		var dir := DirAccess.open(folder)
+		if dir == null:
+			continue
+		for one in dir.get_directories():
+			if not one.begins_with(".") and (include_addons or one != "addons"):
+				dirs.append(folder.path_join(one))
+		for one in dir.get_files():
+			var ext := one.get_extension().to_lower()
+			if one.begins_with(".") or ext in _MEDIA or ext in _NO_TEXT:
+				continue
+			var file := folder.path_join(one)
+			if ext in _KNOWN_TEXT or _is_small_text(file):
+				out.append(file)
+	out.sort()
+	return out
+
+
+func _is_small_text(path: String) -> bool:
+	var file := FileAccess.open(path, FileAccess.READ)
+	return file != null and file.get_length() > 0 and file.get_length() <= _OTHER_TEXT_BYTES and not file.get_buffer(1024).has(0)
+
+
+var _loads := RegEx.create_from_string(LOAD_IN_CODE)
+var _csharp_loads := RegEx.create_from_string(LOAD_IN_CSHARP)
+var _quoted_file := RegEx.create_from_string("(?|\"([^\":\\n]+\\.\\w+)\"|'([^':\\n]+\\.\\w+)')")
+var _map_line := RegEx.create_from_string("(?m)^\\s*(?:map_\\w+|bump|disp|decal|refl|norm)\\s+(?:-(?:[ost](?:\\s+-?[\\d.]+){1,3}|mm\\s+\\S+\\s+\\S+|\\w+\\s+\\S+)\\s+)*(\\S.*?)\\s*$")
+
+
+## {path: {lines}} of the files that a file names, by path, UID, or the way from
+## its own folder. Line 0: a binary file.
+func _files_named_in(ref_file: String) -> Dictionary:
+	var out := {}
+	if _is_binary_resource(ref_file):
+		for dependency in ResourceLoader.get_dependencies(ref_file):
+			for part in dependency.split("::"):
+				_add_reference(part, ref_file, out, 0)
+		return out
+	var ext := ref_file.get_extension().to_lower()
+	var content := _read_file_text(ref_file)
+	var skipped := 0
+	if ext == "import":
+		# Above it stand the file itself and what Godot has made of it.
+		skipped = content.find("[params]")
+		if skipped < 0:
+			return out
+	var lines := {"at": 0, "line": 1}  # the matches of one search come in order
+	var line_of := func(at: int) -> int:
+		if at < lines["at"]:
+			lines["at"] = 0
+			lines["line"] = 1
+		if at > lines["at"]:
+			lines["line"] += content.count("\n", lines["at"], at)
+			lines["at"] = at
+		return lines["line"]
+	for prefix: String in ["res://", "uid://"]:
+		var found := content.find(prefix, skipped)
+		while found != -1:
+			# In quotes the path ends with the quote; a space or a bracket may be
+			# part of the name. Without quotes it ends there.
+			var before := content[found - 1] if found > 0 else ""
+			if before == "*" and found > 1:
+				before = content[found - 2]  # autoloads
+			var line: int = line_of.call(found)
+			var end := found + prefix.length()
+			if before == "\"" or before == "'":
+				while end < content.length() and content[end] != before and content[end] != "\n":
+					end += 2 if content[end] == "\\" else 1
+				var whole := content.substr(found, end - found).c_unescape()
+				_add_reference(whole, ref_file, out, line)
+				if whole.rfind(":") > 5:  # "res://logo_ja.png:ja", "res://a.tscn::1"
+					_add_reference(whole.left(whole.find(":", 6)), ref_file, out, line)
+			end = found + prefix.length()
+			while end < content.length() and not content[end] in _PATH_ENDS:
+				end += 1
+			_add_reference(content.substr(found, end - found), ref_file, out, line)
+			found = content.find(prefix, found + prefix.length())
+	var folder := ref_file.get_base_dir()
+	if ext in ["gd", "cs", "gdshader", "gdshaderinc"]:
+		var from_root := {}  # load("near.png") means the one in res://
+		var code := code_without_comments(content, "#" if ext == "gd" else "//")
+		for hit: RegExMatch in (_csharp_loads if ext == "cs" else _loads).search_all(code):
+			from_root[hit.get_start(1)] = true
+			_add_reference("res://".path_join(path_in_code(code, hit, ext == "cs")).simplify_path(), ref_file, out, line_of.call(hit.get_start(1)))
+		# preload("near.png") means the file beside the script
+		for hit: RegExMatch in _quoted_file.search_all(code) if ext != "cs" else []:
+			if not from_root.has(hit.get_start(1)):
+				_add_reference(folder.path_join(hit.get_string(1)).simplify_path(), ref_file, out, line_of.call(hit.get_start(1)))
+	elif not ext in ["tscn", "tres", "godot", "import"]:
+		# A model or a map names its pictures from its own folder.
+		for hit: RegExMatch in (_map_line if ext == "mtl" else _quoted_file).search_all(content):
+			for written: String in [hit.get_string(1), hit.get_string(1).uri_decode()]:
+				_add_reference(folder.path_join(written.replace("\\", "/")).simplify_path(), ref_file, out, line_of.call(hit.get_start(1)))
+	return out
+
+
+func _add_reference(written: String, from: String, referenced: Dictionary, line: int) -> void:
 	var path := written
 	if written.begins_with("uid://"):
 		# .tres/.tscn headers carry the file's OWN uid, which must not count as
@@ -132,7 +203,9 @@ func _add_reference(written: String, from: String, referenced: Dictionary) -> vo
 		var uid := ResourceUID.text_to_id(written)
 		path = ResourceUID.get_id_path(uid) if uid != ResourceUID.INVALID_ID and ResourceUID.has_id(uid) else ""
 	if path != from and path.begins_with("res://"):
-		referenced[path] = true
+		if not referenced.has(path):
+			referenced[path] = {}
+		referenced[path][line] = true
 
 
 func _is_binary_resource(path: String) -> bool:
@@ -219,7 +292,7 @@ func _signal_entry(node: Node, root: Node, by_node: Dictionary) -> Dictionary:
 
 ## Analyze a scene's complexity: node count, depth, types, scripts, potential issues.
 func _analyze_scene_complexity(params: Dictionary) -> Dictionary:
-	var scene_path: String = optional_string(params, "path", "")
+	var scene_path: String = normalize_project_path(optional_string(params, "path", ""))
 
 	var root: Node = null
 	if scene_path.is_empty():
@@ -329,7 +402,7 @@ func _find_script_references(params: Dictionary) -> Dictionary:
 		return result[1]
 	var query: String = result[0]
 
-	var path: String = optional_string(params, "path", "res://")
+	var path: String = folder_param(params)
 	var include_addons: bool = optional_bool(params, "include_addons", false)
 
 	var blocked := guard_folder(path)
@@ -349,48 +422,32 @@ func _find_script_references(params: Dictionary) -> Dictionary:
 		var id := ResourceLoader.get_resource_uid(query)
 		if id != ResourceUID.INVALID_ID:
 			searched.append(ResourceUID.id_to_text(id))
-	var from_root := RegEx.create_from_string(LOAD_IN_CODE)
-	var from_csharp := RegEx.create_from_string(LOAD_IN_CSHARP)
-	var beside := RegEx.create_from_string(PRELOAD_IN_CODE)
-
-	var search_extensions: Array = ["tscn", "gd", "cs", "tres", "cfg", "godot"]
-	var search_files: Array = []
-	_collect_files_by_ext(path, search_extensions, search_files, include_addons)
-
+	var search_files := _files_that_name_others(path, include_addons)
 	var references: Array = []
-	for file_path in search_files:
-		var fp: String = file_path
-		var content := _read_file_text(fp)
-		if content.is_empty():
+	for fp: String in search_files:
+		var used: Dictionary = _files_named_in(fp).get(file_itself, {}) if not file_itself.is_empty() else {}
+		if _is_binary_resource(fp):
+			if not used.is_empty():
+				references.append({"file": fp, "line": 0, "content": "(a binary file)"})
 			continue
-
-		# preload("near.gd") means the file beside the script, load() the one in
-		# res://
-		var beside_lines := {}
-		if not file_itself.is_empty() and fp.get_extension() in ["gd", "cs"]:
-			var is_gd := fp.get_extension() == "gd"
-			var code := code_without_comments(content, "#" if is_gd else "//")
-			for m: RegExMatch in (from_root if is_gd else from_csharp).search_all(code):
-				if "res://".path_join(path_in_code(code, m)).simplify_path() == file_itself:
-					beside_lines[code.count("\n", 0, m.get_start(1)) + 1] = true
-			for m: RegExMatch in beside.search_all(code) if is_gd else []:
-				if fp.get_base_dir().path_join(path_in_code(code, m)).simplify_path() == file_itself:
-					beside_lines[code.count("\n", 0, maxi(m.get_start(1), m.get_start(2))) + 1] = true
-
-		var lines := content.split("\n")
+		var content := _read_file_text(fp)
+		if content.is_empty() or (used.is_empty() and not searched.any(func(text: String) -> bool: return content.contains(text))):
+			continue
+		var is_import := fp.get_extension() == "import"
+		var in_params := not is_import
 		var line_num := 0
-		for line in lines:
+		for l: String in content.split("\n"):
 			line_num += 1
-			var l: String = line
+			in_params = in_params or l.begins_with("[params]")
 			# A scene and a resource carry their own UID in the first line.
 			var own_header := fp == file_itself and line_num == 1 and l.begins_with("[gd_")
-			var hit := not own_header and searched.any(func(text: String) -> bool: return l.contains(text))
-			hit = hit or beside_lines.has(line_num)
-			if hit:
+			var hit := in_params and not own_header and searched.any(func(text: String) -> bool: return l.contains(text))
+			if hit or line_num in used:
+				var shown := l.strip_edges()
 				references.append({
 					"file": fp,
 					"line": line_num,
-					"content": l.strip_edges(),
+					"content": shown if shown.length() <= 500 else shown.left(500) + "…",
 				})
 
 	var payload := {
@@ -413,7 +470,7 @@ func _find_script_references(params: Dictionary) -> Dictionary:
 
 ## Check for circular scene dependencies (.tscn files referencing each other).
 func _detect_circular_dependencies(params: Dictionary) -> Dictionary:
-	var path: String = optional_string(params, "path", "res://")
+	var path: String = folder_param(params)
 	var include_addons: bool = optional_bool(params, "include_addons", false)
 
 	var blocked := guard_folder(path)
@@ -536,7 +593,7 @@ func _way_to(from: String, to: String, graph: Dictionary) -> Array:
 
 ## Overall project stats: file counts, script lines, scenes, resources, autoloads, plugins.
 func _get_project_statistics(params: Dictionary) -> Dictionary:
-	var path: String = optional_string(params, "path", "res://")
+	var path: String = folder_param(params)
 	var include_addons: bool = optional_bool(params, "include_addons", false)
 
 	var blocked := guard_folder(path)

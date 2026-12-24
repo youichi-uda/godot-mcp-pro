@@ -26,7 +26,7 @@ export function registerInputMapTools(
 
   server.tool(
     "set_input_action",
-    "Create or update an input action with key/mouse/joypad bindings. Saves to project.godot and updates the runtime InputMap.",
+    "Create or update an input action with key/mouse/joypad bindings. 'events' replaces all bindings of the action, so give the ones to keep as well (get_input_actions shows them). Saves to project.godot and updates the runtime InputMap.",
     {
       action: z.string().describe("Action name (e.g. 'move_left', 'jump', 'attack')"),
       events: z.array(z.object({

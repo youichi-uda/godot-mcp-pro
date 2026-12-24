@@ -61,12 +61,13 @@ func _restore_values(object: Object, before: Dictionary) -> void:
 
 
 ## One undo step for everything that differs from _stored_values().
-func _record_changes(object: Object, before: Dictionary, action_name: String) -> void:
+func _record_changes(object: Object, before: Dictionary, action_name: String, more: Array = []) -> void:
 	var now := _stored_values(object)
 	var changes: Array = []
 	for property: String in before:
 		if now.has(property) and now[property] != before[property]:
 			changes.append({"target": object, "property": property, "old": before[property], "value": now[property]})
+	changes.append_array(more)
 	if changes.is_empty():
 		return
 	record_values_with_undo(changes, action_name)
@@ -78,12 +79,16 @@ func _record_changes(object: Object, before: Dictionary, action_name: String) ->
 		mark_current_scene_unsaved()
 
 
-func _add_child_with_undo(node: Node, parent: Node, root: Node, action_name: String) -> void:
+## cameras: those that are no longer the current one.
+func _add_child_with_undo(node: Node, parent: Node, root: Node, action_name: String, cameras: Array = []) -> void:
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action(action_name)
 	undo_redo.add_do_method(parent, "add_child", node)
 	undo_redo.add_do_method(node, "set_owner", root)
 	undo_redo.add_do_reference(node)
+	for camera: Camera3D in cameras:
+		undo_redo.add_do_property(camera, "current", false)
+		undo_redo.add_undo_property(camera, "current", true)
 	undo_redo.add_undo_method(parent, "remove_child", node)
 	undo_redo.commit_action()
 
@@ -119,6 +124,7 @@ func _add_mesh_instance(params: Dictionary) -> Dictionary:
 
 	var mesh_instance := MeshInstance3D.new()
 	mesh_instance.name = node_name
+	var in_file := Transform3D.IDENTITY
 
 	if not mesh_file.is_empty():
 		# Load .glb / .gltf / .obj
@@ -132,6 +138,7 @@ func _add_mesh_instance(params: Dictionary) -> Dictionary:
 			# For .glb/.gltf we instantiate and steal the first MeshInstance3D's mesh
 			var scene_instance: Node = (loaded as PackedScene).instantiate()
 			var found_mesh: Mesh = null
+			var found_node: Node = null
 			var mesh_count := 0
 			var search_nodes: Array[Node] = [scene_instance]
 			while not search_nodes.is_empty():
@@ -140,15 +147,23 @@ func _add_mesh_instance(params: Dictionary) -> Dictionary:
 					mesh_count += 1
 					if found_mesh == null:
 						found_mesh = (n as MeshInstance3D).mesh
+						found_node = n
 				for child in n.get_children():
 					search_nodes.append(child)
+			# Where the file puts the mesh, and how large it is there.
+			while found_node != null:
+				if found_node is Node3D:
+					in_file = (found_node as Node3D).transform * in_file
+				found_node = found_node.get_parent()
 			scene_instance.queue_free()
 			if found_mesh == null:
 				mesh_instance.queue_free()
 				return error_invalid_params("No mesh found in '%s'" % mesh_file)
 			mesh_instance.mesh = found_mesh
-			if mesh_count > 1:
-				notes.append("The file has %d meshes; only the first one is used. add_scene_instance adds the whole model." % mesh_count)
+			notes.append("%s Skeleton and animations do not come along, and the scene gets a copy of the mesh that does not follow later changes of the file. add_scene_instance adds the whole model and stays linked to it." % \
+				("Only the first of the %d meshes in the file is used." % mesh_count if mesh_count > 1 else "Only the mesh is used."))
+			if not in_file.is_equal_approx(Transform3D.IDENTITY):
+				notes.append("The place, rotation and size that the mesh has in the file are kept; position, rotation and scale come on top.")
 		else:
 			mesh_instance.queue_free()
 			return error_invalid_params("'%s' is not a Mesh or PackedScene" % mesh_file)
@@ -187,6 +202,8 @@ func _add_mesh_instance(params: Dictionary) -> Dictionary:
 	mesh_instance.position = position
 	mesh_instance.rotation_degrees = rotation_deg
 	mesh_instance.scale = scale_vec
+	if not in_file.is_equal_approx(Transform3D.IDENTITY):
+		mesh_instance.transform = mesh_instance.transform * in_file
 
 	_add_child_with_undo(mesh_instance, parent, root, "MCP: Add MeshInstance3D")
 
@@ -696,6 +713,20 @@ func _setup_environment(params: Dictionary) -> Dictionary:
 		if not unsaved.is_empty():
 			return unsaved
 	var is_existing := world_env != null
+	var without_effect: Array[String] = []
+	if not is_existing and parent.get_viewport() != null:
+		# Godot uses only the first one of a world that has an environment. The new one
+		# becomes the last child of its parent.
+		var world := parent.get_viewport().find_world_3d()
+		for other: WorldEnvironment in root.find_children("*", "WorldEnvironment", true, false) + ([root] if root is WorldEnvironment else []):
+			if other.environment != null and other.get_viewport() != null and other.get_viewport().find_world_3d() == world:
+				if other != parent and not parent.is_ancestor_of(other) and other.is_greater_than(parent):
+					without_effect.append(str(root.get_path_to(other)))
+					continue
+				var way := "Pass node_path '%s' to change that one, or delete it first." % root.get_path_to(other)
+				if other.owner != null and not is_saved_with_scene(other):
+					way = "It belongs to the instanced scene '%s'. Open that and change it there, or give a parent_path that stands before '%s' in the scene tree: the new one is then the first." % [other.owner.scene_file_path, root.get_path_to(other.owner)]
+				return error_conflict("Nothing was added. The scene already has the WorldEnvironment '%s', and only the first one has an effect." % root.get_path_to(other), {"suggestion": way})
 	var env: Environment = world_env.environment if is_existing else null
 	var has_own_env := env != null
 	if env == null:
@@ -788,6 +819,8 @@ func _setup_environment(params: Dictionary) -> Dictionary:
 		"features": features,
 		"is_existing": is_existing,
 	}
+	if not without_effect.is_empty():
+		notes.append("Only the first WorldEnvironment in the scene tree has an effect. That is the new one now, and no longer: %s." % ", ".join(without_effect))
 	if not notes.is_empty():
 		out["notes"] = notes
 	return success(out)
@@ -907,12 +940,22 @@ func _setup_camera_3d(params: Dictionary) -> Dictionary:
 	if environment != null:
 		camera.environment = environment
 
+	# With two current ones the game shows the one that comes last in the tree.
+	var others: Array = []
+	if camera.current and params.has("current"):
+		var viewport := camera.get_viewport() if is_existing else parent.get_viewport()
+		for other: Camera3D in root.find_children("*", "Camera3D", true, false) + ([root] if root is Camera3D else []):
+			if other != camera and other.current and other.get_viewport() == viewport:
+				others.append(other)
 	if is_existing:
-		_record_changes(camera, before, "MCP: Change Camera3D")
-	if not is_existing:
-		_add_child_with_undo(camera, parent, root, "MCP: Add Camera3D")
+		for other: Camera3D in others:
+			other.current = false
+		_record_changes(camera, before, "MCP: Change Camera3D", others.map(func(other: Camera3D) -> Dictionary:
+			return {"target": other, "property": "current", "old": true, "value": false}))
+	else:
+		_add_child_with_undo(camera, parent, root, "MCP: Add Camera3D", others)
 
-	return success({
+	var out := {
 		"node_path": str(root.get_path_to(camera)),
 		"name": str(camera.name),
 		"projection": ["perspective", "orthogonal", "frustum"][camera.projection],
@@ -920,7 +963,13 @@ func _setup_camera_3d(params: Dictionary) -> Dictionary:
 		"current": camera.current,
 		"position": str(camera.position),
 		"is_existing": is_existing,
-	})
+	}
+	if not others.is_empty():
+		out["current_removed_from"] = others.map(func(other: Camera3D) -> String: return str(root.get_path_to(other)))
+		var inside := others.filter(func(other: Camera3D) -> bool: return other.owner != root and other != root and not root.is_editable_instance(other.owner))
+		if not inside.is_empty():
+			out["warning"] = "%s is part of an instanced scene, where this change is not saved: turn current off in that scene." % ", ".join(PackedStringArray(inside.map(func(other: Camera3D) -> String: return str(root.get_path_to(other)))))
+	return success(out)
 
 
 const _PROJECTIONS := {

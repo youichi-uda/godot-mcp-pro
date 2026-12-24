@@ -5,6 +5,8 @@ export interface JsonRpcRequest {
   method: string;
   params: Record<string, unknown>;
   id: string;
+  /** Which client asks, when one server works for several. The editor keeps apart in which scene each one works. */
+  client?: string;
 }
 
 export interface JsonRpcResponse {

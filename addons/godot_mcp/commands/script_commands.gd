@@ -38,7 +38,7 @@ func _guard_script_file_path(path: String, operation: String) -> Dictionary:
 
 
 func _list_scripts(params: Dictionary) -> Dictionary:
-	var path: String = optional_string(params, "path", "res://")
+	var path: String = normalize_project_path(optional_string(params, "path", "res://"))
 	var recursive: bool = optional_bool(params, "recursive", true)
 	var blocked := guard_folder(path)
 	if not blocked.is_empty():
@@ -299,6 +299,11 @@ func _edit_script(params: Dictionary) -> Dictionary:
 	if write_result.has("inserted_at_line"):
 		payload["inserted_at_line"] = write_result["inserted_at_line"]
 		payload["note"] = "The file has only %d lines: the text was put at its end." % write_result["inserted_at_line"]
+	if write_result.has("replaced_lines"):
+		payload["replaced_lines"] = write_result["replaced_lines"]
+	if write_result.get("lines_moved_by", 0) != 0:
+		payload["lines_moved_by"] = write_result["lines_moved_by"]
+		payload["line_numbers"] = "The lines below this edit have other numbers now: add lines_moved_by to those you read before, or read the file again."
 	var indent_warning: String = write_result.get("indent_warning", "")
 	if not indent_warning.is_empty():
 		payload["indentation_warning"] = indent_warning
@@ -351,6 +356,7 @@ func _edit_script_write(path: String, params: Dictionary) -> Dictionary:
 	var changes_made := 1
 	var places := 1
 	var inserted_at := -1
+	var replaced_lines: PackedStringArray = []
 	match way["way"]:
 		"replacements":
 			var replaced := _apply_replacements(content, params["replacements"], one_kind)
@@ -378,6 +384,7 @@ func _edit_script_write(path: String, params: Dictionary) -> Dictionary:
 
 			var new_lines := _with_line_ends(str(params["content"]), original, one_kind).split("\n")
 			var start_index := start_line - 1
+			replaced_lines = lines.slice(start_index, end_line)
 			for _i in range(end_line - start_line + 1):
 				lines.remove_at(start_index)
 			for i in range(new_lines.size()):
@@ -428,6 +435,12 @@ func _edit_script_write(path: String, params: Dictionary) -> Dictionary:
 		out["places_changed"] = places
 	if inserted_at >= 0:
 		out["inserted_at_line"] = inserted_at
+	# Line numbers come from an earlier look at the file, and after another edit they
+	# may mean other lines: the caller has to see which ones are gone.
+	if way["way"] == "range":
+		out["replaced_lines"] = replaced_lines
+	if way["way"] in ["range", "insert"]:
+		out["lines_moved_by"] = content.count("\n") - original.count("\n")
 	return success(out)
 
 
@@ -990,6 +1003,14 @@ func _validate_script(params: Dictionary) -> Dictionary:
 	if path.get_extension().to_lower() == "cs":
 		return await _validate_csharp(path, params)
 
+	var left := await read_changed_scripts(path)
+	var checked := await _validate_gdscript(path)
+	if left > 0 and checked.has("result"):
+		checked["result"]["note"] = "%d other changed scripts have not been read again yet, so this may still be about their old text. Call this again." % left
+	return checked
+
+
+func _validate_gdscript(path: String) -> Dictionary:
 	# Load the real path with the cache bypassed. Compiling an anonymous
 	# GDScript.new() copy instead would give it no resource_path, so any
 	# class_name it declares collides with the already-registered global class
@@ -1017,6 +1038,11 @@ func _validate_script(params: Dictionary) -> Dictionary:
 	# @tool scripts, autoloads, plugin code — and a perfectly valid script would
 	# be reported invalid. It still returns a parse error for broken source.
 	var err := script.reload(true)
+
+	var missing := missing_parts(path, script.source_code) if err == OK else []
+	if not missing.is_empty():
+		note_compiled(path, false, [])
+		return success({"path": path, "valid": false, "message": "The script needs files that are not there.", "parse_errors": missing.map(func(one: Dictionary) -> String: return "line %d: %s" % [one["line"], one["message"]])})
 
 	if err == OK:
 		if _broken_scripts.has(path):
@@ -1146,45 +1172,6 @@ func _collect_parse_errors(path: String, since_line: int) -> Array:
 	# That it could not be loaded is no news next to the reason.
 	var reasons := found.filter(func(line: String) -> bool: return not line.contains("Failed to load script"))
 	return reasons if not reasons.is_empty() else found
-
-
-func _output_lines() -> PackedStringArray:
-	var rtl := _output_label()
-	return rtl.get_parsed_text().split("\n") if rtl != null else PackedStringArray()
-
-
-func _output_label() -> RichTextLabel:
-	var base: Control = get_editor().get_base_control()
-	if base == null:
-		return null
-	# By class: the node is only named "Output" in newer versions of Godot.
-	for panel in base.find_children("*", "EditorLog", true, false):
-		return _find_rtl_node(panel)
-	return null
-
-
-## Index where the next appended line will land. Output entries end with a
-## newline, so split() leaves a trailing empty element — counting elements
-## would point one past the new line and skip it.
-func _output_line_count() -> int:
-	var rtl := _output_label()
-	if rtl == null:
-		return 0
-	var text := rtl.get_parsed_text()
-	var count := text.split("\n").size()
-	if text.ends_with("\n"):
-		count -= 1
-	return maxi(0, count)
-
-
-func _find_rtl_node(node: Node) -> RichTextLabel:
-	if node is RichTextLabel:
-		return node
-	for child in node.get_children():
-		var found := _find_rtl_node(child)
-		if found:
-			return found
-	return null
 
 
 func _get_open_scripts(_params: Dictionary) -> Dictionary:

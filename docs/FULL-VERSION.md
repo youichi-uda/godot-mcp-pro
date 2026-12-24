@@ -31,9 +31,9 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 - **Editor Integration**: Works through Godot's editor API, scene tree and undo history
 - **JSON-RPC 2.0**: Standard protocol with proper error codes and suggestions
 
-**Platforms:** 1.28.0 was tested with Godot on Windows 11, macOS (Apple silicon) and Linux (Ubuntu 22.04). See [INSTALL.md](../INSTALL.md#tested-on).
+**Platforms:** 1.30.0 was tested with Godot on Windows 11, macOS (Apple silicon) and Linux (Ubuntu 22.04). See [INSTALL.md](../INSTALL.md#tested-on).
 
-**Godot versions:** 4.4 or later. 1.28.0 was tested with 4.4.1, 4.5.1, 4.6.2, 4.7.2 and **4.8 stable** (the regression run on each, on Linux; 4.4.1 and 4.8 on Windows and macOS too). C# was tested on Godot .NET 4.4.1 and 4.8, on Windows 11. A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
+**Godot versions:** 4.4 or later. 1.30.0 was tested with 4.4.1 and **4.8 stable** (the regression run on Linux, Windows and macOS), and with 4.5.1, 4.6.2 and 4.7.2 (the tests of scenes, nodes and files, on Linux). C# was tested on Godot .NET 4.4.1 and 4.8, on Windows 11. A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
 
 ## What's in this repo
 
@@ -65,7 +65,7 @@ The setup installs and enables the plugin, adds the server to the configuration 
 
 A recording runs with a fixed time step and random seed. In our tests the positions came out the same. Recordings are files in `res://.godot_mcp/repros/<name>` and can be replayed later.
 
-**What a replay cannot repeat:** `randomize()`, a `RandomNumberGenerator` with its own seed, the real time of day, threads, sound timing, saves in `user://`, and network play. A game that depends on them may take another path; the result then says so where it can tell (`divergence`, `inconclusive`).
+**What a replay cannot repeat:** `randomize()`, a `RandomNumberGenerator` with its own seed, the real time of day, threads, sound timing, and network play. A game that depends on them may take another path; the result then says so where it can tell (`divergence`, `inconclusive`). Saves in `user://` are replayed from a copy made when the recording began.
 
 ## Broken references
 
@@ -96,7 +96,7 @@ The plugin makes a checkpoint by itself as soon as it has copied your project af
 
 - **Code** gives the AI three tools instead of 209: `godot_search` finds tools and their parameters, `godot_run` runs JavaScript that calls them, `godot_inspect` does the same with tools that change nothing. All 209 tools stay available. Your AI reads about 5,000 characters at the start (definitions and instructions) instead of about 220,000.
 - **Lite** has the project, scene, node, script, editor, input, runtime and input map tools.
-- **3D** has the Lite tools plus physics, AnimationTree and navigation, without `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `show_editor_dock`, `clear_editor_selection`, `reload_plugin` and `build_csharp`.
+- **3D** has the Lite tools plus physics, AnimationTree and navigation, without `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `show_editor_dock`, `clear_editor_selection`, `reload_plugin`, `build_csharp`, `reload_scene_from_path` and `run_smoke_test`.
 - **Minimal** has 35: project info, scenes, nodes, scripts, editor errors, input and a look into the running game.
 
 Bug recording, broken references, checkpoints, animation, audio, shaders and the other groups are in Full and Code.
@@ -499,7 +499,7 @@ Godot MCP Pro works in a Godot .NET editor with C# scripts (v1.22.0+):
 - Needs the .NET SDK: 8.0+ for Godot 4.4 to 4.7, 10.0+ for Godot 4.8 (its packages target `net10.0`). `dotnet` is looked up in its usual install folders and on PATH; pass `dotnet_path` otherwise.
 - GDScript-only: `lint_gdscript` (on a `.cs` file it points to `validate_script` / `build_csharp`), `run_gut_tests` (GUT), and the code of `execute_editor_script` / `execute_game_script`.
 
-**Verified:** Windows 11, headless Godot .NET editor 4.4.1 and 4.8 stable with v1.28.0, 4.7.2 with v1.26.0 (`addon_tests/live_csharp.mjs`: create, edit, build errors, attach, `play_scene`, then reading and writing a C# property, calling a C# method and receiving a C# signal in the running game); a standard (non-.NET) 4.7.2 or 4.8 editor answers C# requests with a clear error, and an SDK too old for the Godot version (e.g. .NET 9 with Godot 4.8) is named with the version to install.
+**Verified:** Windows 11, headless Godot .NET editor 4.4.1 and 4.8 stable with v1.30.0, 4.7.2 with v1.26.0 (`addon_tests/live_csharp.mjs`: create, edit, build errors, attach, `play_scene`, then reading and writing a C# property, calling a C# method and receiving a C# signal in the running game); a standard (non-.NET) 4.7.2 or 4.8 editor answers C# requests with a clear error, and an SDK too old for the Godot version (e.g. .NET 9 with Godot 4.8) is named with the version to install.
 
 **Not verified (未確認):** macOS and Linux; Godot 4.5 and 4.6 .NET; a GUI editor; exporting C# projects; Android/iOS with C#; `[GlobalClass]` C# types as `add_node` types; C# projects with several `.csproj` files.
 

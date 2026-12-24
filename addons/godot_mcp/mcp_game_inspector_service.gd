@@ -4,6 +4,7 @@ extends Node
 
 const CodeLines := preload("res://addons/godot_mcp/utils/code_lines.gd")
 const RequestOwner := preload("res://addons/godot_mcp/utils/request_owner.gd")
+const Pictures := preload("res://addons/godot_mcp/utils/pictures.gd")
 
 const REQUEST_PATH := "user://mcp_game_request"
 const RESPONSE_PATH := "user://mcp_game_response"
@@ -18,7 +19,8 @@ var _pending_command: bool = false  # Crash recovery flag
 ## yet and that is not a crash. Unix time until which the crash recovery
 ## leaves it alone: the request's own deadline, so code that dies inside an
 ## await is still reported once the editor has stopped waiting anyway.
-var _awaiting_script_until: float = 0.0
+## The scripts that still run: request id -> [until when the editor waits, their node].
+var _scripts: Dictionary = {}
 var _request_id: String = ""  # Echoed back so the editor can correlate replies
 ## pid of the editor that sent the current request, echoed in the response.
 var _request_editor_pid := 0
@@ -119,8 +121,21 @@ func _ready() -> void:
 
 func _process(_delta: float) -> void:
 	# Crash recovery: if a command was in progress but never wrote a response
-	if _pending_command and not FileAccess.file_exists(REQUEST_PATH) and not FileAccess.file_exists(RESPONSE_PATH) \
-			and Time.get_unix_time_from_system() >= _awaiting_script_until:
+	if _pending_command and _scripts.has(_request_id):
+		# It awaits something: it did not crash. The code cannot be stopped from here.
+		if FileAccess.file_exists(REQUEST_PATH) and (not is_instance_valid(_scripts[_request_id][1]) or Time.get_unix_time_from_system() >= float(_scripts[_request_id][0])):
+			# The editor gave up on it and asks for something else: an answer now
+			# would be taken for the answer to that.
+			_pending_command = false
+			_state = State.IDLE
+		elif not is_instance_valid(_scripts[_request_id][1]):
+			_scripts.erase(_request_id)
+			_state = State.IDLE
+			_write_response({"error": "The code was cut off at an await: its node was freed with the scene that was running (did it change the scene?). What it did until then stays done, the rest was not run"})
+		elif Time.get_unix_time_from_system() >= float(_scripts[_request_id][0]):
+			_write_response({"error": "The code did not finish in time. It was NOT stopped: it still runs in the game, or waits for something that has not happened yet, and what comes after its await will still be done. Do not send the same code again now, it would run twice. Look at the game's state first; for code that takes longer give a longer timeout_sec (up to 120)"})
+			_state = State.IDLE
+	elif _pending_command and not FileAccess.file_exists(REQUEST_PATH) and not FileAccess.file_exists(RESPONSE_PATH):
 		push_warning("[MCP] Recovered from crashed command — writing error response")
 		_pending_command = false
 		_state = State.IDLE
@@ -490,6 +505,7 @@ func _capture_one_frame() -> void:
 	if _capture_half_res:
 		var new_size := image.get_size() / 2
 		image.resize(new_size.x, new_size.y, Image.INTERPOLATE_BILINEAR)
+	image = Pictures.as_shown(image, viewport)
 
 	if _capture_folder.is_empty():
 		_captured_images.append(Marshalls.raw_to_base64(image.save_png_to_buffer()))
@@ -668,7 +684,7 @@ func _cmd_watch_signals(params: Dictionary) -> void:
 			var cb := _make_signal_callback(node_path_str, sig_name, arg_count)
 			if cb.is_valid() and not node.is_connected(sig_name, cb):
 				node.connect(sig_name, cb)
-				_watch_connections.append({"node": node, "signal": sig_name, "callable": cb})
+				_watch_connections.append({"node": node, "path": node_path_str, "signal": sig_name, "callable": cb})
 				connected_count += 1
 		if connected_count == before:
 			_watch_warnings.append("%s has no signal that matches signal_filter" % node_path_str)
@@ -731,17 +747,22 @@ func _process_watch_signals() -> void:
 
 
 func _finish_watch_signals() -> void:
+	_state = State.IDLE
 	# Disconnect all watchers
 	for conn: Dictionary in _watch_connections:
-		var node: Node = conn["node"] as Node
-		if is_instance_valid(node):
+		# A node that was freed meanwhile cannot be cast, not even to look at it.
+		var node: Variant = conn["node"]
+		if not is_instance_valid(node):
+			var gone := "%s was removed from the game while it was watched" % conn["path"]
+			if not gone in _watch_warnings:
+				_watch_warnings.append(gone)
+		else:
 			var sig_name: String = conn["signal"]
 			var cb: Callable = conn["callable"]
 			if node.is_connected(sig_name, cb):
 				node.disconnect(sig_name, cb)
 	_watch_connections.clear()
 
-	_state = State.IDLE
 	var response := {
 		"node_paths": _watch_nodes,
 		"signal_filter": _watch_signal_filter,
@@ -921,14 +942,18 @@ func _cmd_execute_script(params: Dictionary) -> void:
 	var output: Variant = null
 	var request_id := _request_id
 	var expires: Variant = params.get("_mcp_expires_unix")
-	_awaiting_script_until = float(expires) if (expires is float or expires is int) else Time.get_unix_time_from_system() + 10.0
+	for id: String in _scripts.keys():
+		if not is_instance_valid(_scripts[id][1]):
+			_scripts.erase(id)
+	var earlier := _scripts.size()
+	_scripts[request_id] = [float(expires) if (expires is float or expires is int) else Time.get_unix_time_from_system() + 10.0, temp_node]
 	if temp_node.has_method("_mcp_run"):
 		output = await temp_node._mcp_run()
-	_awaiting_script_until = 0.0
+	_scripts.erase(request_id)
 
-	# Another request arrived while the code awaited (the editor gave up on
-	# this one): answering now would hand this result to that request.
-	if _request_id != request_id:
+	# The editor was told that this one takes too long, and maybe another request
+	# arrived: answering now would hand this result to that request.
+	if _request_id != request_id or not _pending_command:
 		if is_instance_valid(temp_node):
 			temp_node.queue_free()
 		return
@@ -942,6 +967,8 @@ func _cmd_execute_script(params: Dictionary) -> void:
 	# Code without a `return` gives its own output back: nothing new.
 	if not (output is Array and is_same(output, mcp_output)):
 		answer["return_value"] = str(output) if output != null else null
+	if earlier > 0:
+		answer["note"] = "%d earlier call%s of execute_game_script had not finished when this one started, so both may have changed the game." % [earlier, "" if earlier == 1 else "s"]
 	_write_response(answer)
 
 
@@ -1122,33 +1149,34 @@ func _cmd_find_ui_elements(params: Dictionary) -> void:
 func _find_ui_recursive(node: Node, type_filter: String, results: Array) -> void:
 	if node is Control and node.is_visible_in_tree():
 		var ctrl: Control = node
+		var written := ""
 		var entry: Dictionary = {}
 		var include := false
 
 		if ctrl is OptionButton:
 			var ob: OptionButton = ctrl
 			entry["type"] = "OptionButton"
-			entry["text"] = ob.text
+			written = ob.text
 			entry["disabled"] = ob.disabled
 			entry["selected"] = ob.selected
 			include = true
 		elif ctrl is CheckBox:
 			var cb: CheckBox = ctrl
 			entry["type"] = "CheckBox"
-			entry["text"] = cb.text
+			written = cb.text
 			entry["disabled"] = cb.disabled
 			entry["checked"] = cb.button_pressed
 			include = true
 		elif ctrl is Button:
 			var btn: Button = ctrl
 			entry["type"] = "Button"
-			entry["text"] = btn.text
+			written = btn.text
 			entry["disabled"] = btn.disabled
 			include = true
 		elif ctrl is Label:
 			var lbl: Label = ctrl
 			entry["type"] = "Label"
-			entry["text"] = lbl.text
+			written = lbl.text
 			include = true
 		elif ctrl is RichTextLabel:
 			entry["type"] = "RichTextLabel"
@@ -1157,8 +1185,10 @@ func _find_ui_recursive(node: Node, type_filter: String, results: Array) -> void
 		elif ctrl is LineEdit:
 			var le: LineEdit = ctrl
 			entry["type"] = "LineEdit"
-			entry["text"] = le.text
-			entry["placeholder"] = le.placeholder_text
+			entry["text"] = le.secret_character.left(1).repeat(le.text.length()) if le.secret else le.text
+			if le.secret:
+				entry["secret"] = true
+			entry["placeholder"] = _shown(le, le.placeholder_text)
 			include = true
 		elif ctrl is TextEdit:
 			var te: TextEdit = ctrl
@@ -1173,14 +1203,23 @@ func _find_ui_recursive(node: Node, type_filter: String, results: Array) -> void
 			entry["max"] = sl.max_value
 			include = true
 
+		if not written.is_empty():
+			entry["text"] = _shown(ctrl, written)
+			if entry["text"] != written:
+				entry["text_key"] = written
+		elif not entry.has("text") and not entry.has("value"):
+			entry["text"] = ""
+
 		if include:
 			if not type_filter.is_empty() and not _is_type(ctrl, type_filter):
 				pass  # Skip non-matching types
 			else:
 				# Where it is on the screen, also with a camera or a moved layer.
 				var rect := ctrl.get_global_transform_with_canvas() * Rect2(Vector2.ZERO, ctrl.size)
-				if not _is_tiny_headless(ctrl.get_viewport()) and not ctrl.get_viewport().get_visible_rect().intersects(rect):
+				var hidden_by := _why_not_seen(ctrl, rect, entry)
+				if not hidden_by.is_empty():
 					entry["on_screen"] = false
+					entry["not_seen_because"] = hidden_by
 				entry["name"] = str(ctrl.name)
 				entry["path"] = str(ctrl.get_path())
 				entry["rect"] = {
@@ -1195,8 +1234,49 @@ func _find_ui_recursive(node: Node, type_filter: String, results: Array) -> void
 				}
 				results.append(entry)
 
-	for child in node.get_children():
+	# The text and the buttons of a dialog are internal children.
+	for child in node.get_children(node is AcceptDialog):
 		_find_ui_recursive(child, type_filter, results)
+
+
+## The text as the game shows it: buttons and labels translate theirs.
+func _shown(control: Control, text: String) -> String:
+	var context: Variant = control.get("translation_context")  # Godot 4.8
+	return control.atr(text, context if context is StringName or context is String else &"")
+
+
+## "" when a player sees it. What lies in front of it is not looked at.
+func _why_not_seen(ctrl: Control, rect: Rect2, entry: Dictionary) -> String:
+	var tiny := _is_tiny_headless(ctrl.get_viewport())
+	if not tiny:
+		if not ctrl.get_viewport().get_visible_rect().intersects(rect):
+			return "outside the screen"
+		rect = rect.intersection(ctrl.get_viewport().get_visible_rect())
+	if ctrl is Label or ctrl is RichTextLabel:
+		var count: int = ctrl.get("visible_characters")
+		# The text of the entry may be cut at its end.
+		var all := (ctrl as RichTextLabel).get_parsed_text() if ctrl is RichTextLabel else str(entry["text"])
+		if count == 0 and not all.is_empty():
+			return "none of its characters is shown yet"
+		if count > 0 and count < ctrl.call("get_total_character_count"):  # a list has more in `all`
+			entry["shown_text"] = all.right(count) if ctrl.get("visible_characters_behavior") == TextServer.VC_GLYPHS_RTL else all.left(count)
+		elif all.length() > str(entry["text"]).length():
+			entry["whole_text"] = all.left(50000)  # to look in, not for the answer
+	var alpha := ctrl.self_modulate.a
+	var part: CanvasItem = ctrl
+	while part != null:
+		alpha *= part.modulate.a
+		if alpha < 0.02:
+			return "transparent" if part == ctrl else "transparent, by %s" % part.get_path()
+		if part.top_level:
+			break
+		part = part.get_parent() as CanvasItem
+		if not tiny and part is Control and (part as Control).clip_contents:
+			var frame := part.get_global_transform_with_canvas() * Rect2(Vector2.ZERO, (part as Control).size)
+			rect = rect.intersection(frame)
+			if rect.size.x < 1.0 or rect.size.y < 1.0:
+				return "cut off by %s (scrolled away?)" % part.get_path()
+	return ""
 
 
 # ── click_button_by_text ─────────────────────────────────────────────────────
@@ -1218,7 +1298,7 @@ func _cmd_click_button_by_text(params: Dictionary) -> void:
 			_write_response({"error": "No visible button found with text: '%s'. %s is hidden." % [text, hidden[0].get_path()]})
 		return
 	# "Start" is the button Start, not Restart.
-	var exact := shown.filter(func(b: Button) -> bool: return b.text.to_lower().strip_edges() == text.to_lower().strip_edges())
+	var exact := shown.filter(func(b: Button) -> bool: return text.to_lower().strip_edges() in _button_texts(b))
 	if not exact.is_empty():
 		shown.assign(exact)
 
@@ -1229,18 +1309,18 @@ func _cmd_click_button_by_text(params: Dictionary) -> void:
 		if problem.is_empty():
 			usable.append(one)
 		else:
-			problems.append("'%s' (%s) %s" % [one.text, one.get_path(), problem])
+			problems.append("'%s' (%s) %s" % [_shown(one, one.text), one.get_path(), problem])
 	if usable.is_empty():
 		_write_response({"error": "Not clicked, a player could not press it: %s" % "; ".join(problems)})
 		return
 	if usable.size() > 1:
-		var list := usable.map(func(b: Button) -> String: return "'%s' (%s) at %s" % [b.text, b.get_path(), _click_point(b)])
+		var list := usable.map(func(b: Button) -> String: return "'%s' (%s) at %s" % [_shown(b, b.text), b.get_path(), _click_point(b)])
 		_write_response({"error": "%d buttons fit '%s': %s. None was clicked. Give the whole text of one, or use simulate_mouse_click at its place." % [usable.size(), text, "; ".join(PackedStringArray(list))]})
 		return
 
 	var btn := usable[0]
 	var center := _click_point(btn)
-	var btn_text_value := btn.text
+	var btn_text_value := _shown(btn, btn.text)
 	var viewport := btn.get_viewport()
 
 	# Capture button path before clicking — the click may trigger a scene
@@ -1278,7 +1358,7 @@ func _cmd_click_button_by_text(params: Dictionary) -> void:
 
 	_write_response({
 		"clicked": true,
-		"button_text": btn.text,
+		"button_text": _shown(btn, btn.text),
 		"button_path": str(btn.get_path()),
 		"position": {"x": center.x, "y": center.y},
 	})
@@ -1287,11 +1367,15 @@ func _cmd_click_button_by_text(params: Dictionary) -> void:
 func _find_buttons(node: Node, text: String, partial: bool, shown: Array[Button], hidden: Array[Button]) -> void:
 	if node is Button:
 		var btn: Button = node
-		var btn_text := btn.text.to_lower().strip_edges()
-		if btn_text == text or (partial and btn_text.contains(text)):
+		if _button_texts(btn).any(func(one: String) -> bool: return one == text or (partial and one.contains(text))):
 			(shown if btn.is_visible_in_tree() else hidden).append(btn)
-	for child in node.get_children():
+	for child in node.get_children(node is AcceptDialog):
 		_find_buttons(child, text, partial, shown, hidden)
+
+
+## What a button says on the screen, and the key that it is translated from.
+func _button_texts(btn: Button) -> Array[String]:
+	return [_shown(btn, btn.text).to_lower().strip_edges(), btn.text.to_lower().strip_edges()]
 
 
 ## The middle of a control, in the coordinates of its viewport.
@@ -2030,6 +2114,7 @@ func _reconstruct_event(data: Dictionary) -> InputEvent:
 			event.position = _recorded_view() * _recorded_point(data, "position")
 			event.global_position = event.position
 			event.relative = _recorded_view().basis_xform(_recorded_point(data, "relative"))
+			event.screen_relative = event.relative
 			return event
 		"action":
 			var event := InputEventAction.new()

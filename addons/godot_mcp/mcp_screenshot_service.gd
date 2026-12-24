@@ -6,6 +6,7 @@ const REQUEST_PATH := "user://mcp_screenshot_request"
 const SCREENSHOT_PATH := "user://mcp_screenshot.png"
 const FIRST_FRAMES := 3
 const RequestOwner := preload("res://addons/godot_mcp/utils/request_owner.gd")
+const Pictures := preload("res://addons/godot_mcp/utils/pictures.gd")
 
 var _requests := RequestOwner.new()
 
@@ -47,4 +48,4 @@ func _take_screenshot() -> void:
 	if image == null:
 		return
 
-	image.save_png(SCREENSHOT_PATH)
+	Pictures.as_shown(image, viewport).save_png(SCREENSHOT_PATH)

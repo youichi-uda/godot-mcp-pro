@@ -109,10 +109,12 @@ export function registerSceneTools(
 
   server.tool(
     "save_scene",
-    "Save the currently edited scene to disk. Refuses when another program changed the file since the editor loaded or saved it, because saving would write over that change: Scene > Reload Saved Scene in Godot takes the file (ask the user), discard_outside_changes=true keeps the editor's scene. Resource files (.tres) are not checked: when one that an open scene uses was changed outside the editor, saving any scene can write the older state back. Change them with edit_resource; one call of it after an outside change also makes the editor take over the file.",
+    "Save the currently edited scene to disk. Refuses when another program changed the file since the editor loaded or saved it, because saving would write over that change: Scene > Reload Saved Scene in Godot takes the file (ask the user), discard_outside_changes=true keeps the editor's scene. Resource files (.tres) that Godot writes along are checked, too: one that only another program changed is taken over by itself; one that was changed in the editor as well stops the save, and take_outside_changes or discard_outside_changes says which version stays.",
     {
       path: z.string().optional().describe("Optional path to save to (defaults to current scene path)"),
+      drop_shader_values: z.boolean().optional().describe("Save even if a shader of the scene does not compile, losing the values of its materials (default: false)"),
       discard_outside_changes: z.boolean().optional().describe("Save even if the file was changed outside the editor, losing that change (default: false)"),
+      take_outside_changes: z.boolean().optional().describe("For .tres files that were changed both outside and in the editor: take the file and lose the change in the editor (default: false)"),
     },
     async (params) => {
       try {

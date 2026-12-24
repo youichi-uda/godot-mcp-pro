@@ -98,6 +98,7 @@ interface Editor {
 
 /** What one AI client was told. Over HTTP several of them share the connection. */
 interface Caller {
+  id: string; // tells the editor which client a command comes from
   last: Editor | null; // what it was last told about, or where its last command went
   // Another one took its place. `held`: nothing may be sent for this client
   // before an answer with the text has reached it (`said`).
@@ -108,7 +109,7 @@ interface Caller {
   mentioned: string[]; // other projects that an answer has named
 }
 
-const newCaller = (): Caller => ({ last: null, switched: null, running: 0, counts: false, lost: false, mentioned: [] });
+const newCaller = (): Caller => ({ id: randomUUID(), last: null, switched: null, running: 0, counts: false, lost: false, mentioned: [] });
 
 const told = (e: Editor) => (e.name ? `"${e.name}" (${e.project})` : e.project || "an unknown project");
 
@@ -741,16 +742,17 @@ export class GodotConnection {
     if (meant && !sameProject(meant.project!, caller.last!.project!)) {
       throw new GodotConnectionError(`This command was meant for ${told(meant)}, but the editor that is connected now has ${told(caller.last!)}. Nothing was sent to it.`);
     }
-    return this.request(this.client!, method, params, timeoutMs + checkpointTimeMs(method));
+    return this.request(this.client!, method, params, timeoutMs + checkpointTimeMs(method), caller.id);
   }
 
-  private async request(ws: WebSocket, method: string, params: Record<string, unknown>, timeoutMs: number): Promise<unknown> {
+  private async request(ws: WebSocket, method: string, params: Record<string, unknown>, timeoutMs: number, client?: string): Promise<unknown> {
     const id = randomUUID();
     const request: JsonRpcRequest = {
       jsonrpc: "2.0",
       method,
       params,
       id,
+      client,
     };
 
     // Serialize before registering the request, so a payload that cannot be

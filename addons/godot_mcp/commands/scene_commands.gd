@@ -40,9 +40,33 @@ func _ready() -> void:
 	# plugin switched off, the scenes may have been saved without it.
 	if not _plugin_reloads:
 		_scene_files.clear()
-	editor_plugin.connect("scene_changed", func(_root: Node) -> void: note_open_scenes())
+		_noted_scenes = false
+		ResourceFiles.forget_all()
+	editor_plugin.connect("scene_changed", func(_root: Node) -> void:
+		note_open_scenes()
+		keep_unsaved_mark.call_deferred())
 	editor_plugin.connect("scene_closed", func(path: String) -> void: _scene_files.erase(normalize_project_path(path)))
 	editor_plugin.connect("scene_saved", _on_scene_saved)
+	var files := EditorInterface.get_resource_filesystem()
+	files.filesystem_changed.connect(_on_files_changed)
+	# Godot has read these again. Before anything else happens to them:
+	files.resources_reload.connect(func(_paths: PackedStringArray) -> void: _look_at_files.call_deferred())
+	# With a scene Godot writes the resources after this signal.
+	editor_plugin.connect("scene_saved", func(_path: String) -> void: _look_at_files.call_deferred())
+	editor_plugin.connect("resource_saved", func(_resource: Resource) -> void: _look_at_files.call_deferred())
+
+
+## Not files_changed() itself, and no lambda: only the connection to a function of
+## this node goes with it when the plugin is switched off.
+func _on_files_changed() -> void:
+	ResourceFiles.files_changed()
+
+
+## Not look() itself with call_deferred(): Godot also makes such calls when it
+## closes, after the editor is gone, and that is a crash. This one goes with its node.
+func _look_at_files() -> void:
+	if is_inside_tree():
+		ResourceFiles.look(false)
 
 
 ## Godot also announces a save that failed. Then the file is as it was before,
@@ -55,11 +79,14 @@ func _on_scene_saved(scene_path: String) -> void:
 			return
 		file.close()
 	_note_scene_file(path)
+	_note_saved(path)
 
 
 func _process(_delta: float) -> void:
 	if editor_plugin != null:
 		note_open_scenes()
+		keep_unsaved_mark()
+		ResourceFiles.look_on()
 
 
 func _get_scene_tree(params: Dictionary) -> Dictionary:
@@ -393,6 +420,10 @@ func _play_scene(params: Dictionary) -> Dictionary:
 	if not problem.is_empty():
 		return error(-32000, problem)
 
+	var blocked := guard_save_before_play()
+	if not blocked.is_empty():
+		return blocked
+
 	# Playing while a game runs restarts it synchronously, so the plugin never
 	# sees a stop. End the old session here: invalidate waiting writers and
 	# remove the input/requests it left unread.
@@ -445,10 +476,13 @@ func _save_scene(params: Dictionary) -> Dictionary:
 	# Saving shows a progress dialog; leave the message-queue flush first (see
 	# leave_message_queue_flush). Done before any check so the state checked
 	# is the state saved.
+	var meant := get_edited_root()
 	await leave_message_queue_flush()
 	var root := get_edited_root()
 	if root == null:
 		return error_no_scene()
+	if root != meant:
+		return error_conflict("Nothing was saved: another scene came to the front at this moment (%s)." % (root.scene_file_path if not root.scene_file_path.is_empty() else "one that was never saved"), {"suggestion": "Send save_scene on its own, after the answer to open_scene. To save another scene than this one, call open_scene for it first."})
 
 	var path: String = optional_string(params, "path", "")
 	if path.is_empty():
@@ -485,6 +519,13 @@ func _save_scene(params: Dictionary) -> Dictionary:
 	var changed_outside := scenes_changed_outside(written)
 	if not changed_outside.is_empty() and not optional_bool(params, "discard_outside_changes", false):
 		return error_changed_outside(changed_outside)
+	var front := normalize_project_path(root.scene_file_path) if not root.scene_file_path.is_empty() else ""
+	var values := guard_shader_values(params, written + [front])
+	if not values.is_empty():
+		return values
+	var files := guard_resource_files(params)
+	if files.has("error"):
+		return files
 
 	# The editor reports OK also when it did not save: see _was_saved().
 	var md5 := FileAccess.get_md5(normalized_path) if existed else ""
@@ -509,6 +550,7 @@ func _save_scene(params: Dictionary) -> Dictionary:
 		EditorInterface.save_scene()
 		save_method = "EditorInterface.save_scene"
 	editor_plugin.disconnect("scene_saved", on_saved)
+	ResourceFiles.note_saved()
 	# If saving stopped a running game, end its session (see handle_implicit_stop).
 	handle_implicit_stop(was_playing)
 	var dialogs := _blocking_dialogs().filter(func(dialog: Dictionary) -> bool: return dialog not in earlier_dialogs)
@@ -523,12 +565,15 @@ func _save_scene(params: Dictionary) -> Dictionary:
 		return error(-32000, message, {"path": normalized_path, "dialogs": dialogs, "suggestion": "See get_editor_errors. A scene that contains itself cannot be saved, and neither can a file that another program holds open."})
 
 	_failed_scene_saves.erase(normalized_path)
+	shader_values_saved([front])
 	var payload := {"path": normalized_path, "saved": true, "method": save_method}
 	if replaced:
 		payload["replaced"] = true
 		payload["note"] = "Another scene was at this path; it was replaced."
 	elif not changed_outside.is_empty():
 		payload["note"] = "Changes that were made to these files outside the editor were written over: %s" % ", ".join(changed_outside)
+	if files.has("note"):
+		payload["note"] = " ".join(PackedStringArray([payload.get("note", ""), files["note"]])).strip_edges()
 	return success(payload)
 
 

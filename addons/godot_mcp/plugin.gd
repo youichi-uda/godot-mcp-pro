@@ -33,6 +33,7 @@ var status_panel: Control
 # goes through the legacy add_control_to_bottom_panel path instead.
 var _status_dock: Control
 var auto_dismiss_dialogs: bool = false
+var auto_dismiss_until_ms: int = 0
 # True inside a headless child editor started by MCP itself (export_patch_pck
 # runs `godot --headless --export-patch`, which loads editor plugins). There
 # the plugin must stay completely inert: connecting to the MCP server ports
@@ -388,6 +389,9 @@ func _process(delta: float) -> void:
 
 	# Periodically check for blocking editor dialogs (only when enabled by AI)
 	if auto_dismiss_dialogs:
+		# Forgotten, or the AI is gone: the dialogs are the person's again.
+		if Time.get_ticks_msec() > auto_dismiss_until_ms or websocket_server.get_client_count() == 0:
+			auto_dismiss_dialogs = false
 		_dialog_check_timer += delta
 		if _dialog_check_timer >= _DIALOG_CHECK_INTERVAL:
 			_dialog_check_timer = 0.0
@@ -449,21 +453,9 @@ func _find_and_dismiss_dialogs(node: Node) -> void:
 		# A question that only the user may answer (the History tab of the panel).
 		if dialog.has_meta("mcp_ask_user"):
 			return
-		# Get dialog title/text for logging
-		var title := dialog.title
-		var text := dialog.dialog_text
-		# The "Error loading" dependency dialog is the exception to "accept":
-		# its OK button is "Open Anyway", which opens the broken scene and makes
-		# it the edited scene, so later commands would land in the wrong scene.
-		# It appears whenever a scene with a missing dependency is loaded, even
-		# by a read-only tool. Close it instead.
-		if dialog.is_class("DependencyErrorDialog"):
-			dialog.hide()
-			push_warning("[MCP] Auto-closed dependency error dialog without opening the scene: '%s'" % title)
-			return
-		# Accept the dialog (presses OK / confirms)
-		dialog.get_ok_button().emit_signal("pressed")
-		push_warning("[MCP] Auto-dismissed editor dialog: '%s' — %s" % [title, text])
+		var commands: Node = preload("res://addons/godot_mcp/commands/editor_commands.gd").new()
+		commands.answer_dialog(dialog)
+		commands.free()
 		return  # One dialog per check cycle to avoid side effects
 
 	for child in node.get_children():

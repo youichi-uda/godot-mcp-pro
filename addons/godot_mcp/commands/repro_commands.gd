@@ -29,6 +29,12 @@ const SOURCE_EXTENSIONS := ["gd", "cs", "tscn", "scn", "tres", "res", "gdshader"
 static var _recording := ""
 static var _busy := false
 static var _request_counter := 0
+static var _can_isolate := false  # a user:// folder in another place was seen to work
+
+const _HOME_ROOT := "res://.godot_mcp/smoke"
+## The copy of user:// that belongs to a recording; more than this is not copied.
+const USER_COPY_BYTES := 200 * 1024 * 1024
+const _USER_SKIPPED := ["logs", "shader_cache", "vulkan", "objectdb_snapshots"]
 
 
 func _init() -> void:
@@ -82,6 +88,9 @@ func _repro_record(params: Dictionary) -> Dictionary:
 	var problem := MainLoopCheck.play_problem(self)
 	if not problem.is_empty():
 		return error(-32000, problem)
+	var blocked := guard_save_before_play()
+	if not blocked.is_empty():
+		return blocked
 
 	var dir := ROOT.path_join(repro_name)
 	# Left when an earlier overwrite could not put the old recording back.
@@ -117,6 +126,13 @@ func _start_recording(params: Dictionary, repro_name: String, dir: String, scene
 
 	if EditorInterface.is_playing_scene():
 		await _stop_game()
+		# Another program had time to change something.
+		var blocked := guard_save_before_play()
+		if not blocked.is_empty():
+			return blocked
+
+	# A replay begins with the saves that the recording began with.
+	var not_copied := _copy_user_files(get_game_user_dir(), ProjectSettings.globalize_path(dir.path_join("user")))
 
 	# Playing saves the open scenes and scripts first, so list the files after.
 	var request := {
@@ -158,6 +174,8 @@ func _start_recording(params: Dictionary, repro_name: String, dir: String, scene
 		"fail_on_errors": optional_bool(params, "fail_on_errors", true),
 		"files": _project_files(),
 	}
+	if not not_copied.is_empty():
+		meta["user_files_left_out"] = not_copied.slice(0, 20)
 	_save_meta(dir, meta)
 	_recording = repro_name
 	return success({
@@ -390,6 +408,9 @@ func _repro_replay(params: Dictionary) -> Dictionary:
 	elif changed.is_empty():
 		verdict = "inconclusive"
 		why = "It passed without any change to the project: the bug does not happen every time."
+	elif not (run["other_files"] as Array).is_empty():
+		verdict = "inconclusive"
+		why = "Everything holds, but the game began with other files in user:// (saves, settings) than when it was recorded, so the bug may only have lost its cause. Put those files back, or undo the fix and replay with new_baseline: true to see whether the bug still happens with the files that are there now."
 	else:
 		verdict = "passes"
 		why = "The input that led to the failure now runs through without it."
@@ -412,6 +433,12 @@ func _repro_replay(params: Dictionary) -> Dictionary:
 ## Plays the recording in a process of its own. The result describes the run:
 ## failed, complete, checks, errors, first_failure, shots ...; or {"error": …}.
 func _run_replay(meta: Dictionary, dir: String, params: Dictionary, as_baseline: bool) -> Dictionary:
+	var alone := false
+	if not optional_bool(params, "use_saves", false):
+		var refused := await _isolation_problem()
+		if not refused.is_empty():
+			return {"error": refused}  # before anything of an earlier run is removed
+		alone = true
 	var run_dir := dir.path_join("baseline") if as_baseline else dir.path_join("runs/%s" % Time.get_datetime_string_from_system(true).replace(":", "").replace("-", ""))
 	_remove_tree(run_dir)
 	if DirAccess.make_dir_recursive_absolute(run_dir) != OK:
@@ -445,6 +472,21 @@ func _run_replay(meta: Dictionary, dir: String, params: Dictionary, as_baseline:
 	if write_file_atomic(request_path, JSON.stringify(request)) != OK:
 		return {"error": error_internal("Cannot write %s" % request_path)}
 
+	# The game plays with a copy of its saves: what the input buys, overwrites or
+	# deletes would else happen to the developer's own, once more with each replay.
+	var env := {"GODOT_MCP_REPRO": request_path}
+	var home := _HOME_ROOT.path_join("replay")
+	var has_copy := DirAccess.dir_exists_absolute(dir.path_join("user"))
+	if alone:
+		_remove_link(_HOME_ROOT)
+		if not FileAccess.file_exists(_HOME_ROOT.path_join(".gitignore")):
+			write_file_atomic(_HOME_ROOT.path_join(".gitignore"), "*\n")
+		_empty_home(home)
+		var inside := _user_dir_in(home)
+		DirAccess.make_dir_recursive_absolute(inside)
+		_copy_user_files(ProjectSettings.globalize_path(dir.path_join("user")) if has_copy else get_game_user_dir(), inside)
+		env.merge(_home_env(ProjectSettings.globalize_path(home)))
+
 	var headless: bool = optional_bool(params, "headless", false) or DisplayServer.get_name() == "headless"
 	var args: Array = ["--fixed-fps", str(int(FPS))]
 	# The scene first, as the editor does it: the project's arguments may hold
@@ -454,9 +496,11 @@ func _run_replay(meta: Dictionary, dir: String, params: Dictionary, as_baseline:
 	var limit := _sec(end_frame) * (3.0 if speed <= 0.0 else maxf(1.5 / speed, 1.5)) + 60.0
 	var result: Dictionary = await _run_headless(
 		{"timeout_sec": optional_float(params, "timeout_sec", limit)}, args, str(meta["scene"]), _MAX_TIMEOUT_SEC, Callable(),
-		{"windowed": not headless, "env": {"GODOT_MCP_REPRO": request_path}}
+		{"windowed": not headless, "env": env}
 	)
 	DirAccess.remove_absolute(request_path)
+	if alone:
+		_empty_home(home)
 	if result.has("error"):
 		return {"error": result}
 	var payload: Dictionary = result["result"]
@@ -521,9 +565,22 @@ func _run_replay(meta: Dictionary, dir: String, params: Dictionary, as_baseline:
 	if int(end.get("uneven_frames", 0)) > 5:
 		warnings.append("The replay did not run with a fixed time step.")
 	var files_now: Dictionary = seen["start"].get("user_files", {})
-	var other_files := _differing(meta.get("user_files", {}), files_now)
+	# A new baseline is itself still judged by the one before.
+	var known: Dictionary = (meta.get("baseline", {}) as Dictionary).get("user_files", meta.get("user_files", {}))
+	var other_files := _differing(known, files_now).filter(func(file: String) -> bool:
+		# "large" is from before version 1.30: 1 MB or more, which now also have their size.
+		var now := str(files_now.get(file, ""))
+		return not (str(known.get(file)) == "large" and now.contains(" ") and now.get_slice(" ", 1).to_int() >= 1048576))
+	# Every replay begins with the whole copy. Then only the game itself can have made
+	# them different, before this was looked at: a new player id, the time of the start.
+	var same_begin: bool = alone and has_copy and (meta.get("user_files_left_out", []) as Array).is_empty()
 	if not other_files.is_empty():
-		warnings.append("Files the game can read in user:// differ from the recording, for example a save game: %s" % ", ".join(other_files.slice(0, 5)))
+		warnings.append("Files the game can read in user:// differ from the recording, for example a save game: %s. %s" % [", ".join(other_files.slice(0, 5)),
+			"This recording has no copy of them (made on another computer, or before version 1.30), so a copy of those that are there now was used." if alone and not has_copy else
+			"The game began with the same files as then and wrote these itself while it started, so this does not change the verdict." if same_begin else "Not everything there could be copied with the recording: %s. With use_saves: true the replay has the real ones, and can change them." % ", ".join((meta.get("user_files_left_out", []) as Array).slice(0, 5))])
+	run["other_files"] = [] if same_begin else other_files
+	if not alone:
+		warnings.append("use_saves: this replay read and wrote the real saves.")
 	var unsaved := _unsaved()
 	if not unsaved.is_empty():
 		warnings.append("Not saved in the editor, so not part of this replay: %s" % ", ".join(unsaved))
@@ -533,6 +590,7 @@ func _run_replay(meta: Dictionary, dir: String, params: Dictionary, as_baseline:
 	if as_baseline:
 		meta["baseline"] = {
 			"failed": run["failed"],
+			"user_files": files_now,
 			"shots": run["shots"],
 			"shot_files": run["shot_files"],
 			"failure_frame": run["first_failure"].get("f", -1),
@@ -1023,8 +1081,114 @@ func _save_meta(dir: String, meta: Dictionary) -> Error:
 
 func _write_gitignore() -> void:
 	var path := ROOT.path_join(".gitignore")
-	if not FileAccess.file_exists(path):
-		write_file_atomic(path, "*/runs/\n")
+	var text := _read_text(path) if FileAccess.file_exists(path) else ""
+	# A save can hold what should not get into a repository.
+	for line: String in ["*/runs/", "*/user/"]:
+		if not line in text.split("\n"):
+			text += ("" if text.is_empty() or text.ends_with("\n") else "\n") + line + "\n"
+	if not FileAccess.file_exists(path) or text != _read_text(path):
+		write_file_atomic(path, text)
+
+
+## Where a game whose data folder is home has its user://.
+func _user_dir_in(home: String) -> String:
+	var base := OS.get_environment("HOME") if OS.get_name() == "macOS" else OS.get_data_dir()
+	return ProjectSettings.globalize_path(home).path_join(get_game_user_dir().simplify_path().trim_prefix(base.simplify_path())).simplify_path()
+
+
+## Copies what a game may read back. Returns what was left out.
+func _copy_user_files(from: String, to: String) -> Array:
+	var left_out: Array = []
+	var room := USER_COPY_BYTES
+	DirAccess.make_dir_recursive_absolute(to)
+	var dirs: Array = [""]
+	while not dirs.is_empty():
+		var below: String = dirs.pop_back()
+		var dir := DirAccess.open(from.path_join(below))
+		if dir == null:
+			continue
+		dir.include_hidden = true
+		for one in dir.get_directories():
+			if below.is_empty() and one in _USER_SKIPPED:
+				continue
+			if dir.is_link(one):
+				left_out.append("user://" + below.path_join(one) + "/")
+			else:
+				dirs.append(below.path_join(one))
+				DirAccess.make_dir_recursive_absolute(to.path_join(below).path_join(one))
+		for one in dir.get_files():
+			if one.begins_with("mcp_") or one == ".recovery_mode_lock":
+				continue
+			var path := from.path_join(below).path_join(one)
+			var file := FileAccess.open(path, FileAccess.READ)
+			var size := file.get_length() if file != null else 0
+			file = null
+			if dir.is_link(one) or size > room or DirAccess.copy_absolute(path, to.path_join(below).path_join(one)) != OK:
+				left_out.append("user://" + below.path_join(one))
+			else:
+				room -= size
+	return left_out
+
+
+## The game must not see the developer's saves. Its autoloads run before anything
+## of this add-on does, so this is tried out with a project that has none.
+func _isolation_problem() -> Dictionary:
+	if _can_isolate:
+		return {}
+	var probe := _HOME_ROOT.path_join("probe")
+	var home := ProjectSettings.globalize_path(_HOME_ROOT.path_join("home"))
+	DirAccess.make_dir_recursive_absolute(probe)
+	DirAccess.make_dir_recursive_absolute(home)
+	write_file_atomic(probe.path_join("project.godot"), "config_version=5\n\n[application]\n\nconfig/name=\"Probe\"\n")
+	var result: Dictionary = await _run_headless({"timeout_sec": 30.0},
+		["--path", ProjectSettings.globalize_path(probe), "--script", ProjectSettings.globalize_path("res://addons/godot_mcp/utils/user_dir_probe.gd")],
+		"user:// probe", 30.0, Callable(), {"env": _home_env(home)})
+	_remove_tree(probe)
+	if result.has("error"):
+		return error(-32000, "Nothing was played: whether the game can be kept away from its real user:// folder could not be tried out (%s). Pass use_saves: true to let it read and write its saves there." % result["error"]["message"])
+	var output := str(result["result"]["output"])
+	var dir := output.get_slice("[mcp user dir] ", 1).get_slice("\n", 0).strip_edges() if output.contains("[mcp user dir] ") else ""
+	_can_isolate = _is_below(dir, home)
+	if _can_isolate:
+		return {}
+	return error(-32000, "Nothing was played: on this system the game cannot be kept away from its real user:// folder. Pass use_saves: true to let it read and write its saves there.", {"user_dir": dir, "output": output.right(600)})
+
+
+func _is_below(dir: String, parent: String) -> bool:
+	return not dir.is_empty() and dir.simplify_path().to_lower().begins_with(parent.simplify_path().to_lower())
+
+
+func _home_env(home: String) -> Dictionary:
+	match OS.get_name():
+		"Windows": return {"APPDATA": home.replace("/", "\\")}
+		"macOS": return {"HOME": home}
+	return {"XDG_DATA_HOME": home}
+
+
+## No save game of an earlier walk stays, only the shaders that Godot compiled:
+## without them a 3D game would begin every walk with seconds of compiling.
+func _empty_home(dir: String) -> void:
+	var base := OS.get_environment("HOME") if OS.get_name() == "macOS" else OS.get_data_dir()
+	var user := OS.get_user_data_dir().simplify_path().trim_prefix(base.simplify_path())
+	var kept := ProjectSettings.globalize_path(dir).path_join(user).simplify_path()
+	_empty_folder(ProjectSettings.globalize_path(dir), [kept.path_join("shader_cache"), kept.path_join("vulkan")])
+
+
+func _empty_folder(dir: String, kept: Array) -> void:
+	if _remove_link(dir):
+		return
+	var d := DirAccess.open(dir)
+	if d == null:
+		return
+	d.include_hidden = true
+	for name in d.get_files():
+		d.remove(name)
+	for name in d.get_directories():
+		if d.is_link(name):
+			d.remove(name)
+		elif not dir.path_join(name).simplify_path() in kept:
+			_empty_folder(dir.path_join(name), kept)
+			d.remove(name)  # fails, as it should, when shaders are left in it
 
 
 func _prune_runs(dir: String) -> void:

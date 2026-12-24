@@ -7,13 +7,21 @@ var checkpoints: Node
 
 var _command_handlers: Dictionary = {}  # method_name -> Callable
 var _disabled_tools: Dictionary = {}  # method_name -> true
+var _scenes := SceneInFront.new()
 
+const ToolEffects := preload("res://addons/godot_mcp/utils/tool_effects.gd")
+const ResourceFiles := preload("res://addons/godot_mcp/utils/resource_files.gd")
+const SceneInFront := preload("res://addons/godot_mcp/utils/scene_in_front.gd")
 const TOOL_CONFIG_PATH := "user://mcp_tool_config.cfg"
 
 
 func _ready() -> void:
 	_load_tool_config()
 	_register_commands()
+
+
+func forget_client(who: String) -> void:
+	_scenes.forget(who)
 
 
 func _register_commands() -> void:
@@ -66,7 +74,8 @@ func _register_commands() -> void:
 	print("[MCP] Registered %d commands" % _command_handlers.size())
 
 
-func execute(method: String, params: Dictionary) -> Dictionary:
+## who: the client that calls, so that each one has a scene of its own to work in.
+func execute(method: String, params: Dictionary, who := "") -> Dictionary:
 	if not _command_handlers.has(method):
 		return {
 			"error": {
@@ -84,15 +93,41 @@ func execute(method: String, params: Dictionary) -> Dictionary:
 			}
 		}
 
+	while _scenes.is_opening(who) and (_scenes.writes(method, params) or method in SceneInFront.READ_THE_SCENE):
+		await get_tree().process_frame
+	var elsewhere := _scenes.refuse(who, method, params)
+	if not elsewhere.is_empty():
+		return elsewhere
 	var handler: Callable = _command_handlers[method]
+	# Before anything here waits: what comes after it has to know.
+	_scenes.begin(who, method, params)
 	# Not typed as Dictionary on assignment: a handler that returns something
 	# else would raise here, aborting the coroutine so no response is ever
 	# sent and the caller waits out its whole timeout instead of being told
 	# what went wrong.
 	var ticket: Dictionary = await checkpoints.before(method, params)
 	if ticket.has("error"):
+		_scenes.after(who, method, params, {}, ticket)
 		return ticket
+	# Before every tool that changes something, not in each of them: so all of them,
+	# and every save, start from what is in the resource files now.
+	var changes := ToolEffects.of(method, params) != ToolEffects.READ
+	var taken: Array[String] = []
+	if changes:
+		taken = ResourceFiles.look(true)
+	# Once more: copies for a checkpoint take time.
+	elsewhere = _scenes.refuse(who, method, params)
+	if not elsewhere.is_empty():
+		_scenes.after(who, method, params, {}, elsewhere)
+		await checkpoints.after(ticket, elsewhere)
+		return elsewhere
+	var front := SceneInFront.in_front()
 	var result: Variant = await handler.call(params)
+	_scenes.after(who, method, params, front, result)
+	ResourceFiles.note_named(params)
+	ResourceFiles.look(false)
+	if changes and result is Dictionary and result.get("result") is Dictionary:
+		_tell_about_files(result["result"], taken)
 	await checkpoints.after(ticket, result)
 	if not result is Dictionary:
 		return {
@@ -114,6 +149,18 @@ func execute(method: String, params: Dictionary) -> Dictionary:
 			}
 		}
 	return result
+
+
+func _tell_about_files(result: Dictionary, taken: Array[String]) -> void:
+	if not taken.is_empty():
+		result["files_taken_over"] = "Another program had changed %s. The editor took that over before this tool did its work." % ", ".join(taken)
+	var both := ResourceFiles.blocking()
+	if not both.is_empty():
+		ResourceFiles.note_named_in_answer(both.keys())
+		result["files_changed_outside"] = "The next save will stop: the editor and another program have different versions of %s." % ", ".join(both.keys())
+	var other := ResourceFiles.untold()
+	if not other.is_empty():
+		result["files_not_compared"] = "The editor goes on with what it has of %s, without comparing it to the file: a script or shader of it was changed and Godot has not read that yet, or this kind cannot be exchanged while it is in use. Nothing stops the next save because of that. If another program wrote the file, look at it before you edit it here." % ", ".join(other)
 
 
 func get_available_methods() -> Array:

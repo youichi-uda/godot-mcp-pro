@@ -111,9 +111,10 @@ There is no authentication: whoever can reach that address can control the open 
 
 | Platform | Status |
 |---|---|
-| Ubuntu 22.04 x64, Godot 4.4.1, 4.5.1, 4.6.2, 4.7.2 and 4.8 stable | Verified for this version: the regression run without C#, in a container with a virtual X11 display and software rendering. Upgrading from 1.27.0 with 4.4.1 and 4.8 |
+| Ubuntu 22.04 x64, Godot 4.4.1 and 4.8 stable | Verified for this version: the regression run without C#, in a container with a virtual X11 display and software rendering, and upgrading from 1.28.0 |
+| Ubuntu 22.04 x64, Godot 4.5.1, 4.6.2 and 4.7.2 stable | Verified for this version: the tests of scenes, nodes, resource files and saving, in the same container. Not the whole regression run |
 | macOS 27 on Apple silicon, Godot 4.4.1 and 4.8 stable | Verified for this version: the regression run without C# |
-| Windows 11 x64, Godot 4.4.1 and 4.8 stable | Verified for this version: the regression run, and upgrading from 1.27.0. 4.6.2 with v1.27.0, 4.5.1 and 4.7.2 .NET with v1.26.0, not repeated for this version |
+| Windows 11 x64, Godot 4.4.1 and 4.8 stable | Verified for this version: the regression run, and upgrading from 1.28.0. 4.6.2 with v1.27.0, 4.5.1 and 4.7.2 .NET with v1.26.0, not repeated for this version |
 | C# with Godot .NET 4.4.1 and 4.8, Windows 11 | Verified for this version. **Not tried** on macOS and Linux |
 | Setup without Node.js in the PATH: Windows 11 | Verified for this version: setup, doctor, undo, server start. Not with Godot |
 | Setup without Node.js: macOS on Apple silicon, Ubuntu x64 | Verified with v1.24.0, not repeated for this version: fetching Node.js, setup, doctor, repair, undo, server start |

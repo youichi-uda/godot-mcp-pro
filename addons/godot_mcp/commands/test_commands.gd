@@ -60,7 +60,11 @@ func _run_test_scenario(params: Dictionary) -> Dictionary:
 		var problem := MainLoopCheck.play_problem(self)
 		if not problem.is_empty():
 			return error(-32000, problem)
+		var blocked := {}
 		if ei.is_playing_scene():
+			blocked = guard_save_before_play()
+			if not blocked.is_empty():
+				return blocked
 			# Same as stop_scene: end the session so waiting writers cannot
 			# publish into the next game.
 			bump_play_session()
@@ -70,6 +74,9 @@ func _run_test_scenario(params: Dictionary) -> Dictionary:
 		# Starting a game can save first ("save before running"); protect
 		# script buffers against a failed implicit save.
 		await leave_message_queue_flush()
+		blocked = guard_save_before_play()
+		if not blocked.is_empty():
+			return blocked
 		protect_script_buffers_before_save()
 		if scene_path == "main":
 			ei.play_main_scene()
@@ -258,32 +265,9 @@ func _assert_screen_text(params: Dictionary) -> Dictionary:
 	if ui_result.has("result") and ui_result["result"].has("elements"):
 		elements = ui_result["result"]["elements"]
 
-	var found := false
-	var matched_element: Dictionary = {}
-	var all_texts: Array[String] = []
-
-	for element: Dictionary in elements:
-		var element_text: String = str(element.get("text", ""))
-		if element_text.is_empty() or element.get("on_screen") == false:
-			continue
-		all_texts.append(element_text)
-
-		var search_text := expected_text
-		var compare_text := element_text
-		if not case_sensitive:
-			search_text = search_text.to_lower()
-			compare_text = compare_text.to_lower()
-
-		if partial:
-			if compare_text.contains(search_text):
-				found = true
-				matched_element = element
-				break
-		else:
-			if compare_text == search_text:
-				found = true
-				matched_element = element
-				break
+	var seen := _look_for_text(elements, expected_text, partial, case_sensitive)
+	var matched_element: Dictionary = seen["match"]
+	var found := not matched_element.is_empty()
 
 	var assertion := {
 		"passed": found,
@@ -294,17 +278,45 @@ func _assert_screen_text(params: Dictionary) -> Dictionary:
 
 	if found:
 		assertion["matched_element"] = {
-			"text": matched_element.get("text", ""),
+			"text": _text_on_screen(matched_element).left(4000),
 			"type": matched_element.get("type", ""),
 			"path": matched_element.get("path", ""),
 		}
 	else:
-		assertion["visible_texts"] = all_texts
+		assertion["visible_texts"] = seen["visible"]
+		if not seen["not_seen"].is_empty():
+			assertion["there_but_not_seen"] = seen["not_seen"]
 
 	# Store for test report
 	_test_results.append(assertion)
 
 	return success(assertion)
+
+
+## The part of an element's text that a player can read now.
+func _text_on_screen(element: Dictionary) -> String:
+	return str(element.get("shown_text", element.get("whole_text", element.get("text", ""))))
+
+
+## {match: the element that shows the text, or {}, visible: [texts],
+##  not_seen: [{path, why}] of those that have the text and do not show it}.
+func _look_for_text(elements: Array, expected: String, partial: bool, case_sensitive := true) -> Dictionary:
+	var fits := func(text: String) -> bool:
+		var a := text if case_sensitive else text.to_lower()
+		var b := expected if case_sensitive else expected.to_lower()
+		return a.contains(b) if partial else a == b
+	var out := {"match": {}, "visible": [], "not_seen": []}
+	for element: Dictionary in elements:
+		var shown := _text_on_screen(element)
+		var hidden: bool = element.get("on_screen") == false
+		if not hidden and not shown.is_empty():
+			out["visible"].append(shown.left(4000))
+			if fits.call(shown):
+				out["match"] = element
+				break
+		if fits.call(str(element.get("text", ""))) and not str(element.get("text", "")).is_empty():
+			out["not_seen"].append({"path": element.get("path", ""), "why": element.get("not_seen_because", "only '%s' of it is shown yet" % shown)})
+	return out
 
 
 func _run_stress_test(params: Dictionary) -> Dictionary:
@@ -633,16 +645,13 @@ func _execute_assert_step(step: Dictionary) -> Dictionary:
 		var partial: bool = step.get("partial", true) as bool
 		# "assert_type" (not "type") so the caller's step_result.merge() cannot
 		# collide with the step's own "type": "assert" key
-		for element: Dictionary in elements:
-			var element_text: String = str(element.get("text", ""))
-			if element.get("on_screen") == false:
-				continue
-			if partial and element_text.contains(expected_text):
-				return {"passed": true, "assert_type": "screen_text", "expected": expected_text, "found_in": element_text}
-			elif not partial and element_text == expected_text:
-				return {"passed": true, "assert_type": "screen_text", "expected": expected_text, "found_in": element_text}
-
-		return {"passed": false, "assert_type": "screen_text", "expected": expected_text, "error": "Text not found on screen"}
+		var seen := _look_for_text(elements, expected_text, partial)
+		if not seen["match"].is_empty():
+			return {"passed": true, "assert_type": "screen_text", "expected": expected_text, "found_in": _text_on_screen(seen["match"])}
+		var missing := {"passed": false, "assert_type": "screen_text", "expected": expected_text, "error": "Text not found on screen"}
+		if not seen["not_seen"].is_empty():
+			missing["there_but_not_seen"] = seen["not_seen"]
+		return missing
 
 	elif step.has("node_path") and step.has("property") and not step.has("expected"):
 		return {"passed": false, "error": "Assert step requires 'expected'"}

@@ -370,7 +370,10 @@ func _find_ui_elements(params: Dictionary) -> Dictionary:
 	var type_filter: String = optional_string(params, "type_filter")
 	if not type_filter.is_empty():
 		cmd_params["type_filter"] = type_filter
-	return await _send_game_command("find_ui_elements", cmd_params)
+	var answer := await _send_game_command("find_ui_elements", cmd_params)
+	for element: Dictionary in unwrap_game_result(answer).get("elements", []):
+		element.erase("whole_text")
+	return answer
 
 
 func _click_button_by_text(params: Dictionary) -> Dictionary:

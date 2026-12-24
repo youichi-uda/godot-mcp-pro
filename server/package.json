@@ -1,6 +1,6 @@
 {
   "name": "godot-mcp-pro-free",
-  "version": "1.28.0",
+  "version": "1.30.0",
   "description": "Godot MCP Pro Free Edition: an MCP server that lets AI assistants build, run and check Godot games in the open editor",
   "main": "build/index.js",
   "bin": {

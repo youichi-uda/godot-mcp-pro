@@ -205,17 +205,70 @@ func _bake_outline(region: NavigationRegion2D, node_path: String, corners: Varia
 	built.clear_outlines()
 	built.clear_polygons()
 	built.add_outline(outline)
-	built.make_polygons_from_outlines()
+	# Walls are cut out, as in a bake without an outline. Only their colliders count
+	# unless something else was chosen: a picture of the floor would leave nothing.
+	var probe := built.duplicate() as NavigationPolygon
+	match probe.parsed_geometry_type:
+		NavigationPolygon.PARSED_GEOMETRY_BOTH: probe.parsed_geometry_type = NavigationPolygon.PARSED_GEOMETRY_STATIC_COLLIDERS
+		NavigationPolygon.PARSED_GEOMETRY_MESH_INSTANCES: probe.parsed_geometry_type = NavigationPolygon.PARSED_GEOMETRY_BOTH
+	var geometry := NavigationMeshSourceGeometryData2D.new()
+	NavigationServer2D.parse_source_geometry_data(probe, geometry, region)
+	# Godot keeps agent_radius from every edge, also from the outline, and regions that
+	# touch are not connected then. So the walls are made larger instead.
+	var walls := _with_margin(geometry, built.agent_radius)
+	probe.agent_radius = 0.0
+	if walls > 0:
+		NavigationServer2D.bake_from_source_geometry_data(probe, geometry)
+	var is_baked := walls > 0 and probe.get_polygon_count() > 0
+	if is_baked:
+		built.vertices = probe.vertices
+		for i in probe.get_polygon_count():
+			built.add_polygon(probe.get_polygon(i))
+	else:
+		built.make_polygons_from_outlines()
 	if built.get_polygon_count() == 0:
 		return error_invalid_params("Nothing was changed. Godot made no polygon from this outline: its lines must not cross and it must enclose an area.")
 	set_property_with_undo(region, "navigation_polygon", built, "MCP: Bake navigation polygon from outline")
-	return success({
+	var out := {
 		"node_path": node_path,
 		"type": "NavigationRegion2D",
 		"outline_vertices": outline.size(),
 		"polygon_count": built.get_polygon_count(),
 		"baked": true,
-	})
+	}
+	var place := "below the region" if built.source_geometry_mode == NavigationPolygon.SOURCE_GEOMETRY_ROOT_NODE_CHILDREN else "of the group '%s'" % built.source_geometry_group_name
+	if is_baked:
+		out["note"] = "Static colliders %s were cut out, with agent_radius (%s) around them. The outline itself is as given, so that regions which touch are connected. Walls elsewhere in the scene are not seen." % [place, built.agent_radius]
+	elif walls > 0:
+		out["warning"] = "This is the plain outline: walls were NOT cut out. With agent_radius %s kept from every wall, nothing was left. Make the outline larger or agent_radius smaller." % built.agent_radius
+	else:
+		out["note"] = "This is the plain outline: there are no static colliders %s. Walls elsewhere in the scene are not seen." % place
+	return success(out)
+
+
+## Makes what is cut out larger by the radius of the agent. Returns how many there are.
+func _with_margin(geometry: NavigationMeshSourceGeometryData2D, radius: float) -> int:
+	var walls := geometry.get_obstruction_outlines()
+	var carved: Array = []
+	for obstacle: Dictionary in geometry.get_projected_obstructions():
+		if obstacle.get("carve", false):
+			carved.append(obstacle)  # Godot keeps no distance from these
+			continue
+		var shape := PackedVector2Array()
+		for i in range(0, obstacle["vertices"].size() - 1, 2):
+			shape.append(Vector2(obstacle["vertices"][i], obstacle["vertices"][i + 1]))
+		walls.append(shape)
+	var grown: Array[PackedVector2Array] = []
+	for wall: PackedVector2Array in walls:
+		if Geometry2D.is_polygon_clockwise(wall):
+			wall.reverse()
+		if radius > 0.0:
+			grown.append_array(Geometry2D.offset_polygon(wall, radius, Geometry2D.JOIN_MITER))
+		else:
+			grown.append(wall)
+	geometry.set_obstruction_outlines(grown)
+	geometry.set_projected_obstructions(carved)
+	return walls.size() + carved.size()
 
 
 ## Bakes from the geometry below the region and waits until the mesh is there.
@@ -264,6 +317,10 @@ func _bake_region(region: Node, node_path: String, outline_given: bool) -> Dicti
 		mark_current_scene_unsaved()
 	out["baked"] = true
 	out["polygon_count"] = polygons
+	var others := users_of(mesh, region)
+	if not others.is_empty():
+		out["also_changed_nodes"] = others.slice(0, 20)
+		out["warning"] = "These regions use the same %s, so they have the new polygons as well. Give one of them a copy of its own (Make Unique) and bake again if they are different places." % mesh.get_class()
 	if outline_given:
 		out["note"] = "outline was ignored: it is for 2D regions."
 	return success(out)

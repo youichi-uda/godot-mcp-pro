@@ -32,7 +32,6 @@ attach_script  → attach script to a node
 update_property → set position, scale, modulate, etc.
 save_scene     → save to disk
 reload_scene_from_path → after you changed an open scene's file yourself: the editor shows the file again (refuses over unsaved edits unless discard_unsaved=true)
-edit_resource → also once after you changed a .tres file yourself that an open scene uses: otherwise saving any scene can write the older state back
 run_gut_tests  → run the project's GUT unit tests headlessly (full suite, scripts, or single tests; structured pass/fail results)
 ```
 
@@ -49,7 +48,8 @@ run_gut_tests  → run the project's GUT unit tests headlessly (full suite, scri
 
 ```
 create_scene         → root_type: Node3D
-add_mesh_instance    → add primitives (box, sphere, cylinder, plane) or import .glb/.gltf
+add_mesh_instance    → add primitives (box, sphere, cylinder, plane)
+add_scene_instance   → add a .glb/.gltf model with its skeleton, animations and materials
 setup_lighting       → add DirectionalLight3D, OmniLight3D, or SpotLight3D
 setup_environment    → sky, ambient light, fog, tonemap
 setup_camera_3d      → camera with optional SpringArm3D for third-person
@@ -235,7 +235,7 @@ get_output_log             → read print() output and warnings
 analyze_scene_complexity   → find performance bottlenecks
 analyze_signal_flow        → visualize signal connections
 detect_circular_dependencies → find circular script/scene references
-find_unused_resources      → clean up unused files
+find_unused_resources      → candidates for a clean-up: check each with find_script_references, and ask, before you delete it
 find_broken_references     → files that were moved or deleted: where they are used, and candidates
 repair_references          → show the repair as a diff; apply: true writes it, with a backup
 checkpoint_create          → name a starting point before larger work (one is also made by itself)

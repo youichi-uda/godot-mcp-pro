@@ -668,6 +668,7 @@ func _move_node(params: Dictionary) -> Dictionary:
 	var index := node.get_index()
 	var owned := _owned_by_scene(node, root)
 	var paths := _node_paths(root)
+	var before := values_before(node) if node is Control else {}
 	var name_there := _name_there(new_parent, node, str(node.name)) if new_parent != old_parent else str(node.name)
 	blocked = _guard_unique_name(node, name_there)
 	if not blocked.is_empty():
@@ -682,6 +683,10 @@ func _move_node(params: Dictionary) -> Dictionary:
 	undo_redo.add_undo_method(old_parent, "add_child", node)
 	undo_redo.add_undo_method(old_parent, "move_child", node, index)
 	undo_redo.add_undo_property(node, "name", old_name)
+	# A container has put it somewhere else by then.
+	for property: String in LAYOUT:
+		if before.has(property):
+			undo_redo.add_undo_property(node, property, before[property]["value"])
 	for one in owned:
 		undo_redo.add_do_method(one, "set_owner", root)
 		undo_redo.add_undo_method(one, "set_owner", one.owner)
@@ -725,6 +730,13 @@ func _update_property(params: Dictionary) -> Dictionary:
 	if not blocked.is_empty():
 		return blocked
 
+	if property == "script" and value is String and not (value as String).is_empty():
+		# With what attach_script knows: values that both scripts have are kept.
+		var path: String = value
+		if path.begins_with("uid://") and ResourceUID.has_id(ResourceUID.text_to_id(path)):
+			path = ResourceUID.get_id_path(ResourceUID.text_to_id(path))
+		return await get_parent().get("_command_handlers")["attach_script"].call({"node_path": node_path, "script_path": path})
+
 	var done := set_value_with_undo(node, property, value, "MCP: Set %s.%s" % [node.name, property])
 	if done.has("error") and done["error"] is Dictionary:
 		return done["error"]
@@ -736,6 +748,9 @@ func _update_property(params: Dictionary) -> Dictionary:
 	}
 	if not done["note"].is_empty():
 		payload["note"] = done["note"]
+	var also := also_changed(done["along"])
+	if not also.is_empty():
+		payload["also_changed"] = also
 	return success(payload)
 
 
@@ -1064,39 +1079,25 @@ func _set_anchor_preset(params: Dictionary) -> Dictionary:
 
 	var keep_offsets: bool = optional_bool(params, "keep_offsets", false)
 
-	var undo_redo := get_undo_redo()
-	undo_redo.create_action("MCP: Set anchor preset on %s" % node.name)
+	# On the node itself, not on a copy: outside the scene a text has no size on Godot 4.8.
+	var old_size := control.size
+	var before := values_before(control)
+	if keep_offsets:
+		control.set_anchors_and_offsets_preset(presets[preset_name], Control.PRESET_MODE_KEEP_SIZE)
+	else:
+		place_by_preset(control, presets[preset_name])
+	var changes: Array = []
+	for group: String in ["anchor_", "offset_"]:
+		for side: String in ["left", "top", "right", "bottom"]:
+			changes.append({"target": control, "property": group + side, "old": before[group + side]["value"], "value": control.get(group + side)})
+	changes[0]["along"] = changed_along(control, before, "anchor_left")
+	var new_size := control.size
+	record_values_with_undo(changes, "MCP: Set anchor preset on %s" % node.name)
 
-	# Store old values
-	var old_anchors := [control.anchor_left, control.anchor_top, control.anchor_right, control.anchor_bottom]
-	var old_offsets := [control.offset_left, control.offset_top, control.offset_right, control.offset_bottom]
-
-	var target: Control = control.duplicate() as Control
-	target.set_anchors_and_offsets_preset(presets[preset_name],
-		Control.PRESET_MODE_KEEP_SIZE if keep_offsets else Control.PRESET_MODE_MINSIZE)
-
-	undo_redo.add_do_property(control, "anchor_left", target.anchor_left)
-	undo_redo.add_do_property(control, "anchor_top", target.anchor_top)
-	undo_redo.add_do_property(control, "anchor_right", target.anchor_right)
-	undo_redo.add_do_property(control, "anchor_bottom", target.anchor_bottom)
-	undo_redo.add_do_property(control, "offset_left", target.offset_left)
-	undo_redo.add_do_property(control, "offset_top", target.offset_top)
-	undo_redo.add_do_property(control, "offset_right", target.offset_right)
-	undo_redo.add_do_property(control, "offset_bottom", target.offset_bottom)
-
-	undo_redo.add_undo_property(control, "anchor_left", old_anchors[0])
-	undo_redo.add_undo_property(control, "anchor_top", old_anchors[1])
-	undo_redo.add_undo_property(control, "anchor_right", old_anchors[2])
-	undo_redo.add_undo_property(control, "anchor_bottom", old_anchors[3])
-	undo_redo.add_undo_property(control, "offset_left", old_offsets[0])
-	undo_redo.add_undo_property(control, "offset_top", old_offsets[1])
-	undo_redo.add_undo_property(control, "offset_right", old_offsets[2])
-	undo_redo.add_undo_property(control, "offset_bottom", old_offsets[3])
-
-	target.free()
-	undo_redo.commit_action()
-
-	return success({"node_path": str(root.get_path_to(control)), "preset": preset_name})
+	var payload := {"node_path": str(root.get_path_to(control)), "preset": preset_name}
+	if not new_size.is_equal_approx(old_size):
+		payload["size_changed"] = {"old": ValueParser.serialize_value(old_size), "new": ValueParser.serialize_value(new_size)}
+	return success(payload)
 
 
 func _rename_node(params: Dictionary) -> Dictionary:

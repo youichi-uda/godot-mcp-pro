@@ -34,6 +34,11 @@ func _guard_saved(player: AnimationPlayer, stored: Resource) -> Dictionary:
 	})
 
 
+func _with_sharers(out: Dictionary, changed: Resource, player: AnimationPlayer) -> Dictionary:
+	return with_users(out, changed, player, "animations",
+		"var p = EditorInterface.get_edited_scene_root().get_node(\"%s\")\nfor n in p.get_animation_library_list():\n\tvar l = load(\"res://addons/godot_mcp/utils/own_copy.gd\").of(p.get_animation_library(n))\n\tp.remove_animation_library(n)\n\tp.add_animation_library(n, l)" % get_edited_root().get_path_to(player))
+
+
 func _list_animations(params: Dictionary) -> Dictionary:
 	var result := require_string(params, "node_path")
 	if result[1] != null:
@@ -115,7 +120,7 @@ func _create_animation(params: Dictionary) -> Dictionary:
 	undo_redo.commit_action()
 
 	# Godot has a smallest length.
-	return success({"name": anim_name, "length": anim.length, "created": true})
+	return success(_with_sharers({"name": anim_name, "length": anim.length, "created": true}, lib, player))
 
 
 ## add_animation_track 'interpolation' value -> Animation.InterpolationType
@@ -224,7 +229,7 @@ func _add_animation_track(params: Dictionary) -> Dictionary:
 	var needs_property := track_type in [Animation.TYPE_VALUE, Animation.TYPE_BEZIER]
 	if target["node"] == null or (needs_property and not target["has_property"]):
 		track_out["warning"] = "This track does nothing as things are: %s" % target["problem"]
-	return success(track_out)
+	return success(_with_sharers(track_out, anim, player))
 
 
 func _set_animation_keyframe(params: Dictionary) -> Dictionary:
@@ -280,6 +285,10 @@ func _set_animation_keyframe(params: Dictionary) -> Dictionary:
 	undo_redo.create_action("MCP: Set animation keyframe", UndoRedo.MERGE_DISABLE, player)
 	undo_redo.add_do_method(self, "_upsert_animation_key", anim, track_index, time, value, easing)
 	undo_redo.add_undo_method(self, "_restore_animation_key", anim, track_index, time, had_old_key, old_value, old_easing)
+	# Godot marks only the objects of the step as edited, and writes an animation
+	# with a file of its own only when it has that mark.
+	undo_redo.add_do_method(anim, "emit_changed")
+	undo_redo.add_undo_method(anim, "emit_changed")
 	undo_redo.commit_action()
 
 	var key_idx := _find_animation_key_at_time(anim, track_index, time)
@@ -295,7 +304,7 @@ func _set_animation_keyframe(params: Dictionary) -> Dictionary:
 	}
 	if time > anim.length and not is_equal_approx(time, anim.length):
 		payload["warning"] = "The animation is only %s s long, so this key is never reached. Make the animation longer (its property 'length') or use an earlier time." % anim.length
-	return success(payload)
+	return success(_with_sharers(payload, anim, player))
 
 
 ## What a track animates: {node, has_property, type, problem}. Paths start at
@@ -465,7 +474,7 @@ func _remove_animation(params: Dictionary) -> Dictionary:
 	undo_redo.add_undo_method(lib, "add_animation", anim_name, anim)
 	undo_redo.add_undo_reference(anim)
 	undo_redo.commit_action()
-	return success({"name": anim_name, "removed": true})
+	return success(_with_sharers({"name": anim_name, "removed": true}, lib, player))
 
 
 func _find_animation_key_at_time(anim: Animation, track_index: int, time: float) -> int:

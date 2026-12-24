@@ -95,6 +95,7 @@ func _create_particles(params: Dictionary) -> Dictionary:
 		p.emitting = emitting
 		var mat := ParticleProcessMaterial.new()
 		p.process_material = mat
+		p.draw_pass_1 = _small_quad()
 		particles_node = p
 	else:
 		var p := GPUParticles2D.new()
@@ -111,7 +112,7 @@ func _create_particles(params: Dictionary) -> Dictionary:
 
 	add_child_with_undo(parent, particles_node, root, "MCP: Create particles")
 
-	return success({
+	var out := {
 		"name": particles_node.name,
 		"parent": parent_path,
 		"is_3d": is_3d,
@@ -119,7 +120,34 @@ func _create_particles(params: Dictionary) -> Dictionary:
 		"lifetime": lifetime,
 		"one_shot": one_shot,
 		"created": true,
-	})
+	}
+	if is_3d:
+		out["draw_pass_1"] = QUAD_NOTE
+	if one_shot:
+		out["note"] = ONE_SHOT_NOTE
+	return success(out)
+
+
+const QUAD_NOTE := "A quad of 0.2 m that faces the camera and shows the colors of the particles. Without a mesh nothing would be visible. Give draw_pass_1 another mesh for another look."
+const ONE_SHOT_NOTE := "It plays once and then turns emitting off, in the editor as well, and is saved like that. In the game, start it with restart()."
+
+
+## What 3D particles are drawn with.
+func _small_quad() -> QuadMesh:
+	var material := StandardMaterial3D.new()
+	material.vertex_color_use_as_albedo = true  # the colors of the particles
+	material.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	material.billboard_keep_scale = true
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.2, 0.2)
+	quad.material = material
+	return quad
+
+
+func _has_mesh(particles: GPUParticles3D) -> bool:
+	return range(particles.draw_passes).any(func(i: int) -> bool: return particles.get_draw_pass_mesh(i) != null)
 
 
 func _set_particle_material(params: Dictionary) -> Dictionary:
@@ -596,9 +624,15 @@ func _apply_particle_preset(params: Dictionary) -> Dictionary:
 			return error_invalid_params("Unknown preset: '%s'. Valid presets: explosion, fire, smoke, sparks, rain, snow, magic, dust" % preset)
 
 	preset_state["process_material"] = mat
+	preset_state["emitting"] = true  # one that has played once is off
+	var out := {"node_path": node_path, "preset": preset, "applied": true}
+	if node is GPUParticles3D and not _has_mesh(node as GPUParticles3D):
+		preset_state["draw_pass_1"] = _small_quad()
+		out["draw_pass_1"] = QUAD_NOTE
+	if preset_state["one_shot"]:
+		out["note"] = ONE_SHOT_NOTE
 	_register_particle_state_undo(node, old_state, preset_state, "MCP: Apply particle preset")
-
-	return success({"node_path": node_path, "preset": preset, "applied": true})
+	return success(out)
 
 
 func _capture_particle_state(node: Node) -> Dictionary:
@@ -660,6 +694,22 @@ func _get_particle_info(params: Dictionary) -> Dictionary:
 		"randomness": node.get("randomness"),
 		"emitting": node.get("emitting"),
 	}
+	if node is GPUParticles3D:
+		var particles := node as GPUParticles3D
+		info["draw_passes"] = range(particles.draw_passes).map(func(i: int) -> Variant:
+			var mesh := particles.get_draw_pass_mesh(i)
+			return null if mesh == null else (mesh.get_class() if mesh.resource_path.is_empty() else mesh.resource_path))
+	var why: Array = []
+	if node is GPUParticles3D and not _has_mesh(node as GPUParticles3D):
+		why.append("no mesh in draw_pass_1 (create_resource a QuadMesh, or apply_particle_preset adds one)")
+	if node.get("process_material") == null:
+		why.append("no process_material")
+	if not node.get("emitting"):
+		why.append("emitting is off%s" % (": it has played once, start it with restart()" if node.get("one_shot") else ""))
+	if not node.is_visible_in_tree():
+		why.append("the node or one above it is hidden")
+	if not why.is_empty():
+		info["not_visible_because"] = "; ".join(PackedStringArray(why))
 
 	var any_material: Material = node.get("process_material")
 	var mat := any_material as ParticleProcessMaterial

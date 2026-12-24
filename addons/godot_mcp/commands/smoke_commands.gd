@@ -18,7 +18,6 @@ const MAX_SCENES := 60
 const MAX_SHOWN := 12
 
 static var _smoke_counter := 0
-static var _can_isolate := false  # the empty user:// folder was seen to work
 
 
 func _init() -> void:
@@ -104,41 +103,6 @@ func _smoke(params: Dictionary, main: String, max_sec: float) -> Dictionary:
 	return _report(state, main, all_scenes, (Time.get_ticks_msec() - started) / 1000.0)
 
 
-## The game must not see the developer's saves. Its autoloads run before anything
-## of this add-on does, so this is tried out with a project that has none.
-func _isolation_problem() -> Dictionary:
-	if _can_isolate:
-		return {}
-	var probe := SMOKE_ROOT.path_join("probe")
-	var home := ProjectSettings.globalize_path(SMOKE_ROOT.path_join("home"))
-	DirAccess.make_dir_recursive_absolute(probe)
-	DirAccess.make_dir_recursive_absolute(home)
-	write_file_atomic(probe.path_join("project.godot"), "config_version=5\n\n[application]\n\nconfig/name=\"Probe\"\n")
-	var result: Dictionary = await _run_headless({"timeout_sec": 30.0},
-		["--path", ProjectSettings.globalize_path(probe), "--script", ProjectSettings.globalize_path("res://addons/godot_mcp/utils/user_dir_probe.gd")],
-		"user:// probe", 30.0, Callable(), {"env": _home_env(home)})
-	_remove_tree(probe)
-	if result.has("error"):
-		return result
-	var output := str(result["result"]["output"])
-	var dir := output.get_slice("[mcp user dir] ", 1).get_slice("\n", 0).strip_edges() if output.contains("[mcp user dir] ") else ""
-	_can_isolate = _is_below(dir, home)
-	if _can_isolate:
-		return {}
-	return error(-32000, "Nothing was tested: on this system the game cannot be kept away from its real user:// folder. Pass use_saves: true to let it read and write its saves there.", {"user_dir": dir, "output": output.right(600)})
-
-
-func _is_below(dir: String, parent: String) -> bool:
-	return not dir.is_empty() and dir.simplify_path().to_lower().begins_with(parent.simplify_path().to_lower())
-
-
-func _home_env(home: String) -> Dictionary:
-	match OS.get_name():
-		"Windows": return {"APPDATA": home.replace("/", "\\")}
-		"macOS": return {"HOME": home}
-	return {"XDG_DATA_HOME": home}
-
-
 ## A button that was seen but never pressed is reached in another walk.
 func _is_more_to_do(state: Dictionary) -> bool:
 	for key: String in state["reached"]:
@@ -194,32 +158,6 @@ func _one_run(state: Dictionary, more: Dictionary, scene: String) -> Dictionary:
 	if result.has("error"):
 		return {"error": result}
 	return _read_run(state, out, shots, result["result"], request)
-
-
-## No save game of an earlier walk stays, only the shaders that Godot compiled:
-## without them a 3D game would begin every walk with seconds of compiling.
-func _empty_home(dir: String) -> void:
-	var base := OS.get_environment("HOME") if OS.get_name() == "macOS" else OS.get_data_dir()
-	var user := OS.get_user_data_dir().simplify_path().trim_prefix(base.simplify_path())
-	var kept := ProjectSettings.globalize_path(dir).path_join(user).simplify_path()
-	_empty_folder(ProjectSettings.globalize_path(dir), [kept.path_join("shader_cache"), kept.path_join("vulkan")])
-
-
-func _empty_folder(dir: String, kept: Array) -> void:
-	if _remove_link(dir):
-		return
-	var d := DirAccess.open(dir)
-	if d == null:
-		return
-	d.include_hidden = true
-	for name in d.get_files():
-		d.remove(name)
-	for name in d.get_directories():
-		if d.is_link(name):
-			d.remove(name)
-		elif not dir.path_join(name).simplify_path() in kept:
-			_empty_folder(dir.path_join(name), kept)
-			d.remove(name)  # fails, as it should, when shaders are left in it
 
 
 func _read_run(state: Dictionary, path: String, shots: String, payload: Dictionary, request: Dictionary) -> Dictionary:

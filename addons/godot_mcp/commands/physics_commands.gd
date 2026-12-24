@@ -489,12 +489,13 @@ func _setup_physics_body(params: Dictionary) -> Dictionary:
 		var raw: Variant = params[key]
 		if raw is bool and node.get(key) is int:
 			raw = int(raw)
+		var before := values_before(node)
 		var one := PropertyParser.assign(node, key, raw)
 		if not one["ok"]:
 			for change: Dictionary in changes:
 				node.set(change["property"], change["old"])
 			return error_invalid_params("Nothing was changed. " + one["error"])
-		changes.append({"target": node, "property": key, "old": one["old"], "value": one["value"]})
+		changes.append({"target": node, "property": key, "old": one["old"], "value": one["value"], "along": changed_along(node, before, key)})
 		applied[key] = raw if raw is String and not one["value"] is bool else one["value"]
 	if applied.is_empty():
 		return error_invalid_params("No valid properties provided for %s" % node.get_class())

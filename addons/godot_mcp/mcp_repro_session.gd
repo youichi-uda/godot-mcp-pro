@@ -11,6 +11,7 @@
 ## network, the system clock, and files the game finds in user://.
 extends Node
 
+const Pictures := preload("res://addons/godot_mcp/utils/pictures.gd")
 const FPS := 60
 ## A recording is stopped here (10 minutes of game time).
 const MAX_FRAMES := FPS * 600
@@ -860,6 +861,7 @@ func _on_frame_drawn() -> void:
 		return
 	if image.get_width() > 960:
 		image.resize(960, maxi(1, roundi(image.get_height() * 960.0 / image.get_width())), Image.INTERPOLATE_BILINEAR)
+	image = Pictures.as_shown(image, get_tree().root)
 	var file := "f%06d.png" % f
 	if image.save_png(str(request.get("shot_dir", "")).path_join(file)) == OK:
 		_shots.append(file)
@@ -871,6 +873,7 @@ func _on_frame_drawn() -> void:
 static func _user_files() -> Dictionary:
 	var out := {}
 	var dirs: Array = ["user://"]
+	var left := 200 * 1048576  # to be read
 	while not dirs.is_empty() and out.size() < 200:
 		var path: String = dirs.pop_back()
 		var dir := DirAccess.open(path)
@@ -883,7 +886,11 @@ static func _user_files() -> Dictionary:
 			# The second is Godot's own note that the project is being opened.
 			if f.begins_with("mcp_") or f == ".recovery_mode_lock":
 				continue
-			out[path.path_join(f)] = FileAccess.get_md5(path.path_join(f)) if _file_size(path.path_join(f)) < 1048576 else "large"
+			var size := _file_size(path.path_join(f))
+			var read := size <= left
+			if read:
+				left -= size
+			out[path.path_join(f)] = (FileAccess.get_md5(path.path_join(f)) if read else "") + (" %d bytes" % size if size >= 1048576 or not read else "")
 	return out
 
 

@@ -118,11 +118,17 @@ func _lint_gdscript(params: Dictionary) -> Dictionary:
 	}
 
 	# 1. Analyzer: errors and warnings from the language server.
+	var left := await read_changed_scripts()
 	var analysis := await _analyze(code, target_path, timeout_sec, lsp_port)
+	if left > 0:
+		out["note"] = "%d changed scripts have not been read again yet, so this may still be about their old text. Call this again." % left
 	out["analyzer"] = analysis["analyzer"]
 	if analysis.has("analyzer_note"):
 		out["analyzer_note"] = analysis["analyzer_note"]
 	var errors: Array = analysis.get("errors", [])
+	if errors.is_empty() and analysis.get("valid") == true:
+		errors = missing_parts(target_path, code)
+		analysis["valid"] = errors.is_empty()
 	var warnings: Array = analysis.get("warnings", [])
 	out["valid"] = analysis.get("valid", null)
 	out["errors"] = errors
@@ -146,6 +152,9 @@ func _lint_gdscript(params: Dictionary) -> Dictionary:
 		# Prove the fixes did not break anything the analyzer could see.
 		if analysis["analyzer"] == "language_server":
 			var re := await _analyze(fixed_text, target_path, timeout_sec, lsp_port)
+			if re.get("valid") == true:
+				re["errors"] = missing_parts(target_path, fixed_text)
+				re["valid"] = (re["errors"] as Array).is_empty()
 			out["fixed_content_valid"] = re.get("valid", null)
 			out["fixed_content_warnings"] = (re.get("warnings", []) as Array).size()
 			if re.get("valid", null) == false and out["valid"] != false:

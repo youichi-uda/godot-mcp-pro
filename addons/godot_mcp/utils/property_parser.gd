@@ -76,6 +76,10 @@ static func convert_value(value: Variant, target_type: int = TYPE_NIL) -> Dictio
 		TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH:
 			if value is Array or value is Dictionary or value is Object:
 				return _no(value, "text")
+			# JSON has one kind of number, which Godot reads as a float: a score of 100
+			# would be shown as "100.0".
+			if value is float and value == floorf(value) and absf(value) < 1e15:
+				value = int(value)
 			match target_type:
 				TYPE_STRING_NAME: return _ok(StringName(str(value)))
 				TYPE_NODE_PATH: return _ok(NodePath(str(value)))
@@ -124,11 +128,10 @@ static func convert_items(items: Array, type: int) -> Dictionary:
 
 
 ## Godot makes an empty list out of one with a single item of the wrong class.
-static func _fitting_items(items: Array, like: Array) -> Dictionary:
-	if like.get_typed_builtin() != TYPE_OBJECT:
+static func _fitting_items(items: Array, builtin: int, wanted_class: StringName, script: Script) -> Dictionary:
+	if builtin != TYPE_OBJECT:
 		return _ok(items)
-	var script: Script = like.get_typed_script()
-	var needed := str(like.get_typed_class_name())
+	var needed := str(wanted_class)
 	if script != null:
 		needed = str(script.get_global_name()) if not script.get_global_name().is_empty() else script.resource_path
 	for i in items.size():
@@ -136,7 +139,7 @@ static func _fitting_items(items: Array, like: Array) -> Dictionary:
 		if item == null:
 			continue
 		var own: Script = item.get_script()
-		var fits := like.get_typed_class_name().is_empty() or item.is_class(like.get_typed_class_name())
+		var fits := wanted_class.is_empty() or item.is_class(wanted_class)
 		if fits and script != null:
 			var base := own
 			while base != null and base != script:
@@ -146,6 +149,40 @@ static func _fitting_items(items: Array, like: Array) -> Dictionary:
 			var kind := str(own.get_global_name()) if own != null and not own.get_global_name().is_empty() else item.get_class()
 			return {"ok": false, "value": null, "error": "item %d: a %s does not fit, it needs %s" % [i, kind, needed]}
 	return _ok(items)
+
+
+## A dictionary with the types of `like`. Godot makes an empty one out of one with a
+## single key or value of the wrong type, and the game finds nothing in it.
+static func _typed_dictionary(value: Dictionary, like: Dictionary) -> Dictionary:
+	var keys := value.keys()
+	var values := value.values()
+	if like.is_typed_key():
+		var read := convert_items(keys, like.get_typed_key_builtin())
+		if read["ok"]:
+			read = _fitting_items(read["value"], like.get_typed_key_builtin(), like.get_typed_key_class_name(), like.get_typed_key_script())
+		if not read["ok"]:
+			return {"ok": false, "value": null, "error": "a key does not fit: " + read["error"]}
+		keys = read["value"]
+	if like.is_typed_value():
+		for i in values.size():
+			var read := convert_value(values[i], like.get_typed_value_builtin())
+			if read["ok"]:
+				read = _fitting_items([read["value"]], like.get_typed_value_builtin(), like.get_typed_value_class_name(), like.get_typed_value_script())
+				if read["ok"]:
+					read = _ok(read["value"][0])
+			if not read["ok"]:
+				return {"ok": false, "value": null, "error": "key %s: %s" % [JSON.stringify(serialize_value(keys[i])), str(read["error"]).trim_prefix("item 0: ")]}
+			values[i] = read["value"]
+	var out := {}
+	for i in keys.size():
+		if out.has(keys[i]):
+			return {"ok": false, "value": null, "error": "two keys are the same as %s: %s" % [type_string(like.get_typed_key_builtin()), str(keys[i])]}
+		out[keys[i]] = values[i]
+	var typed := Dictionary(out, like.get_typed_key_builtin(), like.get_typed_key_class_name(), like.get_typed_key_script(),
+		like.get_typed_value_builtin(), like.get_typed_value_class_name(), like.get_typed_value_script())
+	if typed.size() != out.size():
+		return {"ok": false, "value": null, "error": "Godot did not take these entries for a %s" % var_to_str(like).get_slice("(", 0)}
+	return _ok(typed)
 
 
 static func _guess(value: Variant) -> Dictionary:
@@ -311,9 +348,11 @@ static func assign(target: Object, property: String, raw: Variant, root: Node = 
 			var like: Array = old
 			wanted = convert_items(wanted["value"], like.get_typed_builtin())
 			if wanted["ok"]:
-				wanted = _fitting_items(wanted["value"], like)
+				wanted = _fitting_items(wanted["value"], like.get_typed_builtin(), like.get_typed_class_name(), like.get_typed_script())
 			if wanted["ok"]:
 				wanted["value"] = Array(wanted["value"], like.get_typed_builtin(), like.get_typed_class_name(), like.get_typed_script())
+		elif wanted["ok"] and wanted["value"] is Dictionary and old is Dictionary and (old as Dictionary).is_typed():
+			wanted = _typed_dictionary(wanted["value"], old)
 		# A packed export variable with a plain list as default holds an Array in
 		# the editor, and Godot does not take a packed one in its place.
 		elif wanted["ok"] and _PACKED.has(type) and old is Array:

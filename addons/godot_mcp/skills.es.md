@@ -46,7 +46,8 @@ save_scene     → guardar en disco
 
 ```
 create_scene         → root_type: Node3D
-add_mesh_instance    → agregar primitivas (box, sphere, cylinder, plane) o importar .glb/.gltf
+add_mesh_instance    → agregar primitivas (box, sphere, cylinder, plane)
+add_scene_instance   → agregar un modelo .glb/.gltf con su esqueleto, animaciones y materiales
 setup_lighting       → agregar DirectionalLight3D, OmniLight3D o SpotLight3D
 setup_environment    → cielo, luz ambiental, niebla, tonemap
 setup_camera_3d      → cámara con SpringArm3D opcional para tercera persona
@@ -229,7 +230,7 @@ get_output_log             → leer salida de print() y advertencias
 analyze_scene_complexity   → encontrar cuellos de botella de rendimiento
 analyze_signal_flow        → visualizar conexiones de signals
 detect_circular_dependencies → encontrar referencias circulares de script/escena
-find_unused_resources      → limpiar archivos no utilizados
+find_unused_resources      → candidatos a limpieza: comprueba cada uno con find_script_references y pregunta antes de borrarlo
 find_broken_references     → archivos movidos o borrados: dónde se usan y candidatos
 repair_references          → muestra la reparación como diff; apply: true la escribe, con copia de seguridad
 get_performance_monitors   → FPS, memoria, draw calls, estadísticas de física

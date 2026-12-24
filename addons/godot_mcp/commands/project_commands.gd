@@ -48,7 +48,7 @@ const OWN_FOLDER := "res://addons/godot_mcp"
 
 
 func _get_filesystem_tree(params: Dictionary) -> Dictionary:
-	var path: String = optional_string(params, "path", "res://")
+	var path: String = normalize_project_path(optional_string(params, "path", "res://"))
 	var filter: String = optional_string(params, "filter", "")  # e.g. "*.gd", "*.tscn"
 	var max_depth: int = optional_int(params, "max_depth", 10)
 	var blocked := guard_folder(path)
@@ -119,7 +119,7 @@ func _search_files(params: Dictionary) -> Dictionary:
 		return result[1]
 	var query: String = result[0]
 
-	var path: String = optional_string(params, "path", "res://")
+	var path: String = normalize_project_path(optional_string(params, "path", "res://"))
 	var file_type := _extension(params)  # e.g. "gd", "tscn"
 	var max_results: int = optional_int(params, "max_results", 50)
 	if max_results < 1:
@@ -309,6 +309,10 @@ func _set_project_setting(params: Dictionary) -> Dictionary:
 		return error_invalid_params(
 			"Refusing to write 'editor_plugins/enabled' directly — a malformed value disables every plugin in the project. Use EditorInterface.set_plugin_enabled(name, enabled) via execute_editor_script instead."
 		)
+
+	# The events of an action are objects, which no text can give: the keys would be gone.
+	if key.begins_with("input/") and value != null:
+		return error_invalid_params("Nothing was changed. '%s' holds the keys and buttons of an input action, and this tool cannot write these. Use set_input_action, which replaces all of them; get_input_actions shows the present ones." % key)
 
 	var blocked := prepare_project_settings_write()
 	if not blocked.is_empty():
@@ -820,7 +824,7 @@ func _search_in_files(params: Dictionary) -> Dictionary:
 		return result[1]
 	var query: String = result[0]
 
-	var path: String = optional_string(params, "path", "res://")
+	var path: String = normalize_project_path(optional_string(params, "path", "res://"))
 	var max_results: int = optional_int(params, "max_results", 50)
 	var use_regex: bool = optional_bool(params, "regex", false)
 	var file_type := _extension(params)

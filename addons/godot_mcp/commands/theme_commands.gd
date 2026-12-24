@@ -227,7 +227,9 @@ func _set_theme_stylebox(params: Dictionary) -> Dictionary:
 		blocked = guard_whole(params, key, 0)
 		if not blocked.is_empty():
 			return blocked
-	var stylebox := StyleBoxFlat.new()
+	# What was set here before stays, unless this call says something else.
+	var before: Variant = control.get("theme_override_styles/" + style_name) if control.has_theme_stylebox_override(style_name) else null
+	var stylebox: StyleBoxFlat = (before as StyleBoxFlat).duplicate() if before is StyleBoxFlat else StyleBoxFlat.new()
 
 	for key: String in ["bg_color", "border_color"]:
 		if not optional_string(params, key, "").is_empty():
@@ -237,14 +239,14 @@ func _set_theme_stylebox(params: Dictionary) -> Dictionary:
 			stylebox.set(key, optional_value(params, key, TYPE_COLOR, Color.WHITE))
 
 	var border_width: int = optional_int(params, "border_width", 0)
-	if border_width > 0:
+	if params.has("border_width"):
 		stylebox.border_width_left = border_width
 		stylebox.border_width_top = border_width
 		stylebox.border_width_right = border_width
 		stylebox.border_width_bottom = border_width
 
 	var corner_radius: int = optional_int(params, "corner_radius", 0)
-	if corner_radius > 0:
+	if params.has("corner_radius"):
 		stylebox.corner_radius_top_left = corner_radius
 		stylebox.corner_radius_top_right = corner_radius
 		stylebox.corner_radius_bottom_left = corner_radius
@@ -269,7 +271,7 @@ func _set_theme_stylebox(params: Dictionary) -> Dictionary:
 		undo_redo.add_undo_reference(old_value)
 	undo_redo.commit_action()
 
-	return _override_answer(control, "theme_override_styles/", style_name, {"node_path": node_path, "name": style_name, "type": "StyleBoxFlat"})
+	return _override_answer(control, "theme_override_styles/", style_name, {"node_path": node_path, "name": style_name, "type": "StyleBoxFlat", "changed_existing": before is StyleBoxFlat})
 
 
 func _setup_control(params: Dictionary) -> Dictionary:
@@ -401,9 +403,7 @@ const _GROW_DIRECTIONS := {
 ## place back (the change is made later, as one undo step).
 func _apply_anchor_preset(control: Control, target: Control, preset: int, old: Dictionary) -> void:
 	control.custom_minimum_size = target.custom_minimum_size
-	# With the size set like this, because Godot 4.4 forgets the minimum size.
-	control.size = control.get_combined_minimum_size()
-	control.set_anchors_and_offsets_preset(preset, Control.PRESET_MODE_KEEP_SIZE)
+	place_by_preset(control, preset)
 	for group: String in ["anchor_", "offset_"]:
 		for side: String in ["left", "top", "right", "bottom"]:
 			target.set(group + side, control.get(group + side))

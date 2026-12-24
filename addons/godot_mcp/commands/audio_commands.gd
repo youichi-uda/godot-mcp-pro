@@ -194,6 +194,73 @@ func _save_layout() -> Dictionary:
 	return {}
 
 
+const _BUS_PROPERTIES: Array[String] = ["bus", "audio_bus_name", "reverb_bus_name"]
+const _BUS_CLASSES: Array[String] = ["AudioStreamPlayer", "AudioStreamPlayer2D", "AudioStreamPlayer3D", "VideoStreamPlayer", "Area2D", "Area3D"]
+
+
+## The nodes of the open scene that play on this bus: [node, property]. To be asked
+## before the bus goes: for a name that no bus has, Godot answers "Master".
+func _nodes_on_bus(bus: String) -> Array:
+	var out: Array = []
+	var root := get_edited_root()
+	if root == null:
+		return out
+	for node: Node in [root] + root.find_children("*", "", true, false):
+		if node != root and node.owner != root and not (node.owner != null and root.is_editable_instance(node.owner)):
+			continue
+		if not _BUS_CLASSES.any(func(type: String) -> bool: return node.is_class(type)):
+			continue  # a script may have a "bus" of its own
+		for property in _BUS_PROPERTIES:
+			if property in node and str(node.get(property)) == bus:
+				out.append([node, property])
+	return out
+
+
+## Scenes, resources and scripts with the name of a bus in them.
+## too_large: takes those that were not looked at.
+func _files_naming_bus(bus: String, too_large: Array) -> Array[String]:
+	var out: Array[String] = []
+	var property := RegEx.create_from_string("(?m)^(?:%s) = &?\"%s\"" % ["|".join(_BUS_PROPERTIES), RegEx.create_from_string("([\\\\.^$|?*+()\\[\\]{}])").sub(bus, "\\$1", true)])
+	var folders: Array[String] = ["res://"]
+	var pause_at := Time.get_ticks_msec() + 50
+	while not folders.is_empty():
+		var folder: String = folders.pop_back()
+		if FileAccess.file_exists(folder.path_join(".gdignore")):
+			continue
+		if Time.get_ticks_msec() > pause_at:
+			await get_tree().process_frame
+			pause_at = Time.get_ticks_msec() + 50
+		for sub in DirAccess.get_directories_at(folder):
+			if not sub.begins_with(".") and not (folder == "res://" and sub == "addons"):
+				folders.append(folder.path_join(sub))
+		for file in DirAccess.get_files_at(folder):
+			var path := folder.path_join(file)
+			if not file.get_extension().to_lower() in ["tscn", "tres", "gd", "cs"]:
+				continue
+			if _is_large(path):
+				too_large.append(path)
+				continue
+			match file.get_extension().to_lower():
+				"tscn", "tres":
+					if property.search(FileAccess.get_file_as_string(path)) != null:
+						out.append(path)
+				"gd", "cs":
+					var text := FileAccess.get_file_as_string(path)
+					if text.contains("\"%s\"" % bus) or text.contains("'%s'" % bus):
+						out.append(path)
+	return out
+
+
+func _is_large(path: String) -> bool:
+	var file := FileAccess.open(path, FileAccess.READ)
+	return file == null or file.get_length() > 8 * 1024 * 1024
+
+
+## For a node. Godot does not write a bus that does not exist into the scene file.
+func _missing_bus_on_node(bus: String) -> String:
+	return "There is no bus '%s'. Add it (add_audio_bus) before the scene is saved: Godot leaves the name of a missing bus out of the file, and the sound then goes to Master also when the bus is made later. Buses: %s" % [bus, ", ".join(_bus_names())]
+
+
 func _missing_bus_warning(bus: String) -> String:
 	return "There is no bus '%s' yet: the sound goes to Master until one with this name exists. Buses: %s" % [bus, ", ".join(_bus_names())]
 
@@ -289,8 +356,12 @@ func _set_audio_bus(params: Dictionary) -> Dictionary:
 		AudioServer.set_bus_send(idx, send)
 		changes += 1
 
+	var players: Array = []
+	var old_name := bus_name
 	if params.has("rename"):
 		var new_name: String = str(params["rename"])
+		if new_name != bus_name:
+			players = _nodes_on_bus(bus_name)
 		AudioServer.set_bus_name(idx, new_name)
 		# The buses that send here go on doing so, as in Godot's Audio panel.
 		for i in range(AudioServer.bus_count):
@@ -303,8 +374,25 @@ func _set_audio_bus(params: Dictionary) -> Dictionary:
 	if not failed.is_empty():
 		return failed
 	var out := {"name": bus_name, "index": idx, "changes": changes, "saved_to": _layout_path()}
+	if bus_name != old_name:
+		# A player on a bus that is gone loses its bus when its scene is saved.
+		for one: Array in players:
+			(one[0] as Node).set(one[1], StringName(bus_name))
+		if not players.is_empty():
+			mark_current_scene_unsaved()
+			out["nodes_changed"] = players.map(func(one: Array) -> String: return str(get_edited_root().get_path_to(one[0])))
+			out["note"] = "The nodes of the open scene that were on '%s' are on '%s' now. Save the scene (save_scene)." % [old_name, bus_name]
+		var here := normalize_project_path(get_edited_root().scene_file_path) if get_edited_root() != null else ""
+		var too_large: Array = []
+		var others := (await _files_naming_bus(old_name, too_large)).filter(func(path: String) -> bool: return path != here)
+		if not others.is_empty():
+			out["still_named_in"] = others.slice(0, 30)
+			out["warning"] = "%d other file%s still name%s the bus '%s'. Change them before their scenes are opened and saved, because Godot then drops the name and the sound goes to Master: cross_scene_set_property for scenes, edit_script for scripts." % [others.size(), "" if others.size() == 1 else "s", "s" if others.size() == 1 else "", old_name]
+		if not too_large.is_empty():
+			out["not_looked_at"] = too_large.slice(0, 30)
+			out["warning"] = " ".join(PackedStringArray([out.get("warning", ""), "Files over 8 MB were not looked at, see not_looked_at: they may still name '%s'." % old_name])).strip_edges()
 	if not send.is_empty() and not send in _bus_names():
-		out["warning"] = _missing_bus_warning(send)
+		out["warning"] = " ".join(PackedStringArray([out.get("warning", ""), _missing_bus_warning(send)])).strip_edges()
 	return success(out)
 
 
@@ -456,7 +544,7 @@ func _add_audio_player(params: Dictionary) -> Dictionary:
 		"autoplay": player.get("autoplay"),
 	}
 	if not bus.is_empty() and not bus in _bus_names():
-		out["warning"] = _missing_bus_warning(bus)
+		out["warning"] = _missing_bus_on_node(bus)
 	if not notes.is_empty():
 		out["notes"] = notes
 	return success(out)

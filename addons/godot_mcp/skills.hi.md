@@ -46,7 +46,8 @@ save_scene     → disk पर save करें
 
 ```
 create_scene         → root_type: Node3D
-add_mesh_instance    → primitives (box, sphere, cylinder, plane) जोड़ें या .glb/.gltf import करें
+add_mesh_instance    → primitives (box, sphere, cylinder, plane) जोड़ें जोड़ें
+add_scene_instance   → .glb/.gltf model को उसके skeleton, animations और materials के साथ जोड़ें
 setup_lighting       → DirectionalLight3D, OmniLight3D, या SpotLight3D जोड़ें
 setup_environment    → sky, ambient light, fog, tonemap
 setup_camera_3d      → camera, optional SpringArm3D के साथ third-person के लिए
@@ -229,7 +230,7 @@ get_output_log             → print() output और warnings पढ़ें
 analyze_scene_complexity   → performance bottlenecks खोजें
 analyze_signal_flow        → signal connections visualize करें
 detect_circular_dependencies → circular script/scene references खोजें
-find_unused_resources      → unused files clean up करें
+find_unused_resources      → clean-up के candidates: हर एक को find_script_references से जाँचें और delete करने से पहले पूछें
 find_broken_references     → हटाई या खिसकाई गई files: कहाँ इस्तेमाल होती हैं, और candidates
 repair_references          → repair को diff में दिखाता है; apply: true backup के साथ लिखता है
 get_performance_monitors   → FPS, memory, draw calls, physics stats

@@ -54,7 +54,7 @@ func is_unsaved(path: String) -> bool:
 	elif not EditorInterface.has_method("is_object_edited"):
 		return _without_file.has(path)  # there is nothing to compare it with
 	var used := ResourceLoader.load(path)
-	if used == null or not _may_be_edited(used, 0):
+	if used == null or not may_be_edited(used):
 		return false
 	if not FileAccess.file_exists(path):
 		return true
@@ -62,7 +62,9 @@ func is_unsaved(path: String) -> bool:
 	return saved == null or content(used) != content(saved)
 
 
-func _may_be_edited(resource: Resource, depth: int) -> bool:
+## Does Godot take it for edited, or a built-in part of it? It also does right after
+## reading one with such parts. Always true before Godot 4.6.
+static func may_be_edited(resource: Resource, depth: int = 0) -> bool:
 	if not EditorInterface.has_method("is_object_edited"):
 		return true
 	if EditorInterface.call("is_object_edited", resource):
@@ -72,9 +74,25 @@ func _may_be_edited(resource: Resource, depth: int) -> bool:
 	for property: String in _stored(resource):
 		var value: Variant = resource.get(property)
 		for part: Variant in value if value is Array else value.values() if value is Dictionary else [value]:
-			if part is Resource and not _has_file(part) and _may_be_edited(part, depth + 1):
+			if part is Resource and not _has_file(part) and may_be_edited(part, depth + 1):
 				return true
 	return false
+
+
+## Does its file hold other resources, too?
+static func has_parts(resource: Resource) -> bool:
+	for property: String in _stored(resource):
+		if _is_part(resource.get(property)):
+			return true
+	return false
+
+
+static func _is_part(value: Variant) -> bool:
+	if value is Array:
+		return value.any(_is_part)
+	if value is Dictionary:
+		return value.keys().any(_is_part) or value.values().any(_is_part)
+	return value is Resource and not value is Script and not _has_file(value)
 
 
 func is_only_by_tool(path: String) -> bool:
@@ -157,24 +175,29 @@ func unsaved_by_tool(since: float) -> Array:
 
 ## What a file of this resource would hold, as a number. Not by saving it to
 ## another place: that takes the mark from the resource that is in use.
-static func content(value: Variant, depth: int = 0) -> int:
+## seen: the parts so far, with a number and the depth. One part used twice is not the same as two equal ones.
+static func content(value: Variant, depth: int = 0, seen: Dictionary = {}) -> int:
 	if value is Resource:
 		if depth > 0 and _has_file(value):
 			return hash(value.resource_path)
 		if depth > 12:
 			return 0
-		var parts: Array = [value.get_class()]
+		# Seen further down, its own parts may have been too deep.
+		if seen.has(value) and seen[value][1] <= depth:
+			return hash(["again", seen[value][0]])
+		var parts: Array = [value.get_class(), seen[value][0] if seen.has(value) else -1]
+		seen[value] = [seen[value][0] if seen.has(value) else seen.size(), depth]
 		for property: String in _stored(value):
-			parts.append([property, content(value.get(property), depth + 1)])
+			parts.append([property, content(value.get(property), depth + 1, seen)])
 		return hash(parts)
 	if value is Object:
 		return 0
 	if value is Array:
-		return hash(value.map(func(one: Variant) -> int: return content(one, depth + 1)))
+		return hash([TYPE_ARRAY, value.map(func(one: Variant) -> int: return content(one, depth + 1, seen))])
 	if value is Dictionary:
-		var parts: Array = []
+		var parts: Array = [TYPE_DICTIONARY]
 		for key: Variant in value:
-			parts.append([content(key, depth + 1), content(value[key], depth + 1)])
+			parts.append([content(key, depth + 1, seen), content(value[key], depth + 1, seen)])
 		return hash(parts)
 	return hash(value)
 
@@ -189,3 +212,89 @@ static func _stored(resource: Resource) -> PackedStringArray:
 		if info["usage"] & PROPERTY_USAGE_STORAGE and not info["name"] in ["resource_path", "resource_scene_unique_id"]:
 			out.append(info["name"])
 	return out
+
+
+# ── Scripts and shaders, which say what a resource can hold ──────────────────
+
+## The resource and its built-in parts, each one once.
+static func _with_parts(value: Variant, out: Dictionary = {}, depth: int = 0) -> Dictionary:
+	if value is Array:
+		for one: Variant in value:
+			_with_parts(one, out, depth)
+	elif value is Dictionary:
+		_with_parts(value.keys(), out, depth)
+		_with_parts(value.values(), out, depth)
+	elif value is Resource and not value is Script and not out.has(value) and depth <= 12 and (depth == 0 or not _has_file(value)):
+		out[value] = true
+		for property: String in _stored(value):
+			_with_parts(value.get(property), out, depth + 1)
+	return out
+
+
+## The scripts and shaders with a file of their own that these are made with.
+static func makers(resource: Resource) -> Array:
+	var out := {}
+	for one: Resource in _with_parts(resource):
+		var script: Script = one.get_script()
+		while script != null:
+			if _has_file(script):
+				out[script] = true
+			script = script.get_base_script()
+		if one is ShaderMaterial and one.shader != null and _has_file(one.shader):
+			out[one.shader] = true
+	return out.keys()
+
+
+## The fields that a script or shader has, with their types and first values.
+static func fields_of(maker: Resource) -> int:
+	if maker is Shader:
+		return hash([maker.code, maker.get_shader_uniform_list()])
+	if not maker is Script:
+		return 0
+	var out: Array = []
+	for info: Dictionary in maker.get_script_property_list():
+		out.append([info["name"], info["type"], content(maker.get_property_default_value(info["name"]), 1)])
+	return hash(out)
+
+
+## Was the resource, which was just read from this file, made with all that the file
+## says? Not when a line has a name that its script or shader does not know (yet), or
+## when the editor has not read the newest text of these.
+static func has_all_of(path: String, resource: Resource) -> bool:
+	for maker: Resource in makers(resource):
+		if not (maker is GDScript or (maker is Shader and not maker is VisualShader)) or not FileAccess.file_exists(maker.resource_path):
+			continue
+		var now: String = maker.source_code if maker is GDScript else maker.code
+		if now.replace("\r\n", "\n") != FileAccess.get_file_as_string(maker.resource_path).replace("\r\n", "\n"):
+			return false
+	if path.get_extension().to_lower() != "tres":
+		return true  # that is no text
+	var known := {}
+	for one: Resource in _with_parts(resource):
+		var names := {}
+		for info: Dictionary in one.get_property_list():
+			names[info["name"]] = true
+		known["" if one == resource else one.resource_scene_unique_id] = names
+	var names: Variant = null
+	# Strings are matched as well, so that no line inside of one is taken for a property.
+	for found in RegEx.create_from_string("(?m)^\\[(\\w+)( [^\\n]*)?\\]\\s*$|\"[^\"\\\\]*+(?:\\\\[\\s\\S][^\"\\\\]*+)*+\"|^([^\\s\\[\\]{}\"=][^\"=\\n]*?) = ").search_all(FileAccess.get_file_as_string(path)):
+		if not found.get_string(1).is_empty():
+			var id := RegEx.create_from_string(" id=\"([^\"]*)\"").search(found.get_string(2))
+			# A part that nothing uses is not there. Then the name of what used it is missed.
+			names = known.get("") if found.get_string(1) == "resource" else known.get(id.get_string(1)) if found.get_string(1) == "sub_resource" and id != null else null
+		elif names != null and not found.get_string(3).is_empty() and not names.has(found.get_string(3)):
+			return false
+	return true
+
+
+## Godot does not write the resource with the next scene then. Only for one that
+## nobody has changed: Godot marks those with built-in parts when it reads them.
+static func take_marks_off(resource: Resource) -> void:
+	if EditorInterface.has_method("set_object_edited"):
+		for one: Resource in _with_parts(resource):
+			EditorInterface.call("set_object_edited", one, false)
+	elif has_parts(resource):
+		# Before Godot 4.6 only saving does that. It can be to another place.
+		var copy := EditorInterface.get_editor_paths().get_cache_dir().path_join("mcp_%d.tres" % OS.get_process_id())
+		ResourceSaver.save(resource, copy)
+		DirAccess.remove_absolute(copy)

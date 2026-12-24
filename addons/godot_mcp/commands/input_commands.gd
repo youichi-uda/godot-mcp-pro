@@ -295,7 +295,14 @@ func _simulate_mouse_move(params: Dictionary) -> Dictionary:
 	var write_result: Dictionary = await _send_event(event)
 	if not write_result.is_empty():
 		return write_result
-	return success({"sent": true, "event": event})
+	var out := {"sent": true, "event": event}
+	if not place.is_empty():
+		out["note"] = _MOUSE_NOTE
+	return success(out)
+
+
+## Viewport.get_mouse_position() asks the system where the real pointer is.
+const _MOUSE_NOTE := "The game got the event (event.position). Code that asks get_global_mouse_position() or get_viewport().get_mouse_position() still gets the place of the real pointer when the game has a window: for a game that aims that way, run get_viewport().warp_mouse(Vector2(x, y)) with execute_game_script; it moves the person's pointer."
 
 
 func _simulate_action(params: Dictionary) -> Dictionary:
@@ -316,10 +323,31 @@ func _simulate_action(params: Dictionary) -> Dictionary:
 		"pressed": pressed,
 		"strength": strength,
 	}
+	# As simulate_key: the game releases it, timed from when it got the press.
+	var hold_sec: float = optional_float(params, "duration", 0.0)
+	if params.has("duration"):
+		if not pressed or is_nan(hold_sec) or hold_sec <= 0.0 or hold_sec > 600.0:
+			return error_invalid_params("Nothing was sent: duration holds the action down, so it takes seconds (more than 0, up to 600) and no pressed: false")
+		event["hold_sec"] = hold_sec
+		event["ack_id"] = new_input_ack_id()
 	var write_result: Dictionary = await _send_event(event)
 	if not write_result.is_empty():
 		return write_result
-	return success({"sent": true, "event": event})
+	if params.has("duration"):
+		var limit := hold_sec + HOLD_ACK_GRACE_SEC
+		if not await await_input_ack(event["ack_id"], limit):
+			return error(-32000, "The action was pressed, but the game did not confirm its release within %.1fs" % limit, {
+				"event": event,
+				"suggestion": "The game may have stopped, be paused, or still be busy with earlier input. The action may still be held; send simulate_action with pressed=false to release it.",
+			})
+		event.erase("hold_sec")
+		event.erase("ack_id")
+		return success({"sent": true, "event": event, "held_sec": hold_sec, "released": true})
+	var out := {"sent": true, "event": event}
+	if pressed:
+		out["held"] = true
+		out["note"] = "The action stays pressed until simulate_action with pressed: false. Pressing it again before that is no new press for Input.is_action_just_pressed(). duration (e.g. 0.1) presses and releases in one call."
+	return success(out)
 
 
 func _simulate_sequence(params: Dictionary) -> Dictionary:

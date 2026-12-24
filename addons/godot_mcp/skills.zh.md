@@ -46,7 +46,8 @@ save_scene     → 保存到磁盘
 
 ```
 create_scene         → root_type: Node3D
-add_mesh_instance    → 添加基础体（box、sphere、cylinder、plane）或导入 .glb/.gltf
+add_mesh_instance    → 添加基础体（box、sphere、cylinder、plane）
+add_scene_instance   → 添加 .glb/.gltf 模型（含骨骼、动画和材质）
 setup_lighting       → 添加 DirectionalLight3D、OmniLight3D 或 SpotLight3D
 setup_environment    → 天空、环境光、雾、色调映射
 setup_camera_3d      → 摄像机（可选 SpringArm3D 实现第三人称视角）
@@ -229,7 +230,7 @@ get_output_log             → 读取 print() 输出和警告
 analyze_scene_complexity   → 查找性能瓶颈
 analyze_signal_flow        → 可视化信号连接
 detect_circular_dependencies → 查找脚本/场景的循环引用
-find_unused_resources      → 清理未使用的文件
+find_unused_resources      → 清理候选：删除前用 find_script_references 逐个确认，并先询问用户
 find_broken_references     → 被移动或删除的文件：在哪里使用，以及候选文件
 repair_references          → 以 diff 显示修复；apply: true 写入，并保留备份
 get_performance_monitors   → FPS、内存、绘制调用、物理统计

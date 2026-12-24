@@ -72,7 +72,7 @@ func _create_shader(params: Dictionary) -> Dictionary:
 		return verify
 	watch_text_persistence(path, content.md5_text(), "create_shader")
 
-	_refresh_loaded_shader(path, content)
+	var in_editor := _refresh_loaded_shader(path, content)
 
 	# The type that the code itself names.
 	var out := {"path": path, "shader_type": shader_type, "created": true}
@@ -81,7 +81,8 @@ func _create_shader(params: Dictionary) -> Dictionary:
 		out["shader_type"] = named.get_string(1)
 		if params.has("shader_type"):
 			out["warning"] = "The code is of the type '%s', not '%s'. It was written as it is." % [named.get_string(1), shader_type]
-	return success(out)
+	out.merge(in_editor)
+	return success(_with_compile_errors(path, content, out))
 
 
 func _read_shader(params: Dictionary) -> Dictionary:
@@ -103,16 +104,48 @@ func _read_shader(params: Dictionary) -> Dictionary:
 	return success({"path": path, "content": content, "size": content.length()})
 
 
-func _refresh_loaded_shader(path: String, content: String) -> void:
+## The code compiles or not: Godot says that only in the Output panel, and later.
+func _with_compile_errors(path: String, content: String, out: Dictionary) -> Dictionary:
+	# An include file has no type of its own and is compiled where it is used.
+	if path.get_extension().to_lower() == "gdshaderinc":
+		return out
+	var from := _output_line_count()
+	out["compiles"] = shader_compiles(content, normalize_project_path(path))
+	if out["compiles"]:
+		return out
+	var errors: Array[String] = []
+	var lines := _output_lines()
+	var at := RegEx.create_from_string("(?:^|\\s)(?:[\\w:/. -]*):(\\d+) - (.+)$")
+	for i in range(from if from <= lines.size() else 0, lines.size()):
+		var found := at.search(lines[i])
+		if found != null:
+			var line := "line %s: %s" % [found.get_string(1), found.get_string(2).strip_edges()]
+			if not line in errors:
+				errors.append(line)
+	out["errors"] = errors
+	var warning := "The file was written, but the shader does not compile%s. Correct it before a scene that uses it is saved: until then Godot drops the values of its materials on saving." % (", see errors" if not errors.is_empty() else " (see get_output_log)")
+	out["warning"] = "%s %s" % [out["warning"], warning] if out.has("warning") else warning
+	return out
+
+
+## {} or, when the shader is open in the shader editor, what became of the text there.
+func _refresh_loaded_shader(path: String, content: String) -> Dictionary:
 	var normalized := normalize_project_path(path)
 	if normalized.is_empty():
-		return
+		return {}
+	var tab := shader_editor_tab(normalized)
+	show_in_shader_editor(tab, content)
 	if ResourceLoader.has_cached(normalized):
 		# The same object, so that every material that uses it shows the new code.
 		var shared: Resource = ResourceLoader.load(normalized)
 		if shared is Shader or shared is ShaderInclude:
 			shared.set("code", content)
 	EditorInterface.get_resource_filesystem().update_file(normalized)
+	if not tab["open"]:
+		return {}
+	if tab["text"] == null:
+		return {"shader_editor": "The shader is open in the shader editor, and the text there could not be replaced. Close it there without saving: saving a scene would write the old text into the file."}
+	return {"shader_editor": "The text in the shader editor was replaced, too."}
 
 
 func _edit_shader(params: Dictionary) -> Dictionary:
@@ -141,6 +174,7 @@ func _edit_shader_write(path: String, params: Dictionary) -> Dictionary:
 	var changes_made := 0
 	var content := ""
 	var not_found: Array = []
+	var in_editor := {}
 
 	if params.has("content"):
 		content = str(params["content"])
@@ -183,13 +217,14 @@ func _edit_shader_write(path: String, params: Dictionary) -> Dictionary:
 			return verify
 		watch_text_persistence(path, content.md5_text(), "edit_shader")
 
-		_refresh_loaded_shader(path, content)
+		in_editor = _refresh_loaded_shader(path, content)
 
 	var out := {"path": path, "changes_made": changes_made}
+	out.merge(in_editor)
 	if not not_found.is_empty():
 		out["not_found"] = not_found
 		out["warning"] = "Some texts were not in the shader, so nothing was replaced for them. The other replacements are written."
-	return success(out)
+	return success(_with_compile_errors(path, content, out))
 
 
 func _assign_shader_material(params: Dictionary) -> Dictionary:
@@ -213,29 +248,43 @@ func _assign_shader_material(params: Dictionary) -> Dictionary:
 
 	if not ResourceLoader.exists(shader_path):
 		return error_not_found("Shader '%s'" % shader_path)
+	if not (node is MeshInstance3D or "material" in node):
+		return error_invalid_params("Node '%s' (%s) does not support materials" % [node_path, node.get_class()])
 
 	var shader := load(shader_path) as Shader
 	if shader == null:
 		return error_invalid_params("Nothing was changed. '%s' is not a shader that loads" % shader_path)
+	var compiles := shader is VisualShader or compiles_with_its_file(shader)
+
+	var now: Variant = node.get("material_override" if node is MeshInstance3D else "material")
+	if now is ShaderMaterial and (now as ShaderMaterial).shader == shader:
+		return success({"node_path": node_path, "shader_path": shader_path, "assigned": true, "already_assigned": true,
+			"note": "The node has a material with this shader already. It was left as it is, with its values."})
 
 	var material := ShaderMaterial.new()
 	material.shader = shader
+	# Another shader: values of the same name and type go on.
+	var kept: Array[String] = []
+	if now is ShaderMaterial and (now as ShaderMaterial).shader != null:
+		var types := {}
+		for info: Dictionary in (now as ShaderMaterial).shader.get_shader_uniform_list():
+			types[info["name"]] = [info["type"], info["hint_string"] if info["type"] == TYPE_OBJECT else ""]
+		for info: Dictionary in shader.get_shader_uniform_list():
+			var value: Variant = (now as ShaderMaterial).get_shader_parameter(info["name"])
+			if value != null and types.get(info["name"], []) == [info["type"], info["hint_string"] if info["type"] == TYPE_OBJECT else ""]:
+				material.set_shader_parameter(info["name"], value)
+				kept.append(info["name"])
 
-	if node is CanvasItem:
-		set_property_with_undo(node, "material", material, "MCP: Assign shader material")
-	elif node is MeshInstance3D:
-		set_property_with_undo(node, "material_override", material, "MCP: Assign shader material")
-	else:
-		# Try generic material property
-		if "material" in node:
-			set_property_with_undo(node, "material", material, "MCP: Assign shader material")
-		else:
-			return error_invalid_params("Node '%s' (%s) does not support materials" % [node_path, node.get_class()])
+	set_property_with_undo(node, "material_override" if node is MeshInstance3D else "material", material, "MCP: Assign shader material")
 
 	var out := {"node_path": node_path, "shader_path": shader_path, "assigned": true}
+	if not kept.is_empty():
+		out["kept_values"] = kept
 	var fitting := Shader.MODE_CANVAS_ITEM if node is CanvasItem else Shader.MODE_SPATIAL
 	if (node is CanvasItem or node is MeshInstance3D) and shader.get_mode() != fitting:
 		out["warning"] = "A %s needs a shader of the type %s; this one draws nothing on it." % [node.get_class(), "canvas_item" if node is CanvasItem else "spatial"]
+	if not compiles:
+		out["warning"] = "The shader does not compile, so the node is not drawn with it. Correct it with edit_shader, which answers with the errors (without that tool: in its file)."
 	return success(out)
 
 
@@ -272,6 +321,8 @@ func _set_shader_param(params: Dictionary) -> Dictionary:
 		return unsaved
 
 	# The shader says which parameters there are and of which type.
+	if _has_no_parameters(material.shader):
+		compiles_with_its_file(material.shader)
 	var property := "shader_parameter/" + param_name
 	var names: Array = []
 	for entry: Dictionary in material.get_property_list():
@@ -304,7 +355,8 @@ func _set_shader_param(params: Dictionary) -> Dictionary:
 	# A material with a file of its own is written when the scene is saved.
 	mark_current_scene_unsaved()
 
-	return success({"node_path": node_path, "param": param_name, "value": str(material.get_shader_parameter(param_name))})
+	return success(with_users({"node_path": node_path, "param": param_name, "value": str(material.get_shader_parameter(param_name))}, material, node, "material",
+		"var n = EditorInterface.get_edited_scene_root().get_node(\"%s\"); n.%s = n.%s.duplicate()" % [get_edited_root().get_path_to(node), "material" if node is CanvasItem else "material_override", "material" if node is CanvasItem else "material_override"]))
 
 
 func _get_shader_params(params: Dictionary) -> Dictionary:

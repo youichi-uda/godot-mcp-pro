@@ -6,7 +6,7 @@
 
 ## Godot MCP Proとは？
 
-Godot 4エディタに直接接続する190のMCPツールを利用できます。シーンの作成、スクリプトの記述、プレイヤー入力のシミュレーション、実行中のゲームの検査など、ユーザーがこの会話から離れることなく、すべての操作が可能です。すべての変更はGodotのUndoRedoシステムを通じて行われるため、いつでもCtrl+Zで元に戻せます。
+Godot 4エディタに直接接続する209のMCPツールを利用できます。シーンの作成、スクリプトの記述、プレイヤー入力のシミュレーション、実行中のゲームの検査など、ユーザーがこの会話から離れることなく、すべての操作が可能です。すべての変更はGodotのUndoRedoシステムを通じて行われるため、いつでもCtrl+Zで元に戻せます。
 
 ## 基本ワークフロー
 
@@ -32,7 +32,6 @@ attach_script  → ノードにスクリプトをアタッチ
 update_property → position、scale、modulateなどを設定
 save_scene     → ディスクに保存
 reload_scene_from_path → 開いているシーンのファイルを自分で書き換えた後に、エディタへ読み直させる（未保存の変更があれば断る。discard_unsaved=true で捨てて読み直す）
-edit_resource → 開いているシーンが使う .tres を自分で書き換えた後にも 1 回呼ぶ。呼ばないと、どのシーンの保存でも古い中身に戻ることがある
 ```
 
 **例 — プレイヤーの作成：**
@@ -48,7 +47,8 @@ edit_resource → 開いているシーンが使う .tres を自分で書き換�
 
 ```
 create_scene         → root_type: Node3D
-add_mesh_instance    → プリミティブ（box、sphere、cylinder、plane）の追加、または.glb/.gltfのインポート
+add_mesh_instance    → プリミティブ（box、sphere、cylinder、plane）の追加
+add_scene_instance   → .glb/.gltfのモデルを、骨・アニメーション・マテリアルごと追加
 setup_lighting       → DirectionalLight3D、OmniLight3D、SpotLight3Dの追加
 setup_environment    → スカイ、アンビエントライト、フォグ、トーンマップ
 setup_camera_3d      → カメラ（オプションでSpringArm3Dによる三人称視点）
@@ -236,7 +236,7 @@ get_output_log             → print()出力と警告を読む
 analyze_scene_complexity   → パフォーマンスのボトルネックを特定
 analyze_signal_flow        → シグナル接続を可視化
 detect_circular_dependencies → 循環参照するスクリプト/シーンを検出
-find_unused_resources      → 未使用ファイルのクリーンアップ
+find_unused_resources      → 片付けの候補。消す前に1つずつfind_script_referencesで確かめ、ユーザーに聞く
 find_broken_references     → 移動・削除されたファイルへの参照を、使われている場所と候補つきで探す
 repair_references          → 直し方を差分で表示。apply: true で控えを取って書き込む
 get_performance_monitors   → FPS、メモリ、ドローコール、物理統計

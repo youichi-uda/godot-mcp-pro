@@ -752,6 +752,7 @@ func _before(command: String, params: Dictionary) -> Dictionary:
 		typed[0] = typed[0].keys()
 	var resources: Array = targets.filter(EditedResources.is_one)
 	if command in ToolEffects.REPLACE_RESOURCE:
+		ResourceFiles.look(true)  # what only another program changed is nobody's unsaved work
 		for path: String in resources:
 			if _resources.is_unsaved(path) and not _resources.is_only_by_tool(path):
 				return error_conflict("The editor has another %s than the file: it was edited in the Inspector and not saved, or another program changed the file. No copy of that can be made. Nothing was changed." % path, {"suggestion": "The user has to save it in Godot first, or start Godot again without saving it."})
@@ -3462,6 +3463,17 @@ func _refresh_editor(items: Array, settings: Array, texts: Dictionary) -> Dictio
 			_edited_by_person.erase(path)
 			_edited_by_tool.erase(path)
 			_failed_scene_saves.erase(path)
+	# An open scene that uses one of these still has it as it was, and its next save
+	# would write the difference into its own file.
+	for path in _open_scenes_using(scripts.keys().filter(func(one: String) -> bool: return is_scene_resource_path(one))):
+		if scripts.has(path):
+			continue
+		if unsaved_scenes().has(path) or _edits_meanwhile.has(path):
+			notes.append("%s is open with unsaved changes and still shows the scenes that it uses as they were before. Saving it now would write that into it: look at its instances first, or call reload_scene_from_path with discard_unsaved=true and make its changes again." % path)
+			continue
+		EditorInterface.reload_scene_from_path(path)
+		await get_tree().process_frame
+		await get_tree().process_frame
 	# Before Godot 4.7, reloading brings the tab to the front.
 	if not front.is_empty() and is_scene_path_open(front):
 		await _bring_to_front(front)
@@ -3507,6 +3519,32 @@ func _refresh_editor(items: Array, settings: Array, texts: Dictionary) -> Dictio
 		notes.append("The user went on editing the files in still_open while files were put back. The files on the disk were put back, the tabs in the editor keep the new edits: saving such a tab overwrites the file.")
 	if not notes.is_empty():
 		out["notes"] = notes
+	return out
+
+
+## Open scenes that use one of these files, also through another scene.
+func _open_scenes_using(files: Array) -> Array[String]:
+	var out: Array[String] = []
+	if files.is_empty():
+		return out
+	for open_path in get_open_scene_paths():
+		var seen := {open_path: true}
+		var todo: Array = [open_path]
+		while not todo.is_empty():
+			var one: String = todo.pop_back()
+			for dependency in ResourceLoader.get_dependencies(one):
+				var path: String = dependency.get_slice("::", 2) if dependency.contains("::") else dependency
+				var id := ResourceUID.text_to_id(dependency.get_slice("::", 0)) if dependency.begins_with("uid://") else ResourceUID.INVALID_ID
+				if id != ResourceUID.INVALID_ID and ResourceUID.has_id(id):
+					path = ResourceUID.get_id_path(id)
+				path = _path_of(path)
+				if path in files:
+					out.append(_path_of(open_path))
+					todo.clear()
+					break
+				if is_scene_resource_path(path) and not seen.has(path):
+					seen[path] = true
+					todo.append(path)
 	return out
 
 

@@ -5,6 +5,7 @@ const RuntimeCommands := preload("res://addons/godot_mcp/commands/runtime_comman
 const LintCommands := preload("res://addons/godot_mcp/commands/gdscript_lint_commands.gd")
 const ScriptCommands := preload("res://addons/godot_mcp/commands/script_commands.gd")
 const CodeLines := preload("res://addons/godot_mcp/utils/code_lines.gd")
+const Pictures := preload("res://addons/godot_mcp/utils/pictures.gd")
 
 
 func get_commands() -> Dictionary:
@@ -248,6 +249,7 @@ func _get_editor_screenshot(params: Dictionary) -> Dictionary:
 	var image: Image = texture.get_image()
 	if image == null:
 		return error_internal("Could not get image from viewport")
+	image = Pictures.as_shown(image, viewport)
 
 	var extra := {"source": source}
 	if not wait_info.is_empty():
@@ -1272,6 +1274,7 @@ func _get_unsaved_state(_params: Dictionary) -> Dictionary:
 
 
 func _tabs_up_to_date() -> void:
+	keep_unsaved_mark()
 	if not EditorInterface.has_method("get_unsaved_scenes"):
 		for _i: int in 3:
 			await get_tree().process_frame
@@ -1470,6 +1473,14 @@ func _save_all(params: Dictionary) -> Dictionary:
 			if not optional_bool(params, "discard_outside_changes", false):
 				return error_changed_outside(changed_outside)
 			notes.append("Changes that were made to these files outside the editor were written over: %s" % ", ".join(changed_outside))
+		var values := guard_shader_values(params, get_open_scene_paths() + [""])
+		if not values.is_empty():
+			return values
+		var files := guard_resource_files(params)
+		if files.has("error"):
+			return files
+		if files.has("note"):
+			notes.append(files["note"])
 
 	# Register every buffer whose edits are not on disk as protected BEFORE
 	# saving: Godot clears the modified flag even when the write fails, and
@@ -1533,6 +1544,8 @@ func _save_all(params: Dictionary) -> Dictionary:
 					script_md5_before[sp] = FileAccess.get_md5(sp)
 		var was_playing := get_editor().is_playing_scene()
 		EditorInterface.save_all_scenes()
+		shader_values_saved()
+		ResourceFiles.note_saved()
 		# save_all_scenes() stops a running game (verified on 4.7.2).
 		handle_implicit_stop(was_playing)
 		if not script_md5_before.is_empty():
@@ -1758,10 +1771,72 @@ func _still_unsaved(before_list: Variant, after_list: Variant) -> Array:
 func _set_auto_dismiss(params: Dictionary) -> Dictionary:
 	var enabled: bool = params.get("enabled", true)
 	editor_plugin.auto_dismiss_dialogs = enabled
-	return success({
+	editor_plugin.auto_dismiss_until_ms = Time.get_ticks_msec() + AUTO_DISMISS_SEC * 1000
+	var out := {
 		"auto_dismiss": enabled,
 		"message": "Auto-dismiss dialogs %s" % ("enabled" if enabled else "disabled"),
-	})
+	}
+	if enabled:
+		out["turns_off_after_sec"] = AUTO_DISMISS_SEC
+	if not dialogs_answered.is_empty():
+		out["answered"] = dialogs_answered.duplicate()
+	if not dialogs_left.is_empty():
+		out["left_open"] = dialogs_left.values()
+	dialogs_answered.clear()
+	dialogs_left.clear()
+	return success(out)
+
+
+## set_auto_dismiss also ends by itself: the person goes on working in the editor.
+const AUTO_DISMISS_SEC := 600
+## What was done to dialogs since the last set_auto_dismiss: texts.
+static var dialogs_answered: Array = []
+static var dialogs_left := {}
+
+
+## Answers one dialog, if it is one of those that may be answered without the
+## person: a notice that has only OK, a question about files that changed outside
+## the editor when no unsaved work is lost by it, and the one about missing files
+## (closed). Everything else is a question of the person's own work.
+func answer_dialog(dialog: AcceptDialog) -> void:
+	var what := ("%s: %s" % [dialog.title, dialog.dialog_text]).trim_prefix(": ").trim_suffix(": ").replace("\n", " ").left(300)
+	# Its OK button is "Open Anyway", which opens the broken scene and makes it
+	# the edited scene, so later commands would land in the wrong scene.
+	if dialog.is_class("DependencyErrorDialog"):
+		dialog.hide()
+		_answered("Closed without opening the scene", what)
+		return
+	var on_ok := _handlers(dialog, "confirmed")
+	var why := "a question for the person"
+	if on_ok.contains("::reload_scripts"):
+		# Also JSON and other texts, which are not among the scripts.
+		var unsaved := EditorInterface.get_script_editor().get_open_script_editors().any(func(tab: ScriptEditorBase) -> bool:
+			var edit := tab.get_base_editor() as TextEdit
+			return edit != null and edit.get_version() != edit.get_saved_version())
+		why = "" if not unsaved else "scripts in the script editor have unsaved changes, which reloading could throw away"
+	elif on_ok.contains("::_reload_modified_scenes"):
+		# On OK Godot looks again at the time of every open scene's file, not only at
+		# those in the list, and not at what is in them. One without a file it leaves alone.
+		var lost := unsaved_or_all_open_scenes().filter(func(path: String) -> bool: return not path.is_empty() and FileAccess.get_modified_time(path) != _scene_times.get(path, -1))
+		why = "" if lost.is_empty() else "reloading could throw away the unsaved changes in %s" % ", ".join(lost)
+	elif dialog.get_class() == "AcceptDialog" and dialog.get_script() == null and on_ok.is_empty() and _handlers(dialog, "custom_action").is_empty() and not dialog.dialog_text.is_empty():
+		why = ""
+	if why.is_empty():
+		dialog.get_ok_button().emit_signal("pressed")
+		_answered("Pressed OK", what)
+	elif not dialogs_left.has(dialog.get_instance_id()):
+		dialogs_left[dialog.get_instance_id()] = "%s (%s)" % [what, why]
+		push_warning("[MCP] Left a dialog open: %s" % dialogs_left[dialog.get_instance_id()])
+
+
+func _answered(how: String, what: String) -> void:
+	dialogs_answered.append("%s: %s" % [how, what])
+	push_warning("[MCP] Auto-dismissed editor dialog. %s: %s" % [how, what])
+
+
+## The names of what is connected, in any language of the editor.
+func _handlers(dialog: AcceptDialog, on: String) -> String:
+	return " ".join(dialog.get_signal_connection_list(on).map(func(one: Dictionary) -> String: return str(one["callable"])))
 
 
 ## Main screens that EditorInterface.set_main_screen_editor() accepts on every

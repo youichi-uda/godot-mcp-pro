@@ -89,7 +89,7 @@ export function registerRuntimeTools(
 
   server.tool(
     "execute_game_script",
-    "Execute arbitrary GDScript code inside the running game process. Use _mcp_print() to output values. Has access to the live scene tree and all game nodes. The code is always GDScript, also in a C# (Godot .NET) project: reach C# nodes by their C# names, e.g. node.call(\"TakeDamage\", 2), node.get(\"Hp\"), node.connect(\"Hit\", callable) for a [Signal] HitEventHandler.",
+    "Execute arbitrary GDScript code inside the running game process. Use _mcp_print() to output values. Code that takes longer than timeout_sec is not stopped: it goes on in the game, so do not send it a second time. Has access to the live scene tree and all game nodes. The code is always GDScript, also in a C# (Godot .NET) project: reach C# nodes by their C# names, e.g. node.call(\"TakeDamage\", 2), node.get(\"Hp\"), node.connect(\"Hit\", callable) for a [Signal] HitEventHandler.",
     {
       code: z
         .string()
@@ -125,7 +125,7 @@ export function registerRuntimeTools(
 
   server.tool(
     "find_ui_elements",
-    "Find all visible UI elements (Button, Label, LineEdit, CheckBox, Slider, etc.) in the running game. Returns each element's text, type, position, and center point for clicking.",
+    "Find the UI elements (Button, Label, LineEdit, CheckBox, Slider, etc.) in the running game, also those of an open dialog. Returns each element's text as it is translated on the screen (text_key: what it is translated from), type, position, and center point for clicking. on_screen: false with not_seen_because: a player does not see it now (transparent, scrolled away, not typed out yet, outside the screen). What lies in front of an element is not looked at.",
     {
       type_filter: z
         .string()

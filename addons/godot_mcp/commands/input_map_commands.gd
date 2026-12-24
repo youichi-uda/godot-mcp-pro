@@ -98,22 +98,32 @@ func _set_input_action(params: Dictionary) -> Dictionary:
 	if not blocked.is_empty():
 		return blocked
 
-	# Also update the runtime InputMap
-	if not InputMap.has_action(action_name):
+	# Also update the runtime InputMap. The editor itself is used with the ui_ actions.
+	if action_name.begins_with("ui_"):
+		pass
+	elif not InputMap.has_action(action_name):
 		InputMap.add_action(action_name, deadzone)
 	else:
 		InputMap.action_set_deadzone(action_name, deadzone)
 		InputMap.action_erase_events(action_name)
-	for event in events:
-		InputMap.action_add_event(action_name, event)
+	if not action_name.begins_with("ui_"):
+		for event in events:
+			InputMap.action_add_event(action_name, event)
 
-	return success({
+	var out := {
 		"action": action_name,
 		"deadzone": deadzone,
 		"events_count": events.size(),
 		"events": events.map(_serialize_event),
 		"saved": true,
-	})
+	}
+	var removed: Array = []
+	for event: Variant in old.get("events", []) if old is Dictionary else []:
+		if event is InputEvent and not events.any(func(one: InputEvent) -> bool: return one.is_match(event)):
+			removed.append(_serialize_event(event))
+	if not removed.is_empty():
+		out["removed_events"] = removed
+	return success(out)
 
 
 func _serialize_event(event: InputEvent) -> Dictionary:

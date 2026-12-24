@@ -523,6 +523,7 @@ func _aim(_f: int) -> void:
 	event.position = get_tree().root.get_final_transform() * _pointer
 	event.global_position = event.position
 	event.relative = Vector2(_rng.randf_range(-60, 60), _rng.randf_range(-30, 30))
+	event.screen_relative = event.relative
 	_send(event)
 
 

@@ -113,7 +113,7 @@ For clients that connect by URL: `node server/build/index.js --http` and `http:/
 
 ## Tested on
 
-Version 1.28.0: the addon, which both editions share, with Godot 4.4.1, 4.5.1, 4.6.2, 4.7.2 and 4.8 on Ubuntu 22.04 and with 4.4.1 and 4.8 on Windows 11 and macOS (Apple silicon). The Free Edition itself with 4.4.1 and 4.8 on Windows 11, C# with Godot .NET included, and with 4.8 on macOS: every tool was called in an editor without a window, from an empty project to a game that is played, fails, is fixed and works. The setup was tested on Windows 11 without Node.js.
+Version 1.30.0: the addon, which both editions share, with Godot 4.4.1 and 4.8 on Ubuntu 22.04, Windows 11 and macOS (Apple silicon), and in part with 4.5.1, 4.6.2 and 4.7.2 on Ubuntu. The Free Edition itself with 4.4.1 and 4.8 on Windows 11, C# with Godot .NET included, and with 4.8 on macOS: every tool was called in an editor without a window, from an empty project to a game that is played, fails, is fixed and works. The setup was tested on Windows 11 without Node.js.
 
 Not tested for this version: C# on macOS and Linux, Windows on Arm.
 

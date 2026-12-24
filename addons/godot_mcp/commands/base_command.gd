@@ -7,6 +7,7 @@ var editor_plugin: EditorPlugin
 ## Override in subclasses: return {"method_name": Callable}
 const ValueParser := preload("res://addons/godot_mcp/utils/property_parser.gd")
 const KeptReferences := preload("res://addons/godot_mcp/utils/kept_references.gd")
+const ResourceFiles := preload("res://addons/godot_mcp/utils/resource_files.gd")
 
 
 func get_commands() -> Dictionary:
@@ -201,6 +202,12 @@ func normalize_project_path(path: String) -> String:
 	return ProjectSettings.localize_path(path).simplify_path()
 
 
+## The folder that a tool looks through. "" and "/" are what a caller means by all of it.
+func folder_param(params: Dictionary) -> String:
+	var path := normalize_project_path(optional_string(params, "path", "res://"))
+	return "res://" if path in ["", "/", "."] else path
+
+
 ## Refuses a folder that cannot be searched: a misspelt one would look as if it
 ## were empty. {} or an error.
 func guard_folder(path: String) -> Dictionary:
@@ -387,58 +394,15 @@ func save_resource_checked(resource: Resource, path: String) -> Dictionary:
 
 
 ## Do two resources hold the same? Parts with a file of their own count by path.
-func same_content(a: Variant, b: Variant, depth := 0) -> bool:
-	if typeof(a) != typeof(b):
-		return false
-	if a is Object or b is Object:
-		if a == b or depth > 12:
-			return true
-		if not (a is Resource and b is Resource) or a.get_class() != b.get_class():
-			return false
-		if depth > 0 and not a.resource_path.is_empty() and not a.resource_path.contains("::"):
-			return a.resource_path == b.resource_path
-		# The items of a Theme, for example, are properties that come and go.
-		var properties := stored_properties(a)
-		if not _same_names(properties, stored_properties(b)):
-			return false
-		for property in properties:
-			if not same_content(a.get(property), b.get(property), depth + 1):
-				return false
-		return true
-	if a is Array:
-		if a.size() != b.size():
-			return false
-		for i in a.size():
-			if not same_content(a[i], b[i], depth + 1):
-				return false
-		return true
-	if a is Dictionary:
-		return a.size() == b.size() and a.keys().all(func(key: Variant) -> bool: return b.has(key) and same_content(a[key], b[key], depth + 1))
-	return a == b
+func same_content(a: Variant, b: Variant) -> bool:
+	return ResourceFiles.same_content(a, b)
 
 
 func stored_properties(resource: Resource) -> PackedStringArray:
-	var out: PackedStringArray = []
-	for info in resource.get_property_list():
-		if info["usage"] & PROPERTY_USAGE_STORAGE and not info["name"] in ["resource_path", "resource_scene_unique_id"]:
-			out.append(info["name"])
-	return out
-
-
-static func _same_names(a: PackedStringArray, b: PackedStringArray) -> bool:
-	var x := a.duplicate()
-	var y := b.duplicate()
-	x.sort()
-	y.sort()
-	return x == y
+	return ResourceFiles.stored_properties(resource)
 
 
 ## ── Resources with a file of their own ────────────────────────────────────
-
-## What the editor itself wrote: path -> MD5. A file that differs from this, and is
-## younger than this editor, was changed by another program.
-static var _editor_wrote := {}
-
 
 func _note_written(path: String) -> void:
 	note_written(path)
@@ -446,7 +410,7 @@ func _note_written(path: String) -> void:
 
 ## Also for the checkpoints: what they put back is no other program's work.
 static func note_written(path: String) -> void:
-	_editor_wrote[path] = FileAccess.get_md5(path)
+	ResourceFiles.note_tool_wrote(path)
 
 
 ## Loads what is in the file, not what the editor has in memory. A script or
@@ -455,37 +419,6 @@ func _load_from_disk(path: String) -> Resource:
 	if path.get_extension().to_lower() in ["gd", "cs", "gdshader", "gdshaderinc"]:
 		return ResourceLoader.load(path)
 	return ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
-
-
-## Gives the resource that is in use the content of another one, as Godot does
-## when a file has changed: whatever uses it shows the new content. False, and
-## nothing changed, when this kind of resource cannot be made the same.
-func _take_content(used: Resource, from: Resource) -> bool:
-	if not _same_names(stored_properties(used), stored_properties(from)):
-		var trial := used.duplicate()
-		if trial == null:
-			return false
-		_copy_content(trial, from)
-		if not same_content(trial, from):
-			return false
-	_copy_content(used, from)
-	return true
-
-
-func _copy_content(to: Resource, from: Resource) -> void:
-	if to.get_script() != from.get_script():
-		to.set_script(from.get_script())
-	var wanted := stored_properties(from)
-	if not _same_names(stored_properties(to), wanted):
-		# Properties that the other one does not have: start empty.
-		if to is Theme:
-			(to as Theme).clear()
-		elif to.has_method("reset_state"):
-			to.call("reset_state")
-	for property in wanted:
-		if property != "script":
-			to.set(property, from.get(property))
-	to.emit_changed()
 
 
 ## Has the resource changes that are not saved? null: this Godot (before 4.6)
@@ -502,26 +435,31 @@ func _is_edited(resource: Resource) -> Variant:
 func bring_up_to_date(resource: Resource, path: String, guard_parts: bool = false) -> Dictionary:
 	var out := {"resource": resource, "note": ""}
 	var on_disk := _load_from_disk(path)
-	if on_disk != null and (on_disk == resource or same_content(resource, on_disk)):
+	if on_disk != null and (on_disk == resource or ResourceFiles.is_same(resource, on_disk)):
 		return out
 	if on_disk == null:
 		return error_conflict("Godot cannot read '%s' as it is on disk, and saving would write an older state over it. Nothing was changed." % path, {
 			"suggestion": "Correct the file (get_editor_errors names the line), then repeat the call.",
 		})
+	# What was noted when both were the same tells it for sure.
+	var changed: Variant = ResourceFiles.was_changed_outside(resource.resource_path)
 	var editor_start := Time.get_unix_time_from_system() - Time.get_ticks_msec() / 1000.0
-	if FileAccess.get_modified_time(path) <= editor_start or FileAccess.get_md5(path) == _editor_wrote.get(resource.resource_path, ""):
+	if changed == false or ResourceFiles.is_as_tool_wrote(path) or (changed == null and FileAccess.get_modified_time(path) <= editor_start):
 		return out
-	var edited: Variant = _is_edited(resource)
+	var edited: Variant = ResourceFiles.was_edited(resource.resource_path, resource)
+	guard_parts = guard_parts and edited == null
+	if edited == null:
+		edited = _is_edited(resource)
 	if edited == true:
 		return error_conflict("'%s' was changed by another program, and the editor has changes of it that are not saved. Nothing was changed." % path, {
-			"suggestion": "Save the resource in Godot to keep the editor's changes, or close the scenes that use it and open them again to take the file.",
+			"suggestion": "Call save_scene first: with discard_outside_changes=true it keeps the editor's version, with take_outside_changes=true the file's. Then repeat the call.",
 		})
 	if guard_parts and _has_edited_part(resource, on_disk):
 		return error_conflict("'%s' was changed by another program, and a built-in part of it is different in the editor. That may be a change that was not saved, or only the older state of the file: Godot does not tell. Nothing was changed." % path, {
 			"suggestion": "To keep the editor's version, save it in Godot. To take the file, close the scenes that use it and open them again, or call edit_resource on it (that takes the file over), then repeat the call.",
 		})
 	if resource.get_class() == on_disk.get_class():
-		if not _take_content(resource, on_disk):
+		if not ResourceFiles.take_content(resource, on_disk):
 			return error_conflict("'%s' was changed by another program, and the editor cannot take that over while the resource is in use. Nothing was changed." % path, {
 				"suggestion": "Reload the project in Godot (Project > Reload Current Project), then repeat the call.",
 			})
@@ -539,7 +477,7 @@ func bring_up_to_date(resource: Resource, path: String, guard_parts: bool = fals
 ## later would bring the old one back.
 func replace_in_use(used: Resource, resource: Resource, path: String) -> void:
 	note_written(path)
-	if used != null and used.get_class() == resource.get_class() and _take_content(used, resource):
+	if used != null and used.get_class() == resource.get_class() and ResourceFiles.take_content(used, resource):
 		# It is as in the file now: no unsaved changes.
 		if EditorInterface.has_method("set_object_edited"):
 			EditorInterface.call("set_object_edited", used, false)
@@ -580,7 +518,7 @@ func keep_references(resource: Resource, path: String, replaced: Array = []) -> 
 	if on_disk == null or not KeptReferences.lost(path, on_disk, replaced).is_empty():
 		return error_references_lost("'%s' would lose references" % path, gone)
 	# They can be read by now, only the editor still has the state from before.
-	if _is_edited(resource) != true and KeptReferences.only_lost(resource, on_disk) and _take_content(resource, on_disk):
+	if _is_edited(resource) != true and KeptReferences.only_lost(resource, on_disk) and ResourceFiles.take_content(resource, on_disk):
 		if EditorInterface.has_method("set_object_edited"):
 			EditorInterface.call("set_object_edited", resource, false)
 		return {"note": "The editor had '%s' in memory without %s; it took them from the file before this change." % [path, ", ".join(gone)]}
@@ -820,6 +758,307 @@ func guard_own_resource(resource: Resource) -> Dictionary:
 	})
 
 
+## The nodes of the open scene, other than `except`, that use this very resource.
+## A copied node shares its material, animations and states with the original.
+func users_of(resource: Resource, except: Node) -> Array[String]:
+	var out: Array[String] = []
+	var root := get_edited_root()
+	if resource == null or root == null:
+		return out
+	var looked := {}
+	for node: Node in [root] + root.find_children("*", "", true, false):
+		if node == except or (node.owner == null and node != root):
+			continue
+		for info: Dictionary in node.get_property_list():
+			if info["usage"] & PROPERTY_USAGE_STORAGE and info["type"] in [TYPE_OBJECT, TYPE_ARRAY, TYPE_DICTIONARY] and _reaches(node.get(info["name"]), resource, looked):
+				out.append(str(root.get_path_to(node)))
+				break
+	return out
+
+
+func _reaches(value: Variant, wanted: Resource, looked: Dictionary) -> bool:
+	if value is Array:
+		return (value as Array).any(func(one: Variant) -> bool: return _reaches(one, wanted, looked))
+	if value is Dictionary:
+		return _reaches((value as Dictionary).values(), wanted, looked)
+	if not value is Resource:
+		return false
+	if value == wanted:
+		return true
+	# Large, and nothing in them that a tool changes
+	if value is Image or value is Script or value is ImageTexture or value is PackedScene or (value is Animation and not wanted is Animation):
+		return false
+	var id := (value as Resource).get_instance_id()
+	if not looked.has(id):
+		looked[id] = false
+		if value is ArrayMesh:
+			for i in (value as ArrayMesh).get_surface_count():
+				looked[id] = looked[id] or _reaches((value as ArrayMesh).surface_get_material(i), wanted, looked)
+		else:
+			for info: Dictionary in (value as Resource).get_property_list():
+				if info["usage"] & PROPERTY_USAGE_STORAGE and info["type"] in [TYPE_OBJECT, TYPE_ARRAY, TYPE_DICTIONARY] and _reaches(value.get(info["name"]), wanted, looked):
+					looked[id] = true
+					break
+	return looked[id]
+
+
+## Adds to an answer which other nodes were changed along, because they use the
+## same resource. how: the line for execute_editor_script that parts them.
+func with_users(out: Dictionary, resource: Resource, node: Node, what: String, how: String) -> Dictionary:
+	var others := users_of(resource, node)
+	if not others.is_empty():
+		out["also_changed_nodes"] = others.slice(0, 20)
+		out["shared"] = "%s use%s the same %s, so this changed there, too (undo takes it back). To change '%s' alone, first give it a copy of its own (without that tool: Make Unique (Recursive) in the Inspector), with execute_editor_script: %s" % [
+			"'%s'" % others[0] if others.size() == 1 else "%d other nodes" % others.size(), "s" if others.size() == 1 else "", what, get_edited_root().get_path_to(node), how]
+	return out
+
+
+## A shader that does not compile has no parameters for Godot, and saving a scene
+## then takes the values of its materials out of the file. Call before scenes are
+## saved. {} or an error.
+## paths: the scenes that are written.
+static var _values_given_up := {}  # material: the code of its shader, when its values were lost with a save the caller asked for
+static var _values_going := {}  # path of the scene or of the material: {md5: of its file before that save, materials: as above}
+func guard_shader_values(params: Dictionary, paths: Array, done := "Nothing was saved.") -> Dictionary:
+	_values_going.clear()
+	_take_open_shaders()
+	# Without a window Godot does not compile, and keeps the values.
+	if DisplayServer.get_name() == "headless":
+		return {}
+	var broken := {}  # shader -> does not compile
+	var lost := {}  # shader path -> names of the values
+	var typed: Array[String] = []
+	var held_by := _materials_of_open_scenes(paths)
+	held_by.merge(_materials_of_edited_files())
+	for file_of: String in held_by:
+		var materials: Dictionary = held_by[file_of]
+		var in_file := ""
+		for material: ShaderMaterial in materials:
+			var shader := material.shader
+			if not _has_no_parameters(shader):
+				continue
+			var home := material.resource_path.get_slice("::", 0)
+			if not home.is_empty() and home != file_of:
+				continue  # not in this file
+			if not broken.has(shader):
+				broken[shader] = not compiles_with_its_file(shader, typed)
+			if not broken[shader] or _values_given_up.get(material.get_instance_id(), "") == shader.code.md5_text():
+				continue
+			if in_file.is_empty():
+				in_file = FileAccess.get_file_as_string(file_of) if not file_of.is_empty() else " "
+			var held := _parameter_names(shader.code, in_file).filter(func(name: String) -> bool: return material.get_shader_parameter(name) != null)
+			if held.is_empty():
+				continue
+			if optional_bool(params, "drop_shader_values", false):
+				if not _values_going.has(file_of):
+					_values_going[file_of] = {"md5": FileAccess.get_md5(file_of) if not file_of.is_empty() else "", "materials": {}}
+				_values_going[file_of]["materials"][material.get_instance_id()] = shader.code.md5_text()
+				continue
+			var file := shader.resource_path if not shader.resource_path.is_empty() else "a shader without a file"
+			lost[file] = lost.get(file, []) + held.filter(func(name: String) -> bool: return not name in lost.get(file, []))
+	if lost.is_empty():
+		return {}
+	return error_conflict("%s These shaders do not compile, and as long as that is so, saving takes the values of their materials out of the scene file: %s." % [
+		done, "; ".join(lost.keys().map(func(file: String) -> String: return "%s (%s)" % [file, ", ".join(PackedStringArray(lost[file]))]))], {
+		"shaders": lost.keys(),
+		"suggestion": "Correct the shader first, with edit_shader (it answers with the line of the error) or in its file, then repeat the call. %sTo save all the same and lose these values, call save_scene with drop_shader_values=true." % (
+			"The shader editor has text that is not saved in %s, and that counts more than the file: finish it there, or close it there without saving. " % ", ".join(typed) if not typed.is_empty() else ""),
+	})
+
+
+## Call after a save that guard_shader_values() let pass: what it took is gone, so
+## it does not stand in the way of the next one. A scene whose file is as it was
+## has not been written; sure: one that is known to be saved, under any name.
+func shader_values_saved(sure: Array = []) -> void:
+	for scene: String in _values_going:
+		if scene in sure or (not scene.is_empty() and FileAccess.get_md5(scene) != _values_going[scene]["md5"]):
+			_values_given_up.merge(_values_going[scene]["materials"], true)
+	_values_going.clear()
+
+
+## {scene path: {its shader materials}}
+func _materials_of_open_scenes(paths: Array) -> Dictionary:
+	var out := {}
+	var roots: Array = EditorInterface.call("get_open_scene_roots") if EditorInterface.has_method("get_open_scene_roots") else [get_edited_root()]
+	for root: Node in roots:
+		var path := normalize_project_path(root.scene_file_path) if root != null and not root.scene_file_path.is_empty() else ""
+		if root == null or not path in paths or (path.is_empty() and root != get_edited_root()):  # one without a file is saved only when it is in front
+			continue
+		var materials := {}
+		var seen := {}
+		for node: Node in [root] + root.find_children("*", "", true, false):
+			if node == root or node.owner != null:
+				_materials_of_node(node, materials, seen)
+		out[path] = out.get(path, {}).merged(materials)
+	# Before Godot 4.5 only the scene in front can be asked for. The roots of the
+	# others were noted when they were in front.
+	for id: int in _edits if not EditorInterface.has_method("get_open_scene_roots") else {}:
+		var root := instance_from_id(_edits[id]["root"]) as Node
+		var path := str(_edits[id]["path"])
+		if root == null or root == get_edited_root() or path.is_empty() or not path in paths:
+			continue
+		var materials := {}
+		var seen := {}
+		for node: Node in [root] + root.find_children("*", "", true, false):
+			if node == root or node.owner != null:
+				_materials_of_node(node, materials, seen)
+		out[path] = out.get(path, {}).merged(materials)
+	# One that never was. It is as in its file.
+	for path: String in paths:
+		if out.has(path) or path.is_empty() or not ResourceLoader.exists(path):
+			continue
+		var packed := load(path) as PackedScene
+		if packed == null:
+			continue
+		var materials := {}
+		var seen := {}
+		var state := packed.get_state()
+		for i in state.get_node_count():
+			for j in state.get_node_property_count(i):
+				_shader_materials(state.get_node_property_value(i, j), materials, seen)
+		out[path] = materials
+	return out
+
+
+## {path: {the material}} of the shader materials that are a file of their own and
+## have changes that are not saved: Godot writes them together with any scene,
+## whichever uses them. Those that are inside of other resource files are not looked for.
+func _materials_of_edited_files() -> Dictionary:
+	var out := {}
+	for path: String in ResourceFiles.in_memory():
+		var material := ResourceLoader.load(path) as ShaderMaterial
+		if material == null or not _has_no_parameters(material.shader):
+			continue
+		var edited: Variant = _is_edited(material)
+		if edited == true or (edited == null and _is_not_as_in_file(material, path)):
+			out[path] = {material: true}
+	return out
+
+
+## For Godot before 4.6, which does not tell what is edited. While a shader is
+## broken, the values are not among the properties of its material.
+func _is_not_as_in_file(material: ShaderMaterial, path: String) -> bool:
+	var saved := _load_from_disk(path) as ShaderMaterial
+	return saved == null or not ResourceFiles.is_same(material, saved) \
+		or _parameter_names(material.shader.code, FileAccess.get_file_as_string(path)).any(func(name: String) -> bool:
+			return not ResourceFiles.same_content(material.get_shader_parameter(name), saved.get_shader_parameter(name)))
+
+
+## So it is with one that does not compile, and with one that has none.
+func _has_no_parameters(shader: Shader) -> bool:
+	return shader != null and not shader is VisualShader and shader.get_shader_uniform_list().is_empty()
+
+
+func _parameter_names(code: String, in_file: String) -> Array:
+	var names := {}
+	for found in RegEx.create_from_string("\\buniform\\s+(?:(?:lowp|mediump|highp)\\s+)?\\w+(?:\\s*\\[[^\\]]*\\])?\\s+(\\w+)").search_all(code):
+		names[found.get_string(1)] = true
+	for found in RegEx.create_from_string("(?m)^shader_parameter/(\\w+) = ").search_all(in_file):
+		names[found.get_string(1)] = true
+	return names.keys()
+
+
+func _materials_of_node(node: Node, out: Dictionary, seen: Dictionary) -> void:
+	for info: Dictionary in node.get_property_list():
+		if info["usage"] & PROPERTY_USAGE_STORAGE and info["type"] in [TYPE_OBJECT, TYPE_ARRAY, TYPE_DICTIONARY]:
+			_shader_materials(node.get(info["name"]), out, seen)
+
+
+func _shader_materials(value: Variant, out: Dictionary, seen: Dictionary) -> void:
+	if value is Array:
+		for one: Variant in value:
+			_shader_materials(one, out, seen)
+	elif value is Dictionary:
+		_shader_materials((value as Dictionary).values(), out, seen)
+	elif value is Resource and not seen.has(value):
+		seen[value] = true
+		if value is ShaderMaterial:
+			out[value] = true
+		if value is ArrayMesh:
+			for i in (value as ArrayMesh).get_surface_count():
+				_shader_materials((value as ArrayMesh).surface_get_material(i), out, seen)
+		elif not (value is Image or value is Script or value is Shader or value is Texture or value is PackedScene or value is Animation):
+			for info: Dictionary in (value as Resource).get_property_list():
+				if info["usage"] & PROPERTY_USAGE_STORAGE and info["type"] in [TYPE_OBJECT, TYPE_ARRAY, TYPE_DICTIONARY]:
+					_shader_materials(value.get(info["name"]), out, seen)
+
+
+## Godot has no call for it. One parameter more is in the list only when all of the
+## code compiles.
+func shader_compiles(code: String, path := "") -> bool:
+	var probe := Shader.new()
+	var extra := "mcp_compiles"
+	while code.contains(extra):
+		extra += "_"
+	if path.begins_with("res://"):
+		# The probe has no folder where "near.gdshaderinc" could be.
+		code = RegEx.create_from_string("(?m)^(\\s*#\\s*include\\s*\")(?!\\w+://|/)").sub(code, "$1" + path.get_base_dir().trim_suffix("/") + "/", true).replace("\"res:/", "\"res://").replace("res:///", "res://")
+	probe.code = code + "\nuniform float %s;\n" % extra
+	return probe.get_shader_uniform_list().any(func(info: Dictionary) -> bool: return info["name"] == extra)
+
+
+## The same for a shader in use. Godot reads one that another program corrected only
+## when somebody clicks into its window, so what does not compile is read again first.
+## typed: gets the paths of those that have unsaved text in the shader editor.
+func compiles_with_its_file(shader: Shader, typed: Array[String] = []) -> bool:
+	if not shader_compiles(shader.code, shader.resource_path):
+		_read_shader_again(shader, typed, {})
+		if not shader_compiles(shader.code, shader.resource_path):
+			return false
+	if _has_no_parameters(shader) and (shader.code.contains("uniform") or shader.code.contains("include")):
+		shader.code = shader.code  # it was compiled when an included file was not there yet
+	return true
+
+
+## Godot writes the text of every tab in the shader editor over its file with the next
+## scene. So a tab where nothing was typed gets the text of its file first.
+func _take_open_shaders() -> void:
+	var base := EditorInterface.get_base_control()
+	if base == null:
+		return
+	var seen := {}
+	for list: ItemList in base.find_children("*", "ItemList", true, false):
+		if EditorInterface.get_file_system_dock().is_ancestor_of(list):
+			continue
+		for i in list.item_count:
+			var path := normalize_project_path(list.get_item_tooltip(i).get_slice("\n", 0).strip_edges())
+			if is_shader_resource_path(path) and path.begins_with("res://") and not seen.has(path) and ResourceLoader.has_cached(path) and FileAccess.file_exists(path):
+				seen[path] = true
+				var text := FileAccess.get_file_as_string(path)
+				var tab := shader_editor_tab(path)
+				var shown: TextEdit = tab["text"]
+				if FileAccess.get_open_error() != OK or shown == null or shown.get_version() != shown.get_saved_version() or shown.text == text.replace("\r\n", "\n"):
+					continue
+				show_in_shader_editor(tab, text)
+				ResourceLoader.load(path).set("code", text)
+
+
+## Gives a shader, or an included file, and all that it includes the text of their files.
+func _read_shader_again(one: Resource, typed: Array[String], seen: Dictionary) -> void:
+	if seen.has(one):
+		return
+	seen[one] = true
+	var path := normalize_project_path(one.resource_path)
+	var is_file := is_shader_resource_path(path) and FileAccess.file_exists(path)  # else it is part of a scene
+	var text := FileAccess.get_file_as_string(path) if is_file else ""
+	if is_file and FileAccess.get_open_error() == OK and (not text.is_empty() or one is ShaderInclude) \
+			and text.replace("\r\n", "\n") != str(one.get("code")).replace("\r\n", "\n"):
+		var tab := shader_editor_tab(path)
+		var shown: TextEdit = tab["text"]
+		if tab["open"] and (shown == null or shown.get_version() != shown.get_saved_version()):
+			typed.append(path)
+		else:
+			show_in_shader_editor(tab, text)
+			one.set("code", text)
+	for found in RegEx.create_from_string("(?m)^\\s*#\\s*include\\s*\"([^\"]+)\"").search_all(str(one.get("code"))):
+		var target := found.get_string(1)
+		if not target.contains("://"):
+			target = path.get_slice("::", 0).get_base_dir().path_join(target)
+		target = target.simplify_path()
+		if ResourceLoader.has_cached(target):
+			_read_shader_again(ResourceLoader.load(target), typed, seen)
+
+
 ## Helper: unwrap the (possibly multi-)wrapped {"result": ...} envelope returned
 ## by the game IPC channel. The game writes its own {"result": ...} envelope and
 ## the transport wraps it again, so consumers must unwrap defensively.
@@ -988,7 +1227,7 @@ func is_text_resource_open_in_script_editor(path: String) -> bool:
 	var target := normalize_project_path(path)
 	if target.is_empty():
 		return false
-	if is_shader_resource_path(target) and ResourceLoader.has_cached(target):
+	if is_shader_resource_path(target) and shader_editor_tab(target)["open"]:
 		return true
 	var script_editor := EditorInterface.get_script_editor()
 	if script_editor == null:
@@ -1001,7 +1240,62 @@ func is_text_resource_open_in_script_editor(path: String) -> bool:
 	return false
 
 
+## Is this shader open in the shader editor, and where is its text? {open, text: a
+## TextEdit or null}. Godot writes that text into the file when it saves a scene.
+## There is no API for it: the list beside the tabs has the paths.
+func shader_editor_tab(path: String) -> Dictionary:
+	var out := {"open": false, "text": null}
+	var base := EditorInterface.get_base_control()
+	if base == null:
+		return out
+	for list: ItemList in base.find_children("*", "ItemList", true, false):
+		if EditorInterface.get_file_system_dock().is_ancestor_of(list):
+			continue  # its files have the same tooltips
+		for i in list.item_count:
+			# "res://a.gdshader", perhaps with more lines below it
+			var shown := list.get_item_tooltip(i).get_slice("\n", 0).strip_edges()
+			var is_it := normalize_project_path(shown) == path or (OS.get_name() in ["Windows", "macOS"] and paths_match(normalize_project_path(shown), path))
+			if not is_shader_resource_path(shown) or not is_it:
+				continue
+			var index: int = list.get_item_metadata(i) if list.get_item_metadata(i) is int else i
+			var parent := list.get_parent()
+			while parent != null and parent != base:
+				for tabs: TabContainer in parent.find_children("*", "TabContainer", true, false):
+					if tabs.find_children("*", "ShaderTextEditor", true, false).is_empty() or index >= tabs.get_tab_count():
+						continue
+					out["open"] = true
+					var texts := tabs.get_tab_control(index).find_children("*", "CodeEdit", true, false)
+					out["text"] = texts[0] if not texts.is_empty() else null
+					return out
+				parent = parent.get_parent()
+	return out
+
+
+## Replaces the text of such a tab. Godot writes it into the file with the next scene.
+## Call it before the code of the shader is set: Godot gives that the text of the tab.
+func show_in_shader_editor(tab: Dictionary, content: String) -> void:
+	var text: TextEdit = tab["text"]
+	if text == null:
+		return
+	var plain := content.replace("\r\n", "\n")
+	if text.text != plain:
+		var line := text.get_caret_line()
+		text.text = plain
+		text.set_caret_line(mini(line, text.get_line_count() - 1))
+	text.tag_saved_version()
+
+
 func guard_text_resource_write(path: String, force: bool) -> Dictionary:
+	if not force and is_shader_resource_path(path):
+		var tab := shader_editor_tab(normalize_project_path(path))
+		if tab["open"]:
+			var typed: bool = tab["text"] != null and (tab["text"] as TextEdit).text != FileAccess.get_file_as_string(path).replace("\r\n", "\n")
+			return error_conflict("Nothing was written. '%s' is open in the shader editor%s." % [normalize_project_path(path), ", with changes that are not saved" if typed else ""], {
+				"path": normalize_project_path(path),
+				"unsaved_edits": typed,
+				"suggestion": "Close it there, or pass force=true: the text in the shader editor is then replaced, too%s." % (", and the unsaved changes with it (Ctrl+Z there brings them back)" if typed else ""),
+			})
+		return {}
 	if not force and is_text_resource_open_in_script_editor(path):
 		return error_conflict(
 			"Refusing to write open text resource '%s' outside the script editor state" % normalize_project_path(path),
@@ -1024,6 +1318,61 @@ func guard_text_resource_write(path: String, force: bool) -> Dictionary:
 func mark_current_scene_unsaved() -> void:
 	if EditorInterface.has_method("mark_scene_as_unsaved"):
 		EditorInterface.mark_scene_as_unsaved()
+	var id := _edited_history_id()
+	if _edits.has(id):
+		_edits[id]["saved"] = -1
+
+
+## What Godot forgets: when a scene comes to the front and one that it uses was
+## saved meanwhile, Godot builds the instances in it anew and clears its Undo
+## history, and with that also the mark for unsaved changes. The changes are still
+## in the tree, but save_all, "save before running" and closing the tab then pass
+## them over. So the version of each history is noted (history id -> {path, root,
+## saved: version when last saved, -1 when only Godot knows of a change, now}):
+## a rebuilt scene has a new root and the same history, one that was loaded again
+## from its file has a new history.
+static var _edits := {}
+
+
+func _edited_history_id() -> int:
+	var root := get_edited_root()
+	return EditorInterface.get_editor_undo_redo().get_object_history_id(root) if root != null else -1
+
+
+## Notes the scene in front, and puts a lost mark back.
+func keep_unsaved_mark() -> void:
+	var id := _edited_history_id()
+	if id <= 0:
+		return
+	var root := get_edited_root()
+	var version := EditorInterface.get_editor_undo_redo().get_history_undo_redo(id).get_version()
+	var path := normalize_project_path(root.scene_file_path) if not root.scene_file_path.is_empty() else ""
+	var marked: bool = EditorInterface.has_method("get_unsaved_scenes") and path in Array(EditorInterface.call("get_unsaved_scenes")).map(func(one: String) -> String: return normalize_project_path(one))
+	if not _edits.has(id):
+		# A history that has something to undo is not one that was just opened.
+		var fresh := not marked and not EditorInterface.get_editor_undo_redo().get_history_undo_redo(id).has_undo()
+		_edits[id] = {"path": path, "root": root.get_instance_id(), "saved": version if fresh else -1, "now": version}
+		return
+	var noted: Dictionary = _edits[id]
+	var rebuilt: bool = noted["root"] != root.get_instance_id()
+	if rebuilt and noted["saved"] != noted["now"] and not marked:
+		EditorInterface.mark_scene_as_unsaved()
+		noted["saved"] = -1
+	elif marked and noted["saved"] == version:
+		noted["saved"] = -1
+	elif version < noted["saved"]:
+		# Undone to before the save. Another change would have the same number.
+		noted["saved"] = -1
+	noted["path"] = path
+	noted["root"] = root.get_instance_id()
+	noted["now"] = version
+
+
+func _note_saved(path: String) -> void:
+	keep_unsaved_mark()
+	for id: int in _edits:
+		if _edits[id]["path"] == path:
+			_edits[id]["saved"] = _edits[id]["now"]
 
 
 ## ── Version-gated editor APIs ─────────────────────────────────────────────
@@ -1051,12 +1400,24 @@ func error_requires_godot(tool_name: String, min_version: String) -> Dictionary:
 ## Godot 4.7+). Returns null when this Godot cannot tell; null means unknown,
 ## never "nothing is unsaved".
 func get_unsaved_scene_paths() -> Variant:
+	keep_unsaved_mark()
 	if not EditorInterface.has_method("get_unsaved_scenes"):
 		return null
 	var paths: Array = []
 	for scene_path: String in EditorInterface.call("get_unsaved_scenes"):
 		paths.append(normalize_project_path(scene_path) if not scene_path.is_empty() else scene_path)
 	return paths
+
+
+## The open scenes that have unsaved changes, or all of them when this Godot does
+## not tell.
+func unsaved_or_all_open_scenes() -> Array:
+	var paths: Variant = get_unsaved_scene_paths()
+	if paths == null:
+		var editor: Node = load("res://addons/godot_mcp/commands/editor_commands.gd").new()
+		paths = editor.call("_unsaved_scenes_from_tabs")
+		editor.free()
+	return paths if paths is Array else Array(get_open_scene_paths())
 
 
 ## Paths of scripts whose script-editor buffer holds unsaved edits
@@ -1147,6 +1508,8 @@ func _prune_failed_scene_saves() -> void:
 ## The open scenes as the editor last read or wrote their files: {path: hash}.
 ## Static like _failed_scene_saves; scene_commands.gd keeps it up to date.
 static var _scene_files := {}
+static var _noted_scenes := false
+static var _scene_times := {}  # path -> time of the file at that moment
 ## Set while reload_plugin switches the plugin off and on.
 static var _plugin_reloads := false
 
@@ -1154,12 +1517,17 @@ static var _plugin_reloads := false
 ## Notes scenes that were opened since the last look, and forgets closed ones.
 func note_open_scenes() -> void:
 	var open_now := get_open_scene_paths()
+	# When the plugin starts, a file may have changed while its scene was edited.
+	var too_late: Array = unsaved_or_all_open_scenes() if not _noted_scenes else []
+	_noted_scenes = true
 	for path: String in _scene_files.keys():
 		if path not in open_now:
 			_scene_files.erase(path)
 	for path in open_now:
 		if not _scene_files.has(path) and FileAccess.file_exists(path):
 			_note_scene_file(path)
+			if path in too_late:
+				_scene_times.erase(path)
 
 
 func _note_scene_file(path: String) -> void:
@@ -1168,6 +1536,7 @@ func _note_scene_file(path: String) -> void:
 		_scene_files.erase(path)  # held by another program for a moment: looked at again
 	else:
 		_scene_files[path] = content
+		_scene_times[path] = FileAccess.get_modified_time(path)
 
 
 ## Empty when the file cannot be read. Other line ends, as Git makes them, are
@@ -1221,6 +1590,86 @@ func error_changed_outside(paths: Array[String]) -> Dictionary:
 		"changed_outside": paths,
 		"suggestion": "To take what is in the file, call reload_scene_from_path (without that tool: Scene > Reload Saved Scene in Godot); if the editor has unsaved edits of that scene it needs discard_unsaved=true, and you make them again afterwards. To keep the editor's scene and lose the change in the file, repeat the call with discard_outside_changes=true.",
 	})
+
+
+## Call right before Godot saves scenes, with the parameters of the tool. {} when no
+## resource file loses what another program wrote into it, {error}, or {note} when
+## the caller has chosen one of the two versions. done: what the error says.
+func guard_resource_files(params: Dictionary, done: String = "Nothing was saved.") -> Dictionary:
+	ResourceFiles.look(true, true)
+	var take := optional_bool(params, "take_outside_changes", false)
+	var keep := optional_bool(params, "discard_outside_changes", false)
+	if take and keep:
+		return error_invalid_params("%s Pass discard_outside_changes or take_outside_changes, not both" % done)
+	var found := ResourceFiles.chosen(take) if take or keep else ResourceFiles.blocking()
+	if found.is_empty():
+		return {}
+	var left := {}
+	var chosen: PackedStringArray = []
+	for path: String in found:
+		if take and ResourceFiles.take_file(path):
+			chosen.append(path)
+			continue
+		if keep and ResourceFiles.was_named(path):  # nobody chooses for a file unseen
+			# Godot would write it, too, but does not tell when it does not.
+			var failed := save_resource_checked(ResourceLoader.load(path), path)
+			if not failed.is_empty():
+				return failed
+			note_written(path)
+			ResourceFiles.note_written(path)
+			chosen.append(path)
+			continue
+		if ResourceFiles.blocking().has(path):
+			left[path] = ResourceFiles.blocking()[path]
+	ResourceFiles.note_named_in_answer(left.keys())
+	if left.is_empty():
+		return {"note": ("The editor took what another program had written into %s; the changes in the editor are gone." if take else "What another program had written into %s was replaced by the editor's version.") % ", ".join(chosen)} if not chosen.is_empty() else {}
+	var parts: PackedStringArray = []
+	for path: String in left:
+		match left[path]:
+			ResourceFiles.UNREADABLE:
+				parts.append("Godot cannot read '%s' as another program left it" % path)
+			ResourceFiles.REFERENCES:
+				parts.append("another program changed '%s', and the file names %s, which Godot cannot read" % [path, ", ".join(ResourceFiles.missing_references(path, _load_from_disk(path)))])
+			_:
+				parts.append("'%s' was changed both in the editor and by another program" % path)
+	var help: PackedStringArray = []
+	var why := left.values()
+	if ResourceFiles.UNREADABLE in why:
+		help.append("Correct the file (get_editor_errors names the line).")
+	if ResourceFiles.REFERENCES in why:
+		help.append("Put the missing files there, or call wait_for_import for new ones (without that tool: bring the Godot window to the front and wait).")
+	help.append("Then repeat the call." if not ResourceFiles.BOTH in why else "Look at the file and choose: save_scene with take_outside_changes=true takes the file and loses the change in the editor.")
+	help.append("save_scene with discard_outside_changes=true writes the editor's version over the file.")
+	var first := "; ".join(parts)
+	return error_conflict("%s Godot writes changed resource files together with the scenes, and that would destroy what is in the file: %s." % [done, first], {
+		"changed_outside": left.keys(),
+		"suggestion": " ".join(help),
+	})
+
+
+## The same for a game that is about to start: Godot saves before that, unless the
+## user has switched it off.
+func guard_save_before_play() -> Dictionary:
+	var setting := "run/auto_save/save_before_running"
+	var settings := EditorInterface.get_editor_settings()
+	if settings.has_setting(setting) and not settings.get_setting(setting):
+		return {}
+	# Before Godot 4.5 all open scenes are written, also those without a change, and
+	# before 4.7 the one in front.
+	var written := unsaved_or_all_open_scenes() if Engine.get_version_info().hex >= 0x040500 else get_open_scene_paths()
+	if Engine.get_version_info().hex < 0x040700 and get_edited_root() != null:
+		written.append(normalize_project_path(get_edited_root().scene_file_path))
+	var changed := scenes_changed_outside(written)
+	if not changed.is_empty():
+		return error_conflict("The game was not started: Godot saves the open scenes before that, and %s changed outside the editor since the editor loaded or saved %s. That change would be lost." % [
+			", ".join(changed.map(func(path: String) -> String: return "'%s'" % path)), "it" if changed.size() == 1 else "them",
+		], {
+			"changed_outside": changed,
+			"suggestion": "To take what is in the file, call reload_scene_from_path (without that tool: Scene > Reload Saved Scene in Godot); if the editor has unsaved edits of that scene it needs discard_unsaved=true, and you make them again afterwards. To keep the editor's scene, call save_scene with discard_outside_changes=true. Then start the game again.",
+		})
+	var values := guard_shader_values({}, written + [""], "The game was not started, because Godot saves the scenes before that.")
+	return values if not values.is_empty() else guard_resource_files({}, "The game was not started.")
 
 
 ## Remembers that saving these scripts failed while their buffers held the
@@ -1326,25 +1775,92 @@ func add_child_with_undo(parent: Node, child: Node, root: Node, action_name: Str
 ## no undo step is made when the value cannot be read or the object does not take
 ## it. {error} (a response to return), or {old, value, note}.
 func set_value_with_undo(target: Object, property: String, raw: Variant, action_name: String) -> Dictionary:
+	var before := values_before(target)
 	var done := ValueParser.assign(target, property, raw, get_edited_root())
 	if not done["ok"]:
+		put_back_values(target, before, property)
 		return {"error": error_invalid_params("Nothing was changed. " + done["error"])}
-	record_values_with_undo([{"target": target, "property": property, "old": done["old"], "value": done["value"]}], action_name)
+	done["along"] = changed_along(target, before, property)
+	record_values_with_undo([{"target": target, "property": property, "old": done["old"], "value": done["value"], "along": done["along"]}], action_name)
 	return done
 
 
-## One undo step for values that are set already: [{target, property, old, value}].
+## One undo step for values that are set already: [{target, property, old, value,
+## along}], in the order in which they were set. along: from changed_along().
 func record_values_with_undo(changes: Array, action_name: String) -> void:
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action(action_name)
 	for change: Dictionary in changes:
 		undo_redo.add_do_property(change["target"], change["property"], change["value"])
-		undo_redo.add_undo_property(change["target"], change["property"], change["old"])
 		if change["value"] is Resource:
 			undo_redo.add_do_reference(change["value"])
+	# From the last to the first: each one was set on what the one before had left.
+	for i: int in range(changes.size() - 1, -1, -1):
+		var change: Dictionary = changes[i]
+		undo_redo.add_undo_property(change["target"], change["property"], change["old"])
 		if change["old"] is Resource:
 			undo_redo.add_undo_reference(change["old"])
+		var along: Dictionary = change.get("along", {})
+		for property: String in along:
+			undo_redo.add_undo_property(change["target"], property, along[property]["old"])
+			if along[property]["old"] is Resource:
+				undo_redo.add_undo_reference(along[property]["old"])
 	undo_redo.commit_action(false)
+
+
+## Setting one value changes others: the value of a ProgressBar with its max_value,
+## all anchors with anchors_preset, the exported values with the script. Undo has to
+## bring them back as well. All that is saved of the object, to be taken before.
+func values_before(target: Object) -> Dictionary:
+	var out := {}
+	# These hold large lists, which are slow to read, and nothing that hangs together.
+	if target is Image or target is Texture or (target is Mesh and not target is PrimitiveMesh):
+		return out
+	for info: Dictionary in target.get_property_list():
+		if info["usage"] & PROPERTY_USAGE_STORAGE:
+			var value: Variant = target.get(info["name"])
+			out[info["name"]] = {"value": value.duplicate(true) if value is Array or value is Dictionary else value, "shown": info["usage"] & PROPERTY_USAGE_EDITOR != 0}
+	return out
+
+
+## Each of these also moves others of them, so that they are only put back together.
+const LAYOUT := ["layout_mode", "anchors_preset", "anchor_left", "anchor_top", "anchor_right", "anchor_bottom", "offset_left", "offset_top", "offset_right", "offset_bottom", "grow_horizontal", "grow_vertical"]
+
+
+## What is not as values_before() found it: {property: {old, new, shown}}, in the
+## order in which Godot sets them when it opens a scene. When the place of a Control is
+## another one: all that says where it is.
+func changed_along(target: Object, before: Dictionary, except: String) -> Dictionary:
+	var out := {}
+	for property: String in before:
+		if property == except:
+			continue
+		var old: Variant = before[property]["value"]
+		var now: Variant = target.get(property)
+		if typeof(now) != typeof(old) or now != old:
+			out[property] = {"old": old, "new": now, "shown": before[property]["shown"]}
+	if target is Control and (except in LAYOUT or LAYOUT.any(func(property: String) -> bool: return out.has(property))):
+		for property: String in LAYOUT:
+			if before.has(property):
+				out.erase(property)
+				out[property] = {"old": before[property]["value"], "new": target.get(property), "shown": before[property]["shown"]}
+	return out
+
+
+## After a value that was refused: a setter may have changed others by then.
+func put_back_values(target: Object, before: Dictionary, except: String) -> void:
+	var along := changed_along(target, before, except)
+	for property: String in along:
+		target.set(property, along[property]["old"])
+
+
+## For the answer: {property: {old, new}} of what the Inspector shows, too.
+func also_changed(along: Dictionary, prefix := "") -> Dictionary:
+	var out := {}
+	for property: String in along:
+		if along[property]["shown"] and along[property]["old"] != along[property]["new"]:
+			out[prefix + property] = {"old": ValueParser.serialize_value(along[property]["old"]), "new": ValueParser.serialize_value(along[property]["new"])}
+	return out
 
 
 ## Refuses parameters that cannot be read: {name: type}. Returns {} when all the
@@ -1435,10 +1951,21 @@ static func _is_line_of_function(code: String, from: int, at: int, indent: Strin
 
 ## The path that one of the patterns above has found. r"..." and @"..." mean what
 ## stands in them.
-static func path_in_code(code: String, hit: RegExMatch) -> String:
+static func path_in_code(code: String, hit: RegExMatch, csharp := false) -> String:
 	var group := 1 if hit.get_start(1) >= 0 else 2  # extends has its own in PRELOAD_IN_CODE
 	var raw := hit.get_start(group) >= 2 and code[hit.get_start(group) - 2] in ["r", "@"]
-	return hit.get_string(group) if raw else hit.get_string(group).c_unescape()
+	return hit.get_string(group) if raw else unescaped(hit.get_string(group), 8 if csharp else 6)
+
+
+## As GDScript reads what is between the quotes (C#: \\U has 8 digits); c_unescape() leaves \u00e9 alone.
+static func unescaped(text: String, digits := 6) -> String:
+	var out := ""
+	var at := 0
+	for hit: RegExMatch in RegEx.create_from_string("\\\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{%d})|[\\s\\S])" % digits).search_all(text):
+		var code := hit.get_string(1) + hit.get_string(2)
+		out += text.substr(at, hit.get_start() - at) + (hit.get_string().c_unescape() if code.is_empty() else char(code.hex_to_int()))
+		at = hit.get_end()
+	return out + text.substr(at)
 
 
 ## Code without its comments; everything else stays where it is. sign: "#" for GDScript,
@@ -1481,15 +2008,9 @@ func optional_value(params: Dictionary, key: String, type: int, default: Variant
 
 func set_property_with_undo(target: Object, property: String, new_value: Variant, action_name: String) -> void:
 	var old_value: Variant = target.get(property)
-	var undo_redo := get_undo_redo()
-	undo_redo.create_action(action_name)
-	undo_redo.add_do_property(target, property, new_value)
-	if new_value is Resource:
-		undo_redo.add_do_reference(new_value)
-	undo_redo.add_undo_property(target, property, old_value)
-	if old_value is Resource:
-		undo_redo.add_undo_reference(old_value)
-	undo_redo.commit_action()
+	var before := values_before(target)
+	target.set(property, new_value)
+	record_values_with_undo([{"target": target, "property": property, "old": old_value, "value": new_value, "along": changed_along(target, before, property)}], action_name)
 
 
 ## ── Game-command timeout diagnostics ──────────────────────────────────────────
@@ -2119,8 +2640,11 @@ func find_node_by_path(node_path: String) -> Node:
 	var root := get_edited_root()
 	if root == null:
 		return null
-	if node_path == "." or node_path == root.name:
+	if node_path == ".":
 		return root
+	# A child may have the name of the root, and get_scene_tree names it like this.
+	if node_path == root.name:
+		return root.get_node(node_path) if root.has_node(node_path) else root
 	# As the running game names it: /root/Main/Player
 	if node_path == "/root/" + root.name:
 		return root
@@ -2135,6 +2659,16 @@ func find_node_by_path(node_path: String) -> Node:
 		if root.has_node(rel):
 			return root.get_node(rel)
 	return null
+
+
+## Puts a Control where an anchor preset has it. In the way it had no size of its own
+## in, it keeps the one it has: Godot's own preset makes a Panel 0 x 0. A text gets
+## its smallest size, so that the text itself is where the preset says.
+func place_by_preset(control: Control, preset: int) -> void:
+	var smallest := control.get_combined_minimum_size()
+	# With the size set like this, because Godot 4.4 forgets the minimum size.
+	control.size = Vector2(smallest.x if smallest.x > 0.0 else control.size.x, smallest.y if smallest.y > 0.0 else control.size.y)
+	control.set_anchors_and_offsets_preset(preset, Control.PRESET_MODE_KEEP_SIZE)
 
 
 # ── What the tools know about the scripts they compiled ──────────────────────
@@ -2162,6 +2696,128 @@ static func note_compiled(path: String, compiles: bool, lines: PackedStringArray
 		_good_scripts[path] = [last, lines[last] if last >= 0 else ""]
 
 
+## Files that a script cannot be without, and that are gone: [{line, message}].
+## Before Godot 4.8 a script still compiles after such a file was deleted, until the
+## editor is opened again.
+static func missing_parts(path: String, code: String) -> Array:
+	if not (code.contains("preload") or code.contains("extends")):
+		return []
+	code = code_without_comments(code, "#")
+	var out: Array = []
+	var complete := RegEx.create_from_string(NOT_IN_STRINGS + "(?m)(?|\\bpreload\\s*\\(\\s*r?(?|\"((?:res|uid)://[^\"\\n]+)\"|'((?:res|uid)://[^'\\n]+)')\\s*,?\\s*\\)|^\\s*" + ANNOTATIONS + "(?:class(?:_name)?\\s+\\w+\\s+)?extends\\s+r?(?|\"((?:res|uid)://[^\"\\n]+)\"|'((?:res|uid)://[^'\\n]+)'))")
+	var found: Array = []
+	for hit: RegExMatch in complete.search_all(code):
+		found.append([hit.get_start(1), unescaped(hit.get_string(1))])
+	var one_string := RegEx.create_from_string("(r?)(?|\"((?:\\\\.|[^\"\\\\\\n])*)\"|'((?:\\\\.|[^'\\\\\\n])*)')")
+	var strings := "r?(?:\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*')"
+	for hit: RegExMatch in RegEx.create_from_string(NOT_IN_STRINGS + "\\bpreload\\s*\\(\\s*(" + strings + "(?:\\s*\\+\\s*" + strings + ")+)\\s*,?\\s*\\)").search_all(code):
+		var whole := ""
+		for piece: RegExMatch in one_string.search_all(hit.get_string(1)):
+			whole += piece.get_string(2) if piece.get_string(1) == "r" else unescaped(piece.get_string(2))
+		found.append([hit.get_start(1), whole if whole.contains("://") else path.get_base_dir().path_join(whole).simplify_path()])
+	for hit: RegExMatch in RegEx.create_from_string(PRELOAD_IN_CODE).search_all(code):
+		found.append([maxi(hit.get_start(1), hit.get_start(2)), path.get_base_dir().path_join(path_in_code(code, hit)).simplify_path()])
+	for one: Array in found:
+		var file := str(one[1])
+		if file.begins_with("uid://"):
+			var id := ResourceUID.text_to_id(file)
+			file = ResourceUID.get_id_path(id) if id != ResourceUID.INVALID_ID and ResourceUID.has_id(id) else ""
+		if file.is_empty() or not FileAccess.file_exists(file):  # ResourceLoader still knows it
+			out.append({"line": code.count("\n", 0, one[0]) + 1, "message": "The file \"%s\" does not exist." % one[1]})
+	return out
+
+
+## path -> [time of the file, hash of its text] when Godot last read it for a check.
+static var _checked_scripts := {}
+static var _checked_at := 0  # when that was, in seconds
+const REFRESH_MSEC := 8000
+
+
+## A check of one script uses what Godot has read of those it calls, and Godot does
+## not read them again when something else than the editor has written them. Reads
+## those that have changed since the last check. Returns how many are left.
+func read_changed_scripts(except := "") -> int:
+	var first := _checked_at == 0
+	# The time of a file is in seconds, so a file of the last ones may change unseen.
+	var unsure := (int(Time.get_unix_time_from_system() - Time.get_ticks_msec() / 1000.0) if first else _checked_at) - 2
+	_checked_at = int(Time.get_unix_time_from_system())
+	var changed: Array = []
+	var in_memory: Array = []
+	var dirs: Array = ["res://"]
+	var pause_at := Time.get_ticks_msec() + 50
+	while not dirs.is_empty():
+		if Time.get_ticks_msec() > pause_at:
+			await get_tree().process_frame
+			pause_at = Time.get_ticks_msec() + 50
+		var folder: String = dirs.pop_back()
+		var dir := DirAccess.open(folder)
+		if dir == null or dir.file_exists(".gdignore"):
+			continue
+		for one in dir.get_directories():
+			if not one.begins_with(".") and folder.path_join(one) != "res://addons/godot_mcp":
+				dirs.append(folder.path_join(one))
+		for one in dir.get_files():
+			if one.get_extension() != "gd":
+				continue
+			var path := folder.path_join(one)
+			if ResourceLoader.has_cached(path):
+				in_memory.append(path)
+			var time := FileAccess.get_modified_time(path)
+			var known: Array = _checked_scripts.get(path, [])
+			if not known.is_empty() and known[0] == time and time < unsure:
+				continue
+			var text := FileAccess.get_file_as_string(path)
+			var now := [time, text.hash()]
+			var is_new: bool = known.is_empty() and time >= unsure  # written since the editor started, or since the last check
+			if known.is_empty() and not is_new and ResourceLoader.has_cached(path):
+				var script := load(path) as GDScript
+				is_new = script != null and script.source_code != text
+			_checked_scripts[path] = now
+			if is_new or (not known.is_empty() and known[1] != now[1]):
+				changed.append(path)
+	changed.erase(except)
+	if not changed.is_empty():
+		var at_work := _scripts_at_work(in_memory)
+		changed = changed.filter(func(path: String) -> bool:
+			return not at_work.has(path) or (_broken_scripts.has(path) and at_work[path] == FileAccess.get_file_as_string(path)))
+	var give_up := Time.get_ticks_msec() + REFRESH_MSEC
+	var again: Array = []
+	# One may need another that comes later: those that fail get a second turn.
+	for todo: Array in [changed, again]:
+		while not todo.is_empty():
+			if Time.get_ticks_msec() > give_up:
+				for path: String in changed + again:
+					_checked_scripts[path] = [0, 0]  # next time
+				return changed.size() + again.size()
+			var path: String = todo.pop_front()
+			var script := ResourceLoader.load(path, "GDScript", ResourceLoader.CACHE_MODE_IGNORE) as GDScript
+			var works := script != null and script.reload(true) == OK
+			if works:
+				note_compiled(path, true, _output_lines())
+			elif todo == changed and changed.size() + again.size() > 0:
+				again.append(path)
+			else:
+				note_compiled(path, false, [])
+			await get_tree().process_frame
+	return 0
+
+
+## The @tool scripts among these, and what they extend: path -> the text that Godot has.
+## They can be running in the editor. Reading one again ends every function of it that
+## waits, and a new variable is then 0, "" or false in what is there already, not its
+## default: the next save would write that.
+func _scripts_at_work(paths: Array) -> Dictionary:
+	var out := {}
+	for path: String in paths:
+		var script := load(path) as GDScript if ResourceLoader.has_cached(path) else null
+		if script == null or not script.is_tool():
+			continue
+		while script != null:
+			out[script.resource_path] = script.source_code
+			script = script.get_base_script() as GDScript
+	return out
+
+
 ## Is this line about a script that compiled after the line was written?
 static func is_corrected_error(lines: PackedStringArray, i: int) -> bool:
 	if _good_scripts.is_empty() or not (lines[i].contains("Parse Error") or lines[i].contains("Compile Error") or lines[i].contains("Failed to load script")):
@@ -2173,3 +2829,44 @@ static func is_corrected_error(lines: PackedStringArray, i: int) -> bool:
 		# The panel may have been cleared since: then the place says nothing.
 		return i <= int(mark[0]) and int(mark[0]) < lines.size() and lines[mark[0]] == mark[1]
 	return false
+
+
+# ── The Output panel ─────────────────────────────────────────────────────────
+
+func _output_lines() -> PackedStringArray:
+	var rtl := _output_label()
+	return rtl.get_parsed_text().split("\n") if rtl != null else PackedStringArray()
+
+
+func _output_label() -> RichTextLabel:
+	var base: Control = get_editor().get_base_control()
+	if base == null:
+		return null
+	# By class: the node is only named "Output" in newer versions of Godot.
+	for panel in base.find_children("*", "EditorLog", true, false):
+		return _find_rtl_node(panel)
+	return null
+
+
+## Index where the next appended line will land. Output entries end with a
+## newline, so split() leaves a trailing empty element — counting elements
+## would point one past the new line and skip it.
+func _output_line_count() -> int:
+	var rtl := _output_label()
+	if rtl == null:
+		return 0
+	var text := rtl.get_parsed_text()
+	var count := text.split("\n").size()
+	if text.ends_with("\n"):
+		count -= 1
+	return maxi(0, count)
+
+
+func _find_rtl_node(node: Node) -> RichTextLabel:
+	if node is RichTextLabel:
+		return node
+	for child in node.get_children():
+		var found := _find_rtl_node(child)
+		if found:
+			return found
+	return null

@@ -551,6 +551,8 @@ func _process(delta: float) -> void:
 				if _connected.get(p, false):
 					_connected[p] = false
 					print_verbose("[MCP] Disconnected from port %d" % p)
+					if command_router:
+						command_router.forget_client("port %d" % p)
 					client_disconnected.emit()
 				else:
 					# Never reached OPEN: nobody useful is listening here.
@@ -736,27 +738,33 @@ func _dispatch_message(text: String, source_port: int) -> void:
 	# answer with id:null, as the spec requires — there the id is unknowable
 	# rather than deliberately absent.)
 	if id == null:
-		_execute_notification.call_deferred(method, params)
+		_execute_notification.call_deferred(method, params, _who(msg_dict, source_port))
 		return
 
 	if not command_router:
 		_send_response(source_port, id, null, {"code": -32603, "message": "No command router"})
 		return
 
-	_execute_command.call_deferred(source_port, id, method, params)
+	_execute_command.call_deferred(source_port, id, method, params, _who(msg_dict, source_port))
+
+
+## One server can work for several clients, and then says which one it is.
+func _who(msg_dict: Dictionary, source_port: int) -> String:
+	var client: Variant = msg_dict.get("client")
+	return "client " + client if client is String and not client.is_empty() else "port %d" % source_port
 
 
 ## Runs a notification: same dispatch, no response.
-func _execute_notification(method: String, params: Dictionary) -> void:
+func _execute_notification(method: String, params: Dictionary, who: String) -> void:
 	if not command_router:
 		return
-	var cmd_result: Dictionary = await command_router.execute(method, params)
+	var cmd_result: Dictionary = await command_router.execute(method, params, who)
 	var ok: bool = not cmd_result.has("error")
 	command_executed.emit(method, ok)
 
 
-func _execute_command(source_port: int, id: Variant, method: String, params: Dictionary) -> void:
-	var cmd_result: Dictionary = await command_router.execute(method, params)
+func _execute_command(source_port: int, id: Variant, method: String, params: Dictionary, who: String) -> void:
+	var cmd_result: Dictionary = await command_router.execute(method, params, who)
 	# A command can outlive the plugin (restart_editor, plugin disabled while
 	# it awaited); there is no connection left to answer on.
 	if not is_instance_valid(self) or not is_inside_tree():

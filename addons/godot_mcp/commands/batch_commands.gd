@@ -163,6 +163,8 @@ func _batch_set_property(params: Dictionary) -> Dictionary:
 		payload["hint"] = "Nodes inside an instanced scene belong to that scene: open it and change them there."
 	if not found["notes"].is_empty():
 		payload["notes"] = found["notes"]
+	if not found["also_changed"].is_empty():
+		payload["also_changed"] = found["also_changed"]
 	return success(payload)
 
 
@@ -170,7 +172,7 @@ func _batch_set_property(params: Dictionary) -> Dictionary:
 ## {affected: [paths], changes: [{target, property, old, value}], notes, error}
 ## preview: setters of @tool scripts do not run, they may do anything.
 func _set_on_type(node: Node, root: Node, type_name: String, property: String, value: Variant, preview := false) -> Dictionary:
-	var out := {"affected": [], "changes": [], "notes": [], "inside_instances": [], "error": ""}
+	var out := {"affected": [], "changes": [], "notes": [], "inside_instances": [], "also_changed": {}, "error": ""}
 	var without := ""
 	var nodes: Array = [node]
 	while not nodes.is_empty():
@@ -191,12 +193,19 @@ func _set_on_type(node: Node, root: Node, type_name: String, property: String, v
 			out["inside_instances"].append(path)
 			continue
 		var script := current.get_script() as Script
+		# A scene that is not open has no undo.
+		var open := root == get_edited_root() and not preview
+		var before := values_before(current) if open else {}
 		var done := PropertyParser.assign(current, property, value, root, preview and script != null and script.is_tool())
 		if not done["ok"]:
+			put_back_values(current, before, property)
 			out["error"] = "%s: %s" % [path, done["error"]]
 			return out
 		out["affected"].append(path)
-		out["changes"].append({"target": current, "property": property, "old": done["old"], "value": done["value"]})
+		var along := changed_along(current, before, property)
+		out["changes"].append({"target": current, "property": property, "old": done["old"], "value": done["value"], "along": along})
+		if out["also_changed"].size() < 50:
+			out["also_changed"].merge(also_changed(along, path + ":"))
 		if not done["note"].is_empty():
 			out["notes"].append("%s: %s" % [path, done["note"]])
 	if out["affected"].is_empty() and out["inside_instances"].is_empty():
@@ -213,8 +222,12 @@ func _is_saved_with(node: Node, root: Node) -> bool:
 
 
 func _put_back(changes: Array) -> void:
+	changes = changes.duplicate()
+	changes.reverse()  # each one was set on what the one before had left
 	for change: Dictionary in changes:
 		(change["target"] as Object).set(change["property"], change["old"])
+		for property: String in change["along"]:
+			(change["target"] as Object).set(property, change["along"][property]["old"])
 
 
 func _batch_add_nodes(params: Dictionary) -> Dictionary:
@@ -430,6 +443,8 @@ func _cross_scene_set_property(params: Dictionary) -> Dictionary:
 						"count": live_affected_nodes.size(),
 						"mode": "live_open_scene",
 					})
+					if not live["also_changed"].is_empty():
+						scenes_affected[-1]["also_changed"] = live["also_changed"]
 					total_nodes += live_affected_nodes.size()
 			else:
 				var reason := "open scene skipped during dry_run" if dry_run else "open scene is not the active editor scene"
@@ -606,7 +621,7 @@ func _files_named_in_code(path: String) -> Array:
 		if target.begins_with("uid://") or FileAccess.file_exists(target) or (not target.get_extension().is_empty() and not target.contains("%") and not target.contains("{") and not target.contains("*")):
 			add.call(target)
 	for m: RegExMatch in resource_loads_in(code, true) if is_gd else RegEx.create_from_string(LOAD_IN_CSHARP).search_all(code):
-		add.call("res://".path_join(path_in_code(code, m)).simplify_path())
+		add.call("res://".path_join(path_in_code(code, m, not is_gd)).simplify_path())
 	if not is_gd:
 		return out
 	for m: RegExMatch in beside.search_all(code):

@@ -345,10 +345,10 @@ static func _write_input_ack(ack_id: String) -> void:
 ## caller did NOT pass an "unhandled" key. Default behavior preserved.
 func _dispatch_event(event: InputEvent, event_data: Dictionary = {}) -> void:
 	_dispatch_now(event, event_data)
-	# A timed hold (simulate_key duration): release it relative to the moment
+	# A timed hold (duration of simulate_key and simulate_action): release it relative to the moment
 	# the press really went out, in real seconds regardless of time_scale.
 	var hold: float = float(event_data.get("hold_sec", 0.0))
-	if hold > 0.0 and event is InputEventKey and (event as InputEventKey).pressed:
+	if hold > 0.0 and (event is InputEventKey or event is InputEventAction) and event.is_pressed():
 		# Deliver the press now so the hold is timed from when the game
 		# actually receives it, not from when it entered Input's buffer (a
 		# frame later at low frame rates).
@@ -567,6 +567,8 @@ func _create_mouse_motion_event(data: Dictionary) -> InputEventMouseMotion:
 		event.relative = Vector2(rel_x, rel_y) * scale
 	else:
 		event.relative = Vector2(rel_x, rel_y)
+	# What a mouse look that does not depend on the window's size reads.
+	event.screen_relative = event.relative
 	# Set button_mask so drag detection works (e.g. camera pan checks button_mask)
 	var button_mask: int = int(data.get("button_mask", 0))
 	event.button_mask = button_mask

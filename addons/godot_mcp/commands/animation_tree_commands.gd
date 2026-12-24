@@ -38,6 +38,11 @@ func _guard_saved(tree: AnimationTree) -> Dictionary:
 	})
 
 
+func _with_sharers(out: Dictionary, changed: Resource, tree: AnimationTree) -> Dictionary:
+	return with_users(out, changed, tree, "states",
+		"var t = EditorInterface.get_edited_scene_root().get_node(\"%s\"); t.tree_root = load(\"res://addons/godot_mcp/utils/own_copy.gd\").of(t.tree_root)" % get_edited_root().get_path_to(tree))
+
+
 ## A warning when the tree's player has no such animation, or "".
 func _animation_warning(tree: AnimationTree, animation: String) -> String:
 	if animation.is_empty():
@@ -375,7 +380,7 @@ func _add_state_machine_state(params: Dictionary) -> Dictionary:
 		var missing := _animation_warning(tree, str((node as AnimationNodeAnimation).animation))
 		if not missing.is_empty():
 			state_out["warning"] = missing
-	return success(state_out)
+	return success(_with_sharers(state_out, sm, tree))
 
 
 func _remove_state_machine_state(params: Dictionary) -> Dictionary:
@@ -422,7 +427,7 @@ func _remove_state_machine_state(params: Dictionary) -> Dictionary:
 			undo_redo.add_undo_reference(sm.get_transition(i))
 	undo_redo.commit_action()
 
-	return success({"state_name": state_name, "removed": true})
+	return success(_with_sharers({"state_name": state_name, "removed": true}, sm, tree))
 
 
 func _add_state_machine_transition(params: Dictionary) -> Dictionary:
@@ -499,6 +504,10 @@ func _add_state_machine_transition(params: Dictionary) -> Dictionary:
 		if str(sm.get_transition_from(i)) == from_state and str(sm.get_transition_to(i)) == to_state:
 			transition = sm.get_transition(i)
 	var existed := transition != null
+	# Otherwise the machine stays at Start until a script calls travel(), and nothing plays.
+	var from_start := from_state == "Start" and not existed and not wanted.has("advance_mode")
+	if from_start:
+		wanted["advance_mode"] = AnimationNodeStateMachineTransition.ADVANCE_MODE_AUTO
 
 	var undo_redo := get_undo_redo()
 	if existed:
@@ -529,9 +538,13 @@ func _add_state_machine_transition(params: Dictionary) -> Dictionary:
 	if existed:
 		out["updated"] = not wanted.is_empty()
 		out["note"] = "This transition was there already. The given settings were changed, the others kept."
+	if from_start:
+		out["note"] = "advance_mode is 'auto' because this leads out of Start: with 'enabled' the state machine stays there until a script calls travel()."
+	elif from_state == "Start" and transition.advance_mode == AnimationNodeStateMachineTransition.ADVANCE_MODE_ENABLED:
+		out["note"] = " ".join(PackedStringArray([out.get("note", ""), "With advance_mode 'enabled' the state machine stays at Start, and nothing plays, until a script calls travel()."])).strip_edges()
 	if not transition.advance_expression.is_empty() and transition.advance_mode != AnimationNodeStateMachineTransition.ADVANCE_MODE_AUTO:
 		out["warning"] = "Godot looks at advance_expression only with advance_mode 'auto', so here it triggers nothing."
-	return success(out)
+	return success(_with_sharers(out, sm, tree))
 
 
 const _SWITCH_MODES := {
@@ -599,7 +612,7 @@ func _remove_state_machine_transition(params: Dictionary) -> Dictionary:
 	undo_redo.add_undo_reference(transition)
 	undo_redo.commit_action()
 
-	return success({"from": from_state, "to": to_state, "removed": true})
+	return success(_with_sharers({"from": from_state, "to": to_state, "removed": true}, sm, tree))
 
 
 func _set_blend_tree_node(params: Dictionary) -> Dictionary:
@@ -755,7 +768,7 @@ func _set_blend_tree_node(params: Dictionary) -> Dictionary:
 		bt_out["replaced"] = true
 	if not cut.is_empty():
 		bt_out["connections_cut"] = cut
-	return success(bt_out)
+	return success(_with_sharers(bt_out, tree.tree_root, tree))
 
 
 func _set_tree_parameter(params: Dictionary) -> Dictionary:

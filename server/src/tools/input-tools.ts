@@ -93,7 +93,7 @@ export function registerInputTools(
 
   server.tool(
     "simulate_mouse_move",
-    "Simulate mouse movement in the running game. Use x/y for absolute viewport positioning (UI interaction), or relative_x/relative_y for relative motion (camera rotation in 3D games, FPS-style look). For 3D camera rotation: relative_x rotates yaw (negative = look left, positive = look right), relative_y rotates pitch (negative = look up, positive = look down). Typical values: 200-400px for a ~90° turn.",
+    "Simulate mouse movement in the running game. Use x/y for absolute viewport positioning (UI interaction), or relative_x/relative_y for relative motion (camera rotation in 3D games, FPS-style look). For 3D camera rotation: relative_x rotates yaw (negative = look left, positive = look right), relative_y rotates pitch (negative = look up, positive = look down). Typical values: 200-400px for a ~90° turn. The game gets the event; code that asks get_global_mouse_position() instead gets the real pointer's place when the game has a window.",
     {
       x: z.number().optional().describe("Absolute X position in viewport (for UI interaction). Without x and y the pointer stays where it was"),
       y: z.number().optional().describe("Absolute Y position in viewport (for UI interaction)"),
@@ -114,15 +114,22 @@ export function registerInputTools(
 
   server.tool(
     "simulate_action",
-    "Simulate a Godot Input Action (e.g. 'jump', 'move_left') in the running game",
+    "Simulate a Godot Input Action (e.g. 'jump', 'move_left') in the running game. With `duration` it is pressed, held and released; without it the action STAYS pressed until you send pressed: false, and a second press before that does nothing for games that use Input.is_action_just_pressed().",
     {
       action: z.string().describe("Action name as defined in Input Map (e.g. 'jump', 'move_left')"),
       pressed: z.boolean().optional().describe("true for press, false for release (default: true)"),
       strength: z.number().optional().describe("Action strength 0.0-1.0 (default: 1.0)"),
+      duration: coerceNumber().optional().describe("Press, hold for this many seconds, then release, e.g. 0.1 for a jump, 1.5 to walk. Answers after the release."),
     },
     async (params) => {
       try {
-        const result = await godot.sendCommand("simulate_action", params);
+        const hold = params.duration;
+        const result = (await godot.sendCommand(
+          "simulate_action", params, hold !== undefined && hold > 0 ? (hold + 60) * 1000 : undefined
+        )) as Record<string, unknown>;
+        if (hold !== undefined && result?.released !== true) {
+          result.note = "The add-on in this project is older than the server and does not know duration: the action is still pressed. Send pressed: false.";
+        }
         return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
