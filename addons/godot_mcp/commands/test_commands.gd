@@ -61,6 +61,7 @@ func _run_test_scenario(params: Dictionary) -> Dictionary:
 		if not problem.is_empty():
 			return error(-32000, problem)
 		var blocked := {}
+		var was_running := ei.is_playing_scene()
 		if ei.is_playing_scene():
 			blocked = guard_save_before_play()
 			if not blocked.is_empty():
@@ -73,7 +74,8 @@ func _run_test_scenario(params: Dictionary) -> Dictionary:
 
 		# Starting a game can save first ("save before running"); protect
 		# script buffers against a failed implicit save.
-		await leave_message_queue_flush()
+		if not await leave_message_queue_flush():
+			return error_files_unsettled("the scenario was not started. The game that was running was stopped" if was_running else "nothing was done")
 		blocked = guard_save_before_play()
 		if not blocked.is_empty():
 			return blocked

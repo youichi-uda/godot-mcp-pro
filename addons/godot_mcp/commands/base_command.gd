@@ -2468,9 +2468,13 @@ func handle_implicit_stop(was_playing: bool) -> void:
 ## "!tasks.has(p_task)"'. Await this before such calls: process_frame is
 ## emitted from SceneTree::process outside the flush, so the rest of the
 ## handler runs there. The handler still returns only after the call is done.
-func leave_message_queue_flush() -> void:
-	if is_inside_tree():
-		await get_tree().process_frame
+## Also not while Godot looks at the files, see files_settled().
+## False: that still goes on, so neither save nor start a game (error_files_unsettled).
+func leave_message_queue_flush() -> bool:
+	if not is_inside_tree():
+		return false
+	await get_tree().process_frame
+	return await files_settled()
 
 
 ## Incremented by the plugin each time a game stops. A writer that waited
@@ -2589,11 +2593,61 @@ func _progress_dialog_nodes() -> Array:
 	return alive
 
 
+static var _look_ends_since := -1
+
+
+## Has Godot looked at all files, and only has to take in what it found? From then on
+## is_scanning() is false already, but the scripts it found are not registered yet. That is
+## done with the next frame, so a longer time means something else.
+static func _look_ends() -> bool:
+	var fs := EditorInterface.get_resource_filesystem()
+	if fs == null or fs.is_scanning() or not fs.is_processing():
+		_look_ends_since = -1
+		return false
+	if _look_ends_since < 0:
+		_look_ends_since = Time.get_ticks_msec()
+	return Time.get_ticks_msec() - _look_ends_since < 2000
+
+
+## Is Godot in the middle of taking in what it found? See files_settled().
+func files_unsettled() -> bool:
+	return _look_ends() or get_editor_busy_state()["progress_dialog_visible"]
+
+
+## Waits until nothing is left of Godot's look at the files; at once when there is none.
+## Call it before a save, update_file(), scan() or the start of a game, with no other wait
+## between them, and before the checks for them: what was checked may change meanwhile.
+## Godot registers the scripts it found (update_scripts_classes) and shows its progress with
+## frames in between, in which tools go on. When one of them makes it do the same again, the
+## list is emptied while the first one still goes through it, and Godot crashes
+## (godotengine/godot#115460; seen with 4.4 to 4.8).
+## False: that still goes on, so do none of these. When only a look still runs after that
+## time, the answer is true: it does not matter, and takes long in a large project.
+## only_the_end: do not wait for a look at all.
+func files_settled(only_the_end := false, longest_ms := 8000) -> bool:
+	var give_up := Time.get_ticks_msec() + longest_ms
+	while is_inside_tree() and Time.get_ticks_msec() < give_up:
+		if not (files_unsettled() if only_the_end else get_editor_busy_state()["busy"]):
+			return true
+		await get_tree().process_frame
+	return not files_unsettled()
+
+
+## For what has to be done, because the files are written already: waits as long as it takes.
+func wait_until_files_settled() -> void:
+	while is_inside_tree() and get_editor_busy_state()["busy"]:
+		await get_tree().process_frame
+
+
+func error_files_unsettled(done := "nothing was done") -> Dictionary:
+	return error_conflict("Godot is still taking in changed files (its progress window is open), so %s. A save now could crash it." % done, {"suggestion": "Try again in some seconds. wait_for_editor tells when Godot is ready."})
+
+
 ## {busy, scanning, progress_dialog_visible}. busy is true while the
 ## filesystem is being scanned or a progress dialog (import, etc.) is shown.
 func get_editor_busy_state() -> Dictionary:
 	var fs := EditorInterface.get_resource_filesystem()
-	var scanning := fs != null and fs.is_scanning()
+	var scanning := fs != null and (fs.is_scanning() or _look_ends())
 	var dialog_visible := false
 	for n: Variant in _progress_dialog_nodes():
 		if is_instance_valid(n) and bool((n as Object).get("visible")):

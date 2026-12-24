@@ -334,7 +334,7 @@ func _wait_for_import(params: Dictionary) -> Dictionary:
 	var fs := EditorInterface.get_resource_filesystem()
 	var start := Time.get_ticks_msec()
 	var deadline := start + int(timeout_sec * 1000.0)
-	if optional_bool(params, "scan", true) and not fs.is_scanning():
+	if await files_settled(true, int(timeout_sec * 1000.0)) and optional_bool(params, "scan", true) and not fs.is_scanning():
 		fs.scan()
 
 	var rescanned := false

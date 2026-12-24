@@ -31,9 +31,9 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 - **Editor Integration**: Works through Godot's editor API, scene tree and undo history
 - **JSON-RPC 2.0**: Standard protocol with proper error codes and suggestions
 
-**Platforms:** 1.30.1 was tested with Godot on Windows 11, macOS (Apple silicon) and Linux (Ubuntu 22.04). See [INSTALL.md](../INSTALL.md#tested-on).
+**Platforms:** 1.30.2 was tested with Godot on Windows 11, macOS (Apple silicon) and Linux (Ubuntu 22.04). See [INSTALL.md](../INSTALL.md#tested-on).
 
-**Godot versions:** 4.4 or later. 1.30.1 was tested with 4.4.1 and **4.8 stable** (the regression run on Linux, Windows and macOS), and with 4.5.1, 4.6.2 and 4.7.2 (the tests of scenes, nodes and files, on Linux). C# was tested on Godot .NET 4.4.1 and 4.8, on Windows 11. A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
+**Godot versions:** 4.4 or later. 1.30.2 was tested with 4.4.1 and **4.8 stable** (the regression run on Linux, Windows and macOS), and with 4.5.1, 4.6.2 and 4.7.2 (the tests of scenes, nodes and files, on Linux). C# was tested on Godot .NET 4.4.1 and 4.8, on Windows 11. A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
 
 ## What's in this repo
 

@@ -4,6 +4,20 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ---
 
+## v1.30.2 — December 2026
+
+**Patch** — One fix in the addon: Godot could crash while a tool worked. Both editions have it. No tool was added, renamed or removed (209). Only the version number of the server changed. **Close Godot, update, and start it again.**
+
+### Fixed: a crash of Godot
+- **Godot no longer crashes when a tool saves, or writes a script, right after scripts were changed.** An example: some `edit_script` calls, a `create_script`, then `save_scene`. The same happened with `save_all`, and with `play_scene` when a scene had unsaved changes. The whole editor closed, and what was not saved was lost. Files that the tools had written, and scenes that were saved before, were still there. Godot draws its window while it takes in changed scripts, and a tool that saved in that moment made it do the same work twice ([godotengine/godot#115460](https://github.com/godotengine/godot/issues/115460)). 1.30.1, 1.30.0 and 1.28.0 have this, with Godot 4.4.1 and 4.8 (seen on Windows and Linux).
+- Tools that write files, save or start a game now wait until Godot has finished that work. In most cases that takes less than a second. When it takes too long (a large import, for example), the answer says that nothing was done and that you can try again.
+
+### Known limits
+- As listed for 1.30.1 and 1.30.0 below.
+- Only what the tools do is covered. A save by hand (Ctrl+S) in that moment is up to Godot.
+
+---
+
 ## v1.30.1 — December 2026
 
 **Patch** — A fix in the addon for work that could be lost, and one for the setup on Windows. Both editions have them. No tool was added, renamed or removed (209). **Update the addon and the server together, and start Godot again after the update:** until then, Godot keeps the marks that the older addon left.

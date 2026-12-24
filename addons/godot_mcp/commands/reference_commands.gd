@@ -530,7 +530,8 @@ func _git_moves(context: Dictionary) -> Dictionary:
 # ── repair_references ────────────────────────────────────────────────────────
 
 func _repair_references(params: Dictionary) -> Dictionary:
-	await leave_message_queue_flush()
+	if not await leave_message_queue_flush():
+		return error_files_unsettled()
 	if params.has("undo"):
 		return await _undo(optional_string(params, "undo"))
 	var apply := optional_bool(params, "apply", false)
@@ -899,6 +900,7 @@ func _diff(old_text: String, new_text: String) -> String:
 ## Godot reads the changed files again, imports what is new, and every changed
 ## scene or resource is loaded once to see whether it works now.
 func _refresh_and_verify(files: Array, reimport: Array) -> Array:
+	await wait_until_files_settled()
 	var fs := EditorInterface.get_resource_filesystem()
 	for file: String in files:
 		if file != "res://project.godot":
@@ -907,6 +909,7 @@ func _refresh_and_verify(files: Array, reimport: Array) -> Array:
 		fs.scan()
 	await wait_for_editor_idle(60.0)
 	if not reimport.is_empty():
+		await wait_until_files_settled()
 		fs.reimport_files(PackedStringArray(reimport))
 		await wait_for_editor_idle(60.0)
 	var out: Array = []

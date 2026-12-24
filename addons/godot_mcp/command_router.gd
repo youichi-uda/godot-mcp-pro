@@ -105,13 +105,29 @@ func execute(method: String, params: Dictionary, who := "") -> Dictionary:
 	# else would raise here, aborting the coroutine so no response is ever
 	# sent and the caller waits out its whole timeout instead of being told
 	# what went wrong.
-	var ticket: Dictionary = await checkpoints.before(method, params)
-	if ticket.has("error"):
-		_scenes.after(who, method, params, {}, ticket)
-		return ticket
+	var effect := ToolEffects.of(method, params)
+	var changes := effect != ToolEffects.READ
+	# Tools that write files, save or start a game do not begin while Godot takes in changed
+	# files, see files_settled(). The checkpoint is made after that wait: a tool begins
+	# right after its checks. When that began while copies were made, once more.
+	# Pictures and the like are written without Godot's file system.
+	var touches_files := method != "stop_scene" and (effect == ToolEffects.ANY or (effect == ToolEffects.FILES and not method in ToolEffects.READS))
+	var give_up := Time.get_ticks_msec() + 15000
+	var ticket := {}
+	while true:
+		if touches_files and not await checkpoints.files_settled(true, maxi(give_up - Time.get_ticks_msec(), 1)):
+			var not_now: Dictionary = checkpoints.error_files_unsettled()
+			_scenes.after(who, method, params, {}, not_now)
+			return not_now
+		ticket = await checkpoints.before(method, params)
+		if ticket.has("error"):
+			_scenes.after(who, method, params, {}, ticket)
+			return ticket
+		if not touches_files or not checkpoints.files_unsettled():
+			break
+		checkpoints.not_begun(ticket)
 	# Before every tool that changes something, not in each of them: so all of them,
 	# and every save, start from what is in the resource files now.
-	var changes := ToolEffects.of(method, params) != ToolEffects.READ
 	var taken: Array[String] = []
 	if changes:
 		taken = ResourceFiles.look(true)

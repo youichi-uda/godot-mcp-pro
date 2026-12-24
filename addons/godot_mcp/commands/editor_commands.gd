@@ -680,6 +680,8 @@ func _reload_project(params: Dictionary) -> Dictionary:
 	# A scan that runs already may have passed the changed files.
 	while files.is_scanning() and Time.get_ticks_msec() < give_up:
 		await get_tree().process_frame
+	if not await files_settled(true):
+		return error_files_unsettled()
 	files.scan()
 	await get_tree().process_frame
 	while files.is_scanning() and Time.get_ticks_msec() < give_up:
@@ -1407,14 +1409,23 @@ func _save_all(params: Dictionary) -> Dictionary:
 
 	# Saving scenes shows a progress dialog; leave the message-queue flush
 	# first (see leave_message_queue_flush), before measuring the state.
-	await leave_message_queue_flush()
+	if not await leave_message_queue_flush():
+		return error_files_unsettled()
 
 	var script_editor := EditorInterface.get_script_editor()
 	var can_save_scripts := script_editor != null and script_editor.has_method("save_all_scripts")
 	if save_scripts and not save_scenes and not can_save_scripts:
 		return error_requires_godot("save_all with scripts=true", "4.7")
 
-	await _tabs_up_to_date()
+	# From here on nothing waits until the scenes are saved.
+	var give_up := Time.get_ticks_msec() + 8000
+	while true:
+		await _tabs_up_to_date()
+		if not files_unsettled():
+			break
+		if Time.get_ticks_msec() >= give_up:
+			return error_files_unsettled()
+		await files_settled(true, 1000)
 	var before := _collect_unsaved_state()
 	var notes: Array = []
 	var script_md5_rewritten: Array = []
@@ -1564,8 +1575,12 @@ func _save_all(params: Dictionary) -> Dictionary:
 			# on disk after its buffer was edited is overwritten by the buffer.
 			# save_all_scripts() reports nothing; the flag is set from the
 			# verified state below.
-			script_editor.call("save_all_scripts")
-			scripts_saved = true
+			if await files_settled(true):
+				script_editor.call("save_all_scripts")
+				scripts_saved = true
+			else:
+				scripts_saved = false
+				notes.append("The scripts were not saved: Godot is still taking in changed files. Call save_all again in some seconds.")
 		else:
 			scripts_saved = null
 			notes.append("Saving script-editor buffers requires Godot 4.7+ (ScriptEditor.save_all_scripts); scripts were not saved (running %s)." % get_godot_version_string())

@@ -401,7 +401,8 @@ func _contains_scene(packed: PackedScene, path: String, seen: Dictionary) -> boo
 func _play_scene(params: Dictionary) -> Dictionary:
 	# Starting a game may save first, which shows a progress dialog; that must
 	# not happen inside the message-queue flush this handler starts in.
-	await leave_message_queue_flush()
+	if not await leave_message_queue_flush():
+		return error_files_unsettled()
 	var mode: String = optional_string(params, "mode", "main")  # "main", "current", or path
 
 	# Validate first: a bad request must not touch the running game's
@@ -477,7 +478,8 @@ func _save_scene(params: Dictionary) -> Dictionary:
 	# leave_message_queue_flush). Done before any check so the state checked
 	# is the state saved.
 	var meant := get_edited_root()
-	await leave_message_queue_flush()
+	if not await leave_message_queue_flush():
+		return error_files_unsettled()
 	var root := get_edited_root()
 	if root == null:
 		return error_no_scene()

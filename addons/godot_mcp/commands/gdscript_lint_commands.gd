@@ -176,7 +176,8 @@ func _lint_gdscript(params: Dictionary) -> Dictionary:
 			if written.has("error"):
 				return written
 			out["applied"] = true
-			EditorInterface.get_resource_filesystem().update_file(path)
+			if await files_settled(true):
+				EditorInterface.get_resource_filesystem().update_file(path)
 			var script: Resource = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
 			if script is GDScript:
 				(script as GDScript).reload(true)

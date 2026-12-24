@@ -30,7 +30,8 @@ func get_commands() -> Dictionary:
 
 
 func _run_smoke_test(params: Dictionary) -> Dictionary:
-	await leave_message_queue_flush()
+	if not await leave_message_queue_flush():
+		return error_files_unsettled()
 	if _busy:
 		return error_conflict("Another smoke test or repro command is still running")
 	var main := optional_string(params, "scene", str(ProjectSettings.get_setting("application/run/main_scene", "")))

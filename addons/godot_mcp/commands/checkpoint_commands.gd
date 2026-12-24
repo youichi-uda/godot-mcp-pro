@@ -899,6 +899,11 @@ func keep_for_person(path: String) -> String:
 	return "" if index.links.has(path) or not FileAccess.file_exists(path) or index.is_kept(index.id_at(path)) else "There is no copy of them."
 
 
+## The tool of this ticket did not run after all, so nothing is its work.
+func not_begun(ticket: Dictionary) -> void:
+	_running.erase(ticket.get("ticket"))
+
+
 ## Call after the tool, with what before() returned and the tool's answer.
 func after(ticket: Dictionary, answer: Variant) -> void:
 	ticket = ticket.get("ticket", {})
@@ -1383,6 +1388,7 @@ func _mend_classes() -> void:
 		return
 	_mending = true
 	await wait_for_editor_idle(20.0)  # it does not take them while it looks at the files
+	await wait_until_files_settled()
 	if is_inside_tree():
 		var fs := EditorInterface.get_resource_filesystem()
 		var others := {}
@@ -3373,6 +3379,7 @@ func _refresh_editor(items: Array, settings: Array, texts: Dictionary) -> Dictio
 	var out := {}
 	var kept: Array = []
 	var notes: Array = []
+	await wait_until_files_settled()
 	var fs := EditorInterface.get_resource_filesystem()
 	for item: Dictionary in items:
 		fs.update_file(item["path"])

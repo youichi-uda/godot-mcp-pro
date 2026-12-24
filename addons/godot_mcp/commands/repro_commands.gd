@@ -54,7 +54,8 @@ func get_commands() -> Dictionary:
 # ── repro_record ─────────────────────────────────────────────────────────────
 
 func _repro_record(params: Dictionary) -> Dictionary:
-	await leave_message_queue_flush()
+	if not await leave_message_queue_flush():
+		return error_files_unsettled()
 	var name_result := require_string(params, "name")
 	if name_result[1] != null:
 		return name_result[1]
@@ -126,6 +127,8 @@ func _start_recording(params: Dictionary, repro_name: String, dir: String, scene
 
 	if EditorInterface.is_playing_scene():
 		await _stop_game()
+		if not await files_settled():
+			return error_files_unsettled("nothing was recorded. The game that was running was stopped")
 		# Another program had time to change something.
 		var blocked := guard_save_before_play()
 		if not blocked.is_empty():
@@ -228,7 +231,8 @@ func _stop_game() -> void:
 # ── repro_finish ─────────────────────────────────────────────────────────────
 
 func _repro_finish(params: Dictionary) -> Dictionary:
-	await leave_message_queue_flush()
+	if not await leave_message_queue_flush():
+		return error_files_unsettled()
 	if _busy:
 		return error_conflict("Another repro command is still running")
 	var repro_name := optional_string(params, "name", _recording)
@@ -336,7 +340,8 @@ func _recording_warnings(meta: Dictionary, rec: Dictionary) -> Array:
 # ── repro_replay ─────────────────────────────────────────────────────────────
 
 func _repro_replay(params: Dictionary) -> Dictionary:
-	await leave_message_queue_flush()
+	if not await leave_message_queue_flush():
+		return error_files_unsettled()
 	if _busy:
 		return error_conflict("Another repro command is still running")
 	var name_result := require_string(params, "name")

@@ -245,8 +245,11 @@ func _create_script(params: Dictionary) -> Dictionary:
 	if taken_by.is_empty():
 		# Godot would lose it during its look through the project.
 		await _wait_for_scan()
-		EditorInterface.get_resource_filesystem().update_file(path)
-	_reload_script(path)
+		if get_editor_busy_state()["busy"]:
+			_take_in_later(path)
+		else:
+			EditorInterface.get_resource_filesystem().update_file(path)
+	await _reload_script(path, false)
 	if not taken_by.is_empty():
 		payload["valid"] = false
 		payload["message"] = "The file was written, but its class_name is taken by %s. Choose another name with edit_script, or delete the other file if this one replaces it." % taken_by
@@ -312,7 +315,7 @@ func _edit_script(params: Dictionary) -> Dictionary:
 		await _sync_open_editor_buffer(path, payload)
 
 	# Reload the script resource so the editor picks up changes immediately
-	_reload_script(path)
+	await _reload_script(path)
 
 	# A C# file is checked by compiling the project, which takes seconds, so it
 	# is not done on every edit.
@@ -834,9 +837,13 @@ func _reload_open_scripts(params: Dictionary) -> Dictionary:
 
 
 ## Force-reload a script so the editor reflects disk changes immediately.
-func _reload_script(path: String) -> void:
+func _reload_script(path: String, take_in := true) -> void:
 	# First, trigger a filesystem scan so Godot knows the file changed
-	EditorInterface.get_resource_filesystem().scan()
+	var settled := await files_settled(true)
+	if take_in and get_editor_busy_state()["busy"]:
+		_take_in_later(path)  # a look that runs already may have passed it
+	elif settled:
+		EditorInterface.get_resource_filesystem().scan()
 
 	# A script that is in memory already keeps its old text unless it is told.
 	if ResourceLoader.exists(path):
@@ -865,12 +872,24 @@ func _class_name_taken_by(path: String, content: String) -> String:
 	return ""
 
 
+var _later := {}
+
+
+## When Godot is not ready within the time that a tool has.
+func _take_in_later(path: String) -> void:
+	if _later.has(path):
+		return
+	_later[path] = true
+	await wait_until_files_settled()
+	_later.erase(path)
+	if is_inside_tree() and FileAccess.file_exists(path):
+		EditorInterface.get_resource_filesystem().update_file(path)
+
+
 func _wait_for_scan() -> void:
-	var files := EditorInterface.get_resource_filesystem()
-	var give_up := Time.get_ticks_msec() + 10000
-	while files.is_scanning() and Time.get_ticks_msec() < give_up:
-		await get_tree().process_frame
+	await files_settled()
 	await get_tree().process_frame
+	await files_settled(true, 2000)
 
 
 ## Puts into an answer whether the script compiles, and its errors if not.
@@ -927,7 +946,9 @@ func _attach_script(params: Dictionary) -> Dictionary:
 	if script == null:
 		return error_invalid_params("'%s' is not a script that Godot can load" % script_path)
 	if script is GDScript and (script as GDScript).source_code != FileAccess.get_file_as_string(script_path):
-		_reload_script(script_path)
+		await _reload_script(script_path)
+		if not is_instance_valid(node) or not node.is_inside_tree():
+			return error_conflict("Nothing was attached: the node was removed, or its scene closed, while Godot read the script again.")
 
 	var base_type := script.get_instance_base_type()
 	if script_path.get_extension().to_lower() == "cs" and str(base_type).is_empty():
