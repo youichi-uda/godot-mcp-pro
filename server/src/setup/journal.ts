@@ -1,17 +1,21 @@
 import { createHash } from "crypto";
 import {
   chmodSync,
+  copyFileSync,
   cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmdirSync,
   rmSync,
   statSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "fs";
 import { homedir } from "os";
@@ -54,6 +58,64 @@ export interface JournalManifest {
   undone?: string;
 }
 
+const WINDOWS = process.platform === "win32";
+
+/** A folder, not a link to one. (On Windows, readdir can call files and folders of OneDrive links.) */
+export function isFolder(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
+}
+
+const linkTarget = (path: string) => resolve(dirname(path), readlinkSync(path));
+
+/**
+ * Copies a file or a folder. Not with cpSync on Windows: that of some Node.js versions
+ * (22.17 to 24.14, 25.2) ends the program without a word, or writes to another place, when
+ * a folder has letters such as "é" or "ゲ" in its name.
+ */
+export function copyPath(from: string, to: string, wanted: (path: string) => boolean = () => true): void {
+  if (!statSync(from).isDirectory()) {
+    copyFileSync(from, to);
+    return;
+  }
+  if (!WINDOWS) {
+    cpSync(from, to, { recursive: true, filter: (path) => path === from || wanted(path) });
+    return;
+  }
+  mkdirSync(to, { recursive: true });
+  for (const name of readdirSync(from)) {
+    const src = join(from, name);
+    const dst = join(to, name);
+    if (!wanted(src)) continue;
+    if (lstatSync(src).isSymbolicLink()) {
+      const folder = statSync(src, { throwIfNoEntry: false })?.isDirectory();
+      symlinkSync(linkTarget(src), dst, folder ? "junction" : "file");
+    } else {
+      copyPath(src, dst, wanted);
+    }
+  }
+}
+
+/**
+ * Removes a file or a folder, if it is there. A link goes, not what it points to. Not with
+ * rmSync on Windows: that of some Node.js versions (24.0 to 24.13, 25.2) ends the program,
+ * or removes nothing and says nothing, when a folder has such letters in its name.
+ */
+export function removePath(path: string): void {
+  if (!WINDOWS) {
+    rmSync(path, { recursive: true, force: true });
+    return;
+  }
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return;
+  if (stat.isDirectory()) {
+    for (const name of readdirSync(path)) removePath(join(path, name));
+    rmdirSync(path);
+  } else {
+    if (stat.isFile()) chmodSync(path, 0o600); // Windows does not remove a read-only file
+    unlinkSync(path);
+  }
+}
+
 export function backupsRoot(): string {
   return join(homedir(), ".godot-mcp-pro", "backups-free");
 }
@@ -71,10 +133,10 @@ export function fingerprint(path: string): string {
   }
   const files: string[] = [];
   const walk = (dir: string) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (NOT_CONTENT.test(entry.name)) continue;
-      const full = join(dir, entry.name);
-      if (entry.isDirectory()) walk(full);
+    for (const name of readdirSync(dir)) {
+      if (NOT_CONTENT.test(name)) continue;
+      const full = join(dir, name);
+      if (isFolder(full)) walk(full);
       else files.push(full);
     }
   };
@@ -85,7 +147,9 @@ export function fingerprint(path: string): string {
   for (const file of own.sort()) {
     hash.update(relative(path, file).replace(/\\/g, "/"));
     hash.update("\0");
-    hash.update(readFileSync(file));
+    // A link to a folder, or to nothing, has no content to read.
+    const readable = statSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
+    hash.update(!readable && lstatSync(file).isSymbolicLink() ? `link ${linkTarget(file)}` : readFileSync(file));
     hash.update("\0");
   }
   return hash.digest("hex");
@@ -122,7 +186,7 @@ export function writeFileAtomic(path: string, content: string): void {
   try {
     renameSync(tmp, target);
   } catch (err) {
-    rmSync(tmp, { force: true });
+    removePath(tmp);
     throw err;
   }
 }
@@ -165,7 +229,7 @@ export class Journal {
     if (entry.existed) {
       entry.saved = String(this.manifest.entries.length);
       const dest = join(this.dir, entry.saved);
-      cpSync(target, dest, { recursive: true });
+      copyPath(target, dest);
       if (kind === "file") {
         try {
           chmodSync(dest, 0o600);
@@ -282,15 +346,17 @@ export function undoJournal(
       continue;
     }
     if (now !== "") {
-      const keep = join(dir, "replaced-by-undo", String(manifest.entries.indexOf(entry)));
+      const first = join(dir, "replaced-by-undo", String(manifest.entries.indexOf(entry)));
+      // An undo that stopped half way may have left the only complete copy there.
+      let keep = first;
+      for (let n = 2; existsSync(keep); n++) keep = `${first}-${n}`;
       mkdirSync(dirname(keep), { recursive: true, mode: 0o700 });
-      rmSync(keep, { recursive: true, force: true });
-      cpSync(entry.path, keep, { recursive: true });
-      rmSync(entry.path, { recursive: true, force: true });
+      copyPath(entry.path, keep);
+      removePath(entry.path);
     }
     if (entry.saved) {
       mkdirSync(dirname(entry.path), { recursive: true });
-      cpSync(join(dir, entry.saved), entry.path, { recursive: true });
+      copyPath(join(dir, entry.saved), entry.path);
       results.push({ path: entry.path, action: "restored" });
     } else {
       results.push({ path: entry.path, action: "removed" });

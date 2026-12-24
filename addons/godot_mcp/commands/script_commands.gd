@@ -844,7 +844,7 @@ func _reload_script(path: String) -> void:
 		if script is GDScript:
 			var on_disk := FileAccess.get_file_as_string(path)
 			if script.source_code != on_disk:
-				script.source_code = on_disk
+				(script as GDScript).set_source_code(on_disk)
 		if script is Script:
 			script.reload(true)
 

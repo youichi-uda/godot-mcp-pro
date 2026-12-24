@@ -2,7 +2,24 @@
 
 All notable changes to Godot MCP Pro will be documented in this file.
 
-It is written for the full version. The Free Edition (63 tools, since v1.25.0) has the same version number and the same plugin; changes to tools that it does not have do not apply to it.
+---
+
+## v1.30.1 — December 2026
+
+**Patch** — A fix in the addon for work that could be lost, and one for the setup on Windows. Both editions have them. No tool was added, renamed or removed (209). **Update the addon and the server together, and start Godot again after the update:** until then, Godot keeps the marks that the older addon left.
+
+### Fixed: work that was lost
+- **After a tool has written or read again a shader or script, `save_scene` no longer writes that older text over a newer one from another program.** After a tool had written a shader (`edit_shader`, `create_shader`, `checkpoint_restore`) or had read it again (such as `set_shader_param`, after an included file was added), Godot took it for "not saved", although it was. When Git, a text editor or the AI's own file tools then changed the same `.gdshader` or `.gdshaderinc` file, the next save of a scene that uses it put the older text back, and the answer said nothing about it. The same happened to a `.gd` script with Godot 4.5 and later, after `reload_project` had read it again and another program changed it once more. This was so in 1.30.0 and in earlier versions.
+- **The same for a shader that you opened in Godot's shader editor and closed there again.** Godot goes on taking it for "not saved", also without any tool, and wrote its older text over a change from another program at the next save of a scene. Now `save_scene`, `save_all` and the start of a game give it the text of the file first. What you typed there before you closed the tab is treated as before (see "Known limits").
+- Text that you typed into the script editor or the shader editor and did not save is still marked as unsaved, and is still not replaced without `force`.
+
+### Fixed: setup on Windows
+- **The setup no longer stops without a word, or leaves the older version in the project, when a folder name has letters such as "é" or "ゲーム".** This happened with an update and with `undo`, when Node.js 22.17 to 22.22, 24.0 to 24.14 or 25.2 is installed on the computer and such a letter is in the name of the project folder or of the Windows user. With 24.0 to 24.13 and 25.2, and with some names such as "ゲーム", a first setup stopped, too. Those versions of Node.js have faults in copying and removing folders there; the setup does without these functions now. If an update did not arrive for you, run the setup of this version again.
+- **On Windows, a plugin folder that has a link (junction) to another folder in it can be updated.** The setup stopped with "EISDIR" and changed nothing. `undo` puts the link back; what it points to is never touched.
+
+### Known limits
+- As listed for 1.30.0 below. In particular: a script that is open in the script editor with unsaved text, and that another program changes, is still overwritten when Godot saves the scripts.
+- A shader that was opened in the shader editor and closed again: only saves through the tools are covered. When you save the scene by hand (Ctrl+S), Godot still writes its older text. And when you typed into it and closed the tab without saving, Godot keeps that text, also after "Discard". It writes it over the file with the next scene, also over a change from another program. In an included file (`.gdshaderinc`), such text is replaced by the text of the file when a shader that uses it does not compile. All of this was so in 1.30.0, too.
 
 ---
 

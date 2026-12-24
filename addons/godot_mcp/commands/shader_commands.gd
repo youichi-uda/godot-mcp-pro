@@ -139,7 +139,7 @@ func _refresh_loaded_shader(path: String, content: String) -> Dictionary:
 		# The same object, so that every material that uses it shows the new code.
 		var shared: Resource = ResourceLoader.load(normalized)
 		if shared is Shader or shared is ShaderInclude:
-			shared.set("code", content)
+			shared.call("set_code", content)
 	EditorInterface.get_resource_filesystem().update_file(normalized)
 	if not tab["open"]:
 		return {}

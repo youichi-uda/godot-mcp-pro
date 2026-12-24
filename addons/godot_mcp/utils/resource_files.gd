@@ -45,6 +45,9 @@ static var _files := {}  # path -> true: all that could be loaded
 static var _more := {}  # the same, those that Godot does not have in its list yet
 static var _scenes := {}  # open scene -> time of its file when its dependencies were read
 static var _listed := false
+static var _shaders := {}  # path of a .gdshader or .gdshaderinc -> [time of the file, MD5 of its text, true when it is old enough to tell a change by the time] when the editor had the same text last; [] when it never had
+static var _shader_order: Array = []  # the paths in _shaders
+static var _next_shader := 0
 static var _order: Array = []  # the paths in _files, for look_on()
 static var _next := 0
 static var _in_text: RegEx = null
@@ -52,7 +55,7 @@ static var _in_text: RegEx = null
 
 ## Call when the plugin starts, but not for reload_plugin: what is noted still holds.
 static func forget_all() -> void:
-	for all: Dictionary in [_notes, _times, _open, _again, _told, _named, _wrote, _unused, _files, _more, _scenes]:
+	for all: Dictionary in [_notes, _times, _open, _again, _told, _named, _wrote, _unused, _files, _more, _scenes, _shaders]:
 		all.clear()
 	_listed = false
 	_looked = 0.0
@@ -89,6 +92,7 @@ static func look_on() -> void:
 	if not _listed:
 		_list_files()
 		return
+	_look_at_shaders()
 	if _order.size() != _files.size():
 		_order = _files.keys()
 	_makers.clear()
@@ -107,6 +111,56 @@ static func look_on() -> void:
 				_again[path] = now + _pause(now)
 			elif not _is_without_content(path):
 				_again.erase(path)
+
+
+## Godot marks a shader as not saved when it opens it in the shader editor, and writes
+## it with the next scene, also when the tab is closed again. So the text that it had in
+## common with the file is remembered.
+static func _look_at_shaders() -> void:
+	if _shader_order.size() != _shaders.size():
+		_shader_order = _shaders.keys()
+	var start := Time.get_ticks_usec()
+	for i in _shader_order.size():
+		if Time.get_ticks_usec() - start > FRAME_USEC:
+			return
+		_next_shader = (_next_shader + 1) % _shader_order.size()
+		var path: String = _shader_order[_next_shader]
+		if not ResourceLoader.has_cached(path) or not FileAccess.file_exists(path):
+			continue
+		var noted: Array = _shaders[path]
+		# The time has whole seconds only, and the file may be written twice in one.
+		if not noted.is_empty() and noted[0] == FileAccess.get_modified_time(path) and noted[2]:
+			continue
+		var text := FileAccess.get_file_as_string(path)
+		if FileAccess.get_open_error() == OK and _plain(text) == _plain(str(ResourceLoader.load(path).get("code"))):
+			note_shader(path, text)
+
+
+## Call when the shader in the editor and its file have the same text.
+static func note_shader(path: String, text: String) -> void:
+	var time := FileAccess.get_modified_time(path)
+	_shaders[path] = [time, _plain(text).md5_text(), Time.get_unix_time_from_system() - time > 2.0]
+
+
+## The shaders without a tab in the shader editor (open: those with one) that only
+## another program has changed: {path: text of the file}. One that a person typed into
+## before the tab was closed is not among them: before Godot 4.5, that text is only here.
+static func older_shaders(open: Dictionary) -> Dictionary:
+	var out := {}
+	for path: String in _shaders:
+		if open.has(path) or _shaders[path].is_empty() or not ResourceLoader.has_cached(path) or not FileAccess.file_exists(path):
+			continue
+		var held := _plain(str(ResourceLoader.load(path).get("code")))
+		if held.md5_text() != _shaders[path][1]:
+			continue
+		var text := FileAccess.get_file_as_string(path)
+		if FileAccess.get_open_error() == OK and not (text.is_empty() and path.get_extension().to_lower() == "gdshader") and _plain(text) != held:
+			out[path] = text
+	return out
+
+
+static func _plain(text: String) -> String:
+	return text.replace("\r\n", "\n")
 
 
 ## Comparing a large one takes a while, and it can stay different for hours.
@@ -396,6 +450,11 @@ static func _list_files() -> void:
 		_listed = true
 		_files.clear()
 		_order.clear()
+		_shader_order.clear()
+		for path: String in _shaders.keys():
+			# Git and text editors take a file away for a moment when they write it.
+			if not FileAccess.file_exists(path) and not ResourceLoader.has_cached(path):
+				_shaders.erase(path)
 		var todo: Array = [EditorInterface.get_resource_filesystem().get_filesystem()]
 		while not todo.is_empty():
 			var folder: EditorFileSystemDirectory = todo.pop_back()
@@ -406,6 +465,8 @@ static func _list_files() -> void:
 			for i in folder.get_file_count():
 				if EditedResources.is_one(folder.get_file(i)):
 					_files[folder.get_file_path(i)] = true
+				elif folder.get_file(i).get_extension().to_lower() in ["gdshader", "gdshaderinc"] and not _shaders.has(folder.get_file_path(i)):
+					_shaders[folder.get_file_path(i)] = []
 		for path: String in _more.keys():
 			if _files.has(path):
 				_more.erase(path)

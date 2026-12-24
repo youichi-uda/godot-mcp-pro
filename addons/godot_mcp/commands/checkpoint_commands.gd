@@ -3425,13 +3425,13 @@ func _refresh_editor(items: Array, settings: Array, texts: Dictionary) -> Dictio
 		if path.get_extension().to_lower() == "gd" and not scripts[path].is_empty() and ResourceLoader.has_cached(path):
 			var script := load(path) as GDScript
 			if script != null:
-				script.source_code = FileAccess.get_file_as_string(path)
+				script.set_source_code(FileAccess.get_file_as_string(path))
 				script.reload(true)
 		elif (EditedResources.is_one(path) or path.get_extension().to_lower() in ["gdshader", "gdshaderinc"]) and not path in kept and not scripts[path].is_empty() and ResourceLoader.has_cached(path):
 			# What uses the resource keeps it: it gets the old content in place.
 			var cached := ResourceLoader.load(path)
 			if cached is Shader or cached is ShaderInclude:
-				cached.set("code", FileAccess.get_file_as_string(path))
+				cached.call("set_code", FileAccess.get_file_as_string(path))
 			else:
 				ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
 	# Else edit_resource would take this for the work of another program.

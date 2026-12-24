@@ -1006,12 +1006,13 @@ func compiles_with_its_file(shader: Shader, typed: Array[String] = []) -> bool:
 		if not shader_compiles(shader.code, shader.resource_path):
 			return false
 	if _has_no_parameters(shader) and (shader.code.contains("uniform") or shader.code.contains("include")):
-		shader.code = shader.code  # it was compiled when an included file was not there yet
+		shader.set_code(shader.code)  # it was compiled when an included file was not there yet
 	return true
 
 
 ## Godot writes the text of every tab in the shader editor over its file with the next
-## scene. So a tab where nothing was typed gets the text of its file first.
+## scene. So a tab where nothing was typed gets the text of its file first. The same for
+## a shader whose tab was closed: Godot still takes it for "not saved".
 func _take_open_shaders() -> void:
 	var base := EditorInterface.get_base_control()
 	if base == null:
@@ -1030,7 +1031,12 @@ func _take_open_shaders() -> void:
 				if FileAccess.get_open_error() != OK or shown == null or shown.get_version() != shown.get_saved_version() or shown.text == text.replace("\r\n", "\n"):
 					continue
 				show_in_shader_editor(tab, text)
-				ResourceLoader.load(path).set("code", text)
+				ResourceLoader.load(path).call("set_code", text)
+				ResourceFiles.note_shader(path, text)
+	var older := ResourceFiles.older_shaders(seen)
+	for path: String in older:
+		ResourceLoader.load(path).call("set_code", older[path])
+		ResourceFiles.note_shader(path, older[path])
 
 
 ## Gives a shader, or an included file, and all that it includes the text of their files.
@@ -1049,7 +1055,7 @@ func _read_shader_again(one: Resource, typed: Array[String], seen: Dictionary) -
 			typed.append(path)
 		else:
 			show_in_shader_editor(tab, text)
-			one.set("code", text)
+			one.call("set_code", text)
 	for found in RegEx.create_from_string("(?m)^\\s*#\\s*include\\s*\"([^\"]+)\"").search_all(str(one.get("code"))):
 		var target := found.get_string(1)
 		if not target.contains("://"):

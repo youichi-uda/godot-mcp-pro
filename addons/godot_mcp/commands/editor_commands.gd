@@ -693,7 +693,7 @@ func _reload_project(params: Dictionary) -> Dictionary:
 	var kept: Array = found["kept"]
 	var not_read: Array = found["not_read"]
 	for script: GDScript in changed:
-		script.source_code = changed[script]
+		script.set_source_code(changed[script])
 	var reloaded: Array = []
 	for script: GDScript in _scripts_with_errors.keys():
 		# Those that were passed over this time stay on the list.
