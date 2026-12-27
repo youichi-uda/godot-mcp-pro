@@ -12,7 +12,7 @@ export function registerScene3DTools(
 
   server.tool(
     "set_material_3d",
-    "Create and apply a StandardMaterial3D to a MeshInstance3D. Configure PBR properties: albedo color/texture, metallic, roughness, ambient occlusion, emission, transparency, normal maps. orm_texture assigns a packed occlusion/roughness/metallic map (glTF/Substance convention R=AO, G=roughness, B=metallic) to all three slots with the right channels. Can save the material as a .tres (save_path) and apply it as material_override for every surface (target='override'). Textures that cannot be loaded are listed in missing_textures.",
+    "Create and apply a StandardMaterial3D to a MeshInstance3D. Each call makes a new one: not_kept lists what the material before had and this one has not. Configure PBR properties: albedo color/texture, metallic, roughness, ambient occlusion, emission, transparency, normal maps. orm_texture assigns a packed occlusion/roughness/metallic map (glTF/Substance convention R=AO, G=roughness, B=metallic) to all three slots with the right channels. Can save the material as a .tres (save_path) and apply it as material_override for every surface (target='override'). Textures that cannot be loaded are listed in missing_textures.",
     {
       node_path: z
         .string()
@@ -25,7 +25,7 @@ export function registerScene3DTools(
         .any()
         .optional()
         .describe(
-          "Albedo color as Color string 'Color(r,g,b,a)', hex '#ff0000', or object {r,g,b,a}"
+          "Albedo color as Color string 'Color(r,g,b,a)', hex '#ff0000', or object {r,g,b,a}. An alpha below 1 needs transparency"
         ),
       albedo_texture: z
         .string()

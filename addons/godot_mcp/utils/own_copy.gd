@@ -1,10 +1,23 @@
-## A copy of a resource for one node, for execute_editor_script: with copies of all
+## A copy of a resource for one node, also for execute_editor_script: with copies of all
 ## that is stored inside of it. duplicate(true) leaves what stands in a list or a
 ## dictionary shared before Godot 4.5: animations, transitions, tracks. What has a
 ## file of its own (a texture, a script) stays the same, but not animations and
 ## states: those are what is to be changed.
 static func of(resource: Resource) -> Resource:
 	return _copy(resource, {}, true)
+
+
+## For the answer of a tool that changed a copy: the files that are no longer used
+## there. originals: what was copied.
+static func tell(out: Dictionary, originals: Array) -> void:
+	var files := PackedStringArray()
+	for one: Resource in originals:
+		if one != null and not one.resource_path.is_empty() and not one.resource_path.contains("::"):
+			files.append(one.resource_path)
+	if files.is_empty():
+		return
+	out["detached_from"] = ", ".join(files)
+	out["own_copy"] = "This is in a copy now: %s and all else that uses it stay as they are, and later changes to that file do not arrive here. To change the file instead, undo this and edit the file." % out["detached_from"]
 
 
 static func _copy(value: Variant, done: Dictionary, first := false) -> Variant:

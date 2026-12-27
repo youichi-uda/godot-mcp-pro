@@ -21,7 +21,6 @@ const _INJECTED_MARKER_FILE := "mcp_injected_autoloads.json"
 
 const _MCP_TEMP_FILES: Array[String] = [
 	"mcp_game_request",
-	"mcp_game_response",
 	"mcp_input_commands",
 	"mcp_screenshot_request",
 ]
@@ -89,6 +88,14 @@ func _enter_tree() -> void:
 	if cfg.load("res://addons/godot_mcp/plugin.cfg") == OK:
 		ver = cfg.get_value("plugin", "version", "unknown")
 	print("[MCP] Godot MCP Pro v%s started (%s)" % [ver, websocket_server.describe_ports()])
+
+
+## Called before every game that the editor starts. A game that ends and starts again
+## within one frame is never seen as stopped by _process(): whoever still waits for the
+## first game must not take the answer of the second one.
+func _build() -> bool:
+	preload("res://addons/godot_mcp/commands/base_command.gd").count_game_start()
+	return true
 
 
 ## Called by Godot 4.6+ for every game it starts. Older versions ignore it and
@@ -506,7 +513,5 @@ func _cleanup_temp_files() -> void:
 		for f in dir.get_files():
 			if f.begins_with(own_prefix):
 				dir.remove(f)
-	# Also clean up screenshot image
-	var screenshot_path := user_dir + "/mcp_screenshot.png"
-	if FileAccess.file_exists(screenshot_path):
-		DirAccess.remove_absolute(screenshot_path)
+	# Also what the game left for it
+	base_script.remove_own_answers(user_dir)

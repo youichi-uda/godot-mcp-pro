@@ -140,7 +140,7 @@ func _refresh_loaded_shader(path: String, content: String) -> Dictionary:
 		var shared: Resource = ResourceLoader.load(normalized)
 		if shared is Shader or shared is ShaderInclude:
 			shared.call("set_code", content)
-	EditorInterface.get_resource_filesystem().update_file(normalized)
+	take_in_file(normalized)
 	if not tab["open"]:
 		return {}
 	if tab["text"] == null:
@@ -181,11 +181,10 @@ func _edit_shader_write(path: String, params: Dictionary) -> Dictionary:
 		changes_made = 1
 	elif params.has("replacements") and params["replacements"] is Array:
 		# Read current
-		var file := FileAccess.open(path, FileAccess.READ)
-		if file == null:
-			return error_internal("Cannot read shader")
-		content = file.get_as_text()
-		file.close()
+		var read := read_text_checked(path, "a shader")
+		if read.has("error"):
+			return read
+		content = read["text"]
 
 		for replacement in params["replacements"]:
 			if replacement is Dictionary:

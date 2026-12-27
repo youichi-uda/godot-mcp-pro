@@ -3,11 +3,13 @@
 extends Node
 
 const CodeLines := preload("res://addons/godot_mcp/utils/code_lines.gd")
+const InputService := preload("res://addons/godot_mcp/mcp_input_service.gd")
 const RequestOwner := preload("res://addons/godot_mcp/utils/request_owner.gd")
 const Pictures := preload("res://addons/godot_mcp/utils/pictures.gd")
 
 const REQUEST_PATH := "user://mcp_game_request"
 const RESPONSE_PATH := "user://mcp_game_response"
+const GIVEN_UP_PATH := "user://mcp_game_given_up"  # the request the editor no longer waits for
 const FIRST_FRAMES := 3  # drawn before the first picture shows the game
 
 enum State { IDLE, CAPTURING_FRAMES, MONITORING, MOVING_TO, WATCHING_SIGNALS }
@@ -73,6 +75,10 @@ var _moveto_started_ms: int = 0
 var _moveto_run: bool = false
 var _moveto_look_at: bool = true
 var _moveto_keys_held: Array = []  # Track injected keys for guaranteed release
+var _moveto_from: Vector3 = Vector3.ZERO  # where the player was at the start
+var _moveto_rest: Vector3 = Vector3.ZERO  # where it was when it last moved
+var _moveto_still: float = 0.0  # seconds since then
+var _moveto_walked: bool = false
 
 
 ## The running repro_record / repro_replay / run_smoke_test session, or null. See
@@ -123,7 +129,11 @@ func _process(_delta: float) -> void:
 	# Crash recovery: if a command was in progress but never wrote a response
 	if _pending_command and _scripts.has(_request_id):
 		# It awaits something: it did not crash. The code cannot be stopped from here.
-		if FileAccess.file_exists(REQUEST_PATH) and (not is_instance_valid(_scripts[_request_id][1]) or Time.get_unix_time_from_system() >= float(_scripts[_request_id][0])):
+		if _is_given_up():
+			DirAccess.remove_absolute(GIVEN_UP_PATH)
+			_pending_command = false
+			_state = State.IDLE
+		elif FileAccess.file_exists(REQUEST_PATH) and (not is_instance_valid(_scripts[_request_id][1]) or Time.get_unix_time_from_system() >= float(_scripts[_request_id][0])):
 			# The editor gave up on it and asks for something else: an answer now
 			# would be taken for the answer to that.
 			_pending_command = false
@@ -135,7 +145,7 @@ func _process(_delta: float) -> void:
 		elif Time.get_unix_time_from_system() >= float(_scripts[_request_id][0]):
 			_write_response({"error": "The code did not finish in time. It was NOT stopped: it still runs in the game, or waits for something that has not happened yet, and what comes after its await will still be done. Do not send the same code again now, it would run twice. Look at the game's state first; for code that takes longer give a longer timeout_sec (up to 120)"})
 			_state = State.IDLE
-	elif _pending_command and not FileAccess.file_exists(REQUEST_PATH) and not FileAccess.file_exists(RESPONSE_PATH):
+	elif _pending_command and not FileAccess.file_exists(REQUEST_PATH) and not FileAccess.file_exists(_answer_path()):
 		push_warning("[MCP] Recovered from crashed command — writing error response")
 		_pending_command = false
 		_state = State.IDLE
@@ -161,6 +171,11 @@ func _process(_delta: float) -> void:
 			_process_watch_signals()
 
 
+## The editor no longer waits for this request.
+func _is_given_up() -> bool:
+	return FileAccess.file_exists(GIVEN_UP_PATH) and FileAccess.get_file_as_string(GIVEN_UP_PATH) == _request_id
+
+
 # ── Request handling ──────────────────────────────────────────────────────────
 
 func _handle_request(text: String) -> void:
@@ -177,6 +192,11 @@ func _handle_request(text: String) -> void:
 	# Echoed back with the response so the editor can tell its own reply from
 	# a late one belonging to a command that already timed out.
 	_request_id = str(parsed.get("request_id", ""))
+	if _is_given_up():
+		if not FileAccess.file_exists(REQUEST_PATH):
+			DirAccess.remove_absolute(GIVEN_UP_PATH)
+		_pending_command = false
+		return
 	_request_editor_pid = int(parsed.get("editor_pid", 0)) if (parsed.get("editor_pid") is int or parsed.get("editor_pid") is float) else 0
 
 	var command: String = parsed.get("command", "")
@@ -243,6 +263,9 @@ func _handle_request(text: String) -> void:
 			_cmd_set_game_speed(params)
 		"missing_actions":
 			_cmd_missing_actions(params)
+		"typed_report":
+			var input_service := get_node_or_null("/root/MCPInputService")
+			_write_response(input_service.call("typed_report", str(params.get("id", ""))) if input_service != null else {})
 		_:
 			_write_response({"error": "Unknown command: %s" % command})
 
@@ -810,7 +833,43 @@ func _cmd_set_node_property(params: Dictionary) -> void:
 	}
 	if not done["note"].is_empty():
 		result["note"] = done["note"]
+	var look_id := str(params.get("look_id", ""))
+	if not look_id.replace("_", "").is_valid_int() or _is_same(result["old_value"], result["new_value"]):
+		_write_response(result)
+		return
+	# Answered before the second look: the new value may halt the game or keep it
+	# busy, and that it was set would then not be known.
+	result["look_id"] = look_id
 	_write_response(result)
+	await _look_again(node, property, result, look_id)
+
+
+## How long the editor waits for the second look, and the game takes for it.
+const LOOK_AGAIN_MS := 600
+const LOOK_PATH := "user://mcp_look_"
+
+
+## A value that the game sets in every frame is gone at once. Writes down whether
+## the old one is back after two frames, a moment that is not counted in a slow game.
+func _look_again(node: Node, property: String, result: Dictionary, look_id: String) -> void:
+	var started_ms := Time.get_ticks_msec()
+	var frame := Engine.get_process_frames() + 2
+	var tick := Engine.get_physics_frames() + 2
+	while Engine.get_process_frames() < frame or Engine.get_physics_frames() < tick:
+		await get_tree().process_frame
+		if Time.get_ticks_msec() - started_ms > LOOK_AGAIN_MS / 2:
+			break
+	if Time.get_ticks_msec() - started_ms > LOOK_AGAIN_MS - 100:
+		return
+	var now := _read_property(node, property) if is_instance_valid(node) else {"found": false}
+	var file := FileAccess.open(LOOK_PATH + look_id, FileAccess.WRITE)
+	if file != null:
+		file.store_string("back" if now["found"] and _is_same(_serialize_value(now["value"]), result["old_value"]) else "other")
+
+
+## A text == a number would be a script error.
+static func _is_same(a: Variant, b: Variant) -> bool:
+	return typeof(a) == typeof(b) and a == b
 
 
 ## Sets a property, or a part of one ("position:x"), as assign() of
@@ -923,6 +982,9 @@ func _cmd_execute_script(params: Dictionary) -> void:
 		_write_response({"error": CodeLines.NOTHING_TO_RUN})
 		return
 	var wrapped := build_execute_script_source(code)
+	# Variables whose type could not be told: the editor saw why it did not compile.
+	for one: Array in params.get("untyped", []):
+		wrapped = CodeLines.without_inferred_type(wrapped, int(one[0]), str(one[1]))
 
 	var script := GDScript.new()
 	script.source_code = wrapped
@@ -980,7 +1042,32 @@ func _cmd_execute_script(params: Dictionary) -> void:
 static func build_execute_script_source(code: String) -> String:
 	var parts := CodeLines.split_functions(CodeLines.with_tabs(code))
 
-	var wrapped := """extends Node
+	var wrapped := _SOURCE_HEAD
+	# The user's top-level functions at class level
+	if not str(parts["functions"]).is_empty():
+		wrapped += parts["functions"] + "\n\n"
+
+	wrapped += "func _mcp_run() -> Variant:\n"
+	wrapped += CodeLines.one_tab_more(parts["body"]) + "\n"
+	wrapped += "\treturn _mcp_output\n"
+	return wrapped
+
+
+## Which line of the caller's code, from 1, a line of that source is. 0: none.
+static func line_of_code(code: String, line: int) -> int:
+	var parts := CodeLines.split_functions(CodeLines.with_tabs(code))
+	var before := _SOURCE_HEAD.count("\n")
+	if not str(parts["functions"]).is_empty():
+		var functions: Array[int] = parts["function_lines"]
+		if line > before and line <= before + functions.size():
+			return functions[line - before - 1]
+		before += functions.size() + 1
+	before += 1  # func _mcp_run
+	var body: Array[int] = parts["body_lines"]
+	return body[line - before - 1] if line > before and line <= before + body.size() else 0
+
+
+const _SOURCE_HEAD := """extends Node
 
 var _mcp_output: Array = []
 
@@ -993,15 +1080,6 @@ func _safe_get(node: Node, prop: String, default: Variant = null) -> Variant:
 	return node.get(prop) if prop in node else default
 
 """
-	# The user's top-level functions at class level
-	if not str(parts["functions"]).is_empty():
-		wrapped += parts["functions"] + "\n\n"
-
-	wrapped += "func _mcp_run() -> Variant:\n"
-	wrapped += CodeLines.one_tab_more(parts["body"]) + "\n"
-	wrapped += "\treturn _mcp_output\n"
-	return wrapped
-
 
 
 # ── find_nodes_by_script ──────────────────────────────────────────────────────
@@ -1782,10 +1860,11 @@ func _cmd_move_to(params: Dictionary) -> void:
 			if child is SpringArm3D:
 				_moveto_camera_pivot = child as Node3D
 				break
-		# Fallback: active Camera3D's parent
+		# Fallback: active Camera3D's parent, but not one that the player is
+		# in: that is often the level, and all of it would turn.
 		if _moveto_camera_pivot == null:
 			var cam := get_viewport().get_camera_3d()
-			if cam != null and cam.get_parent() is Node3D and cam.get_parent() != get_tree().root:
+			if cam != null and cam.get_parent() is Node3D and not cam.get_parent().is_ancestor_of(_moveto_player):
 				_moveto_camera_pivot = cam.get_parent() as Node3D
 
 	# Read params
@@ -1803,6 +1882,10 @@ func _cmd_move_to(params: Dictionary) -> void:
 	_moveto_elapsed = 0.0
 	_moveto_started_ms = Time.get_ticks_msec()
 	_moveto_keys_held.clear()
+	_moveto_from = _moveto_player.global_position
+	_moveto_rest = _moveto_from
+	_moveto_still = 0.0
+	_moveto_walked = false
 
 	# Check if already at target
 	var dist := _moveto_player.global_position.distance_to(_moveto_target)
@@ -1830,6 +1913,11 @@ func _cmd_move_to(params: Dictionary) -> void:
 ## How far the target may be above or below the player's origin: one of them is
 ## often on the ground and the other in the middle of a figure.
 const MOVETO_HEIGHT := 2.0
+## A player that has not walked at all and stands still for so many seconds does
+## not know the W key. Once it has walked it may stand at a door or a wall.
+const MOVETO_PATIENCE := 1.0
+## Many games let nobody walk in their first seconds.
+const MOVETO_GAME_BEGINS_MS := 5000
 
 
 func _process_move_to(delta: float) -> void:
@@ -1845,7 +1933,7 @@ func _process_move_to(delta: float) -> void:
 
 	# Timeout check
 	if _moveto_elapsed >= _moveto_timeout:
-		_finish_move_to(false, "Timeout after %.1fs" % _moveto_timeout)
+		_finish_move_to(false, "Timeout after %.1fs" % _moveto_timeout + _moveto_advice())
 		return
 
 	# Safety: player freed
@@ -1866,12 +1954,27 @@ func _process_move_to(delta: float) -> void:
 			_finish_move_to(false, "The player stands %s the target, which is %.1f m %s. Walking cannot get it closer." % ["below" if higher > 0.0 else "above", absf(higher), "higher" if higher > 0.0 else "lower"])
 		return
 
+	if not _moveto_walked:
+		if player_pos.distance_to(_moveto_rest) > 0.01:
+			_moveto_rest = player_pos
+			_moveto_still = 0.0
+			_moveto_walked = Vector2(player_pos.x - _moveto_from.x, player_pos.z - _moveto_from.z).length() > 0.1
+		else:
+			# Seconds of the game when it runs slowly, and not those of a hitch.
+			_moveto_still += minf(delta / maxf(Engine.time_scale, 1.0), 0.1)
+			if _moveto_still >= MOVETO_PATIENCE and Time.get_ticks_msec() >= MOVETO_GAME_BEGINS_MS:
+				_finish_move_to(false, "Stopped after %.1fs" % _moveto_elapsed + _moveto_advice())
+				return
+
 	# Rotate camera pivot toward target
 	if _moveto_look_at and _moveto_camera_pivot != null and is_instance_valid(_moveto_camera_pivot):
 		var dir := flat_target - player_pos
 		if dir.length_squared() > 0.01:
 			var target_yaw := atan2(-dir.x, -dir.z)
-			var current_yaw: float = _moveto_camera_pivot.rotation.y
+			# In the world: a pivot inside of a turned player has another
+			# rotation.y. Straight up or down there is no direction to see.
+			var back := _moveto_camera_pivot.global_basis.z
+			var current_yaw := atan2(back.x, back.z) if Vector2(back.x, back.z).length() > 0.01 * back.length() else _moveto_camera_pivot.global_rotation.y
 			# Lerp toward target yaw (~10 rad/s)
 			var yaw_diff := target_yaw - current_yaw
 			# Normalize to [-PI, PI]
@@ -1882,6 +1985,33 @@ func _process_move_to(delta: float) -> void:
 			var max_step := 10.0 * delta
 			var step := clampf(yaw_diff, -max_step, max_step)
 			_moveto_camera_pivot.rotation.y += step
+
+
+## What move_to did and what to try instead, or "" when the player got closer.
+func _moveto_advice() -> String:
+	if not is_instance_valid(_moveto_player):
+		return ""
+	var turned := "nothing was turned"
+	if not _moveto_look_at:
+		turned += " (look_at_target is false)"
+	elif _moveto_camera_pivot != null and is_instance_valid(_moveto_camera_pivot):
+		turned = "%s was turned toward the target" % _moveto_camera_pivot.get_path()
+	else:
+		turned += " (the player has no SpringArm3D, and the camera no parent that could be turned without the player and all else in it)"
+	var did := "W%s was held and %s." % [" with Shift" if _moveto_run else "", turned]
+	if not _moveto_walked:
+		if get_tree().paused:
+			return ": the player did not move from its place. The game is paused (get_tree().paused). " + did
+		var actions: Array = InputMap.get_actions().map(func(a: StringName) -> String: return str(a)).filter(func(a: String) -> bool: return not a.begins_with("ui_") and not a.contains("/"))
+		var names := "ui_up, ui_down, ui_left, ui_right"
+		if not actions.is_empty():
+			names = ", ".join(actions.slice(0, 15)) + (" and %d more" % (actions.size() - 15) if actions.size() > 15 else "")
+		return ": the player did not move from its place. %s move_to can walk with the W key only. If this game uses other input, try simulate_action with a duration (actions: %s) or simulate_key. If something was in the way, or the player could not walk yet (countdown, dialog, cutscene), call move_to again when it can." % [did, names]
+	var before := _moveto_from.distance_to(_moveto_target)
+	if _moveto_look_at and _moveto_camera_pivot != null and _moveto_player.global_position.distance_to(_moveto_target) < before:
+		return ""
+	var nodes := [_moveto_player, get_viewport().get_camera_3d()].filter(func(n: Node3D) -> bool: return n != null and n != _moveto_camera_pivot).map(func(n: Node3D) -> String: return str(n.get_path()))
+	return ". The player walked, but did not arrive; it was %.1f m away at the start. %s Call it again with camera_path: the node that gives the direction in this game, such as %s. Or steer with simulate_action or simulate_mouse_move." % [before, did, " or ".join(nodes)]
 
 
 func _finish_move_to(success: bool, message: String) -> void:
@@ -1988,6 +2118,15 @@ func _cmd_replay_recording(params: Dictionary) -> void:
 		return
 
 	var speed: float = params.get("speed", 1.0)
+	var request_id := _request_id
+	var expires: Variant = params.get("_mcp_expires_unix")
+	var until := float(expires) if (expires is float or expires is int) else INF
+	var takes_ms := 0
+	for event_data: Dictionary in events:
+		takes_ms = maxi(takes_ms, int(event_data.get("time_ms", 0)))
+	if Time.get_unix_time_from_system() + takes_ms / 1000.0 / speed > until:
+		_write_response({"error": "Nothing was replayed: other commands took so long that it could not be played to its end any more. Try again."})
+		return
 
 	# Other input of this frame must reach the game in its own time, not with the
 	# flushes below: at the beginning of a frame nothing waits in the buffer.
@@ -1995,12 +2134,26 @@ func _cmd_replay_recording(params: Dictionary) -> void:
 	var start_msec := Time.get_ticks_msec()
 	var not_there := {}  # actions that the Input Map did not have at their moment
 	var skipped := 0
+	var played := 0
+	var down := {}  # what is pressed -> the event that releases it
 	for event_data: Dictionary in events:
 		var delay_ms: int = event_data.get("time_ms", 0)
 		var adjusted_delay := int(delay_ms / speed)
 
-		while Time.get_ticks_msec() - start_msec < adjusted_delay:
+		while Time.get_ticks_msec() - start_msec < adjusted_delay and _request_id == request_id:
 			await get_tree().process_frame
+
+		# The editor has given up, and has said so: what comes now would be input
+		# that nobody expects, or play the same recording twice.
+		var late := Time.get_unix_time_from_system() - until
+		if late > 0.0 or _request_id != request_id:
+			for release: Dictionary in down.values():
+				_inject_event(_reconstruct_event(release))
+			_flush_input()
+			if late < 1.5 and _request_id == request_id:
+				_write_response({"error": "The replay was stopped after %d of %d events: the game was halted or too slow to play it in time. What was still pressed was released." % [played, events.size()]})
+			return
+		played += 1
 
 		if event_data.get("type") == "action" and not InputMap.has_action(str(event_data.get("action", ""))):
 			not_there[str(event_data.get("action", ""))] = true
@@ -2011,6 +2164,12 @@ func _cmd_replay_recording(params: Dictionary) -> void:
 			_inject_event(event)
 			# Each one arrives at once: it may be what makes the next action.
 			_flush_input()
+			if not event is InputEventMouseMotion:
+				var what := str([event_data["type"], event_data.get("keycode"), event_data.get("physical_keycode"), event_data.get("button"), event_data.get("action")])
+				if event.is_pressed():
+					down[what] = event_data.merged({"pressed": false, "strength": 0.0}, true)
+				else:
+					down.erase(what)
 
 	var names := "', '".join(PackedStringArray(not_there.keys()))
 	if skipped == events.size():
@@ -2043,6 +2202,10 @@ func _input(event: InputEvent) -> void:
 		data["shift"] = key.shift_pressed
 		data["ctrl"] = key.ctrl_pressed
 		data["alt"] = key.alt_pressed
+		data["meta"] = key.meta_pressed
+		data["unicode"] = key.unicode
+		if key.echo:
+			data["echo"] = true
 	elif event is InputEventMouseButton:
 		var mb: InputEventMouseButton = event
 		data["type"] = "mouse_button"
@@ -2098,6 +2261,11 @@ func _reconstruct_event(data: Dictionary) -> InputEvent:
 			event.shift_pressed = data.get("shift", false)
 			event.ctrl_pressed = data.get("ctrl", false)
 			event.alt_pressed = data.get("alt", false)
+			event.meta_pressed = data.get("meta", false)
+			event.echo = data.get("echo", false)
+			# Recordings up to 1.30 have no character.
+			if event.pressed:
+				event.unicode = int(data["unicode"]) if data.has("unicode") else InputService.character_of(event.keycode, event.shift_pressed, event.ctrl_pressed, event.alt_pressed, event.meta_pressed)
 			return event
 		"mouse_button":
 			var event := InputEventMouseButton.new()
@@ -2127,8 +2295,15 @@ func _reconstruct_event(data: Dictionary) -> InputEvent:
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
+## Every editor has its own, so that the game of one never touches an answer for another
+## that shares user://.
+func _answer_path() -> String:
+	return RESPONSE_PATH if _request_editor_pid == 0 else "%s_%d" % [RESPONSE_PATH, _request_editor_pid]
+
+
 func _write_response(data: Dictionary) -> void:
 	_pending_command = false
+	var path := _answer_path()
 	if not _request_id.is_empty() or _request_editor_pid != 0:
 		data = data.duplicate()
 		if not _request_id.is_empty():
@@ -2139,7 +2314,7 @@ func _write_response(data: Dictionary) -> void:
 	var json := JSON.stringify(data)
 	# Publish atomically (temp file + rename) so the editor, which polls for
 	# this file, never reads it half-written.
-	var tmp := "%s.tmp_%d" % [RESPONSE_PATH, Time.get_ticks_usec()]
+	var tmp := "%s.tmp_%d" % [path, Time.get_ticks_usec()]
 	var file := FileAccess.open(tmp, FileAccess.WRITE)
 	if file:
 		file.store_string(json)
@@ -2148,19 +2323,28 @@ func _write_response(data: Dictionary) -> void:
 		# base_command.gd), so a cleanup that has verified ownership cannot
 		# then delete this new response. Bounded wait; publish anyway after
 		# it, since an unanswered editor is worse than a rare race.
-		var lock_dir := ProjectSettings.globalize_path(RESPONSE_PATH + ".lock")
-		var locked := false
-		for _i in 50:
-			if DirAccess.make_dir_absolute(lock_dir) == OK:
-				locked = true
+		var lock_dir := ProjectSettings.globalize_path(path + ".lock")
+		var from := ProjectSettings.globalize_path(tmp)
+		var to := ProjectSettings.globalize_path(path)
+		var without_lock := Time.get_ticks_msec() + 100
+		# A virus scanner can have one of the two files open for a moment. Without the
+		# answer the editor would say that the game did nothing.
+		var give_up := Time.get_ticks_msec() + 1000
+		var done := false
+		while not done:
+			var last := Time.get_ticks_msec() > give_up
+			var locked := DirAccess.make_dir_absolute(lock_dir) == OK
+			if locked or Time.get_ticks_msec() > without_lock:
+				if FileAccess.file_exists(path):
+					DirAccess.remove_absolute(to)
+				done = DirAccess.rename_absolute(from, to) == OK
+			if locked:
+				DirAccess.remove_absolute(lock_dir)
+			if last and not done:
+				DirAccess.remove_absolute(from)
 				break
-			OS.delay_msec(2)
-		if FileAccess.file_exists(RESPONSE_PATH):
-			DirAccess.remove_absolute(ProjectSettings.globalize_path(RESPONSE_PATH))
-		if DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp), ProjectSettings.globalize_path(RESPONSE_PATH)) != OK:
-			DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp))
-		if locked:
-			DirAccess.remove_absolute(lock_dir)
+			if not done:
+				OS.delay_msec(10)
 
 
 # ── assert_node_state ─────────────────────────────────────────────────────────

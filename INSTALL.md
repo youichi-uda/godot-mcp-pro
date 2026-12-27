@@ -51,7 +51,9 @@ Clients: `claude-code`, `codex`, `claude-desktop`, `cursor`, `vscode`, `antigrav
 ## Update
 
 1. Close Godot and your AI client (Windows cannot replace the server's Node.js while it runs), then extract the new zip **over the old folder**, or next to it.
-2. Run the setup again (or `repair`). It updates the plugin and keeps your mode, port and other settings.
+2. Run the setup again (or `repair`). It updates the plugin and keeps your mode, port and other settings. Then start Godot.
+
+If Godot was open while the files of the plugin were replaced, close it and start it again. Until then the editor can go on with parts of the old version.
 
 Existing configurations keep working as they are, with one exception in 1.24: if you start the server with `--http` and connect to it **from WSL, Docker or another computer**, add `--http-host` (see [HTTP](#http)). `setup.cmd check-update` tells you whether there is a newer version.
 
@@ -108,8 +110,6 @@ The address is `http://127.0.0.1:8001/mcp` (write `127.0.0.1`, not `localhost`);
 There is no authentication: whoever can reach that address can control the open editor, which includes running any GDScript on your computer. Use it only where you trust every device on the network.
 
 ## Tested on
-
-1.30.3 changes only the Node.js and which Node.js the setup accepts. "This version" in the rows with Godot is 1.30.2, whose addon is the same.
 
 | Platform | Status |
 |---|---|

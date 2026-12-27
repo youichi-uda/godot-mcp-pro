@@ -22,10 +22,23 @@ const _MAX_TIMEOUT_SEC := 900.0
 const _POLL_INTERVAL_SEC := 0.25
 ## How long to wait for a killed process tree to actually disappear.
 const _KILL_CONFIRM_SEC := 2.0
+## How long to try to open the output of a process that has just ended.
+const _LOG_WAIT_SEC := 0.8
 const _MAX_OUTPUT_CHARS := 100000
 ## Concurrent runs are possible — the router dispatches deferred commands and
 ## several MCP sessions can share one editor — so every run gets its own files.
 var _run_counter := 0
+var _running := {}  # process id of the runner -> its RunPaths
+
+
+## The plugin stops, and with it the only one that knows the time limit of a run.
+func _exit_tree() -> void:
+	for pid: int in _running:
+		if OS.is_process_running(pid):
+			_kill_process_tree(pid)
+		(_running[pid] as RunPaths).cleanup()
+	_running.clear()
+
 
 class RunPaths:
 	var log_path: String
@@ -73,6 +86,7 @@ func _run_headless_scene(params: Dictionary) -> Dictionary:
 	if not is_scene_resource_path(scene_path):
 		return error_invalid_params("'%s' is not a scene (.tscn or .scn)%s" % [scene_path, ". run_headless_script runs a script." if scene_path.get_extension() == "gd" else ""])
 
+	var unsaved := await _not_in_the_files()
 	var answer := await _run_headless(params, [scene_path], scene_path)
 	if answer.has("error"):
 		return answer
@@ -89,6 +103,7 @@ func _run_headless_scene(params: Dictionary) -> Dictionary:
 		payload["success"] = false
 		payload["not_loaded"] = broken
 		payload["message"] = "The scene ran without files it needs: %s. See output for the reason." % ", ".join(PackedStringArray(broken))
+	_add_warnings(payload, params, unsaved)
 	return answer
 
 
@@ -117,6 +132,7 @@ func _run_headless_script(params: Dictionary) -> Dictionary:
 
 	if script_path.get_extension().to_lower() == "cs":
 		await _wait_for_assembly()
+	var unsaved := await _not_in_the_files()
 	var answer := await _run_headless(params, ["--script", script_path], script_path)
 	if answer.has("error"):
 		return answer
@@ -127,7 +143,47 @@ func _run_headless_script(params: Dictionary) -> Dictionary:
 		if not reason.is_empty():
 			payload["success"] = false
 			payload["message"] = reason
+	_add_warnings(payload, params, unsaved)
 	return answer
+
+
+## What the editor has and the files do not, as a sentence, or "".
+func _not_in_the_files() -> String:
+	var scenes: Variant = get_unsaved_scene_paths()
+	if scenes == null:
+		# Before Godot 4.7, the "(*)" in the title of the scene's tab. It comes
+		# some frames after an edit.
+		for i in 3:
+			await get_tree().process_frame
+		var editor: Node = load("res://addons/godot_mcp/commands/editor_commands.gd").new()
+		scenes = editor.call("_unsaved_scenes_from_tabs")
+		editor.free()
+	var other: Array = (scenes if scenes is Array else []).filter(func(path: String) -> bool: return not path.is_empty())
+	for path: String in get_buffers_differing_from_disk():
+		if not path in other:
+			other.append(path)
+	if not other.is_empty():
+		return "The run used the files as they are saved. The editor has changes that are not saved in %s; they were not in this run." % ", ".join(PackedStringArray(other))
+	if scenes == null and not get_open_scene_paths().is_empty():
+		return "The run used the files as they are saved. Whether an open scene has changes that are not saved could not be found out."
+	return ""
+
+
+## `success` only says that the exit code was 0. What else is known about the run.
+func _add_warnings(payload: Dictionary, params: Dictionary, unsaved: String) -> void:
+	var warnings: Array = []
+	var errors := int(payload.get("script_errors", 0))
+	if errors > 0:
+		if payload["success"]:
+			warnings.append("%d script error%s in the output. A function ends at its error, so checks after that were not made, and a failure may not have been counted. success only says that the exit code was 0." % [errors, "" if errors == 1 else "s"])
+	# Godot ends with code 0 then, so any other code is the project's own.
+	var quit_after := optional_int(params, "quit_after_frames", 0)
+	if quit_after > 0 and payload["success"]:
+		warnings.append("It ran with quit_after_frames: %d. Whether it had come to its own end by then is not known, so results that it prints later can be missing." % quit_after)
+	if not unsaved.is_empty():
+		warnings.append(unsaved)
+	if not warnings.is_empty():
+		payload["warnings"] = warnings
 
 
 ## The .NET editor notices a new build only after a moment; until then it
@@ -142,6 +198,18 @@ func _wait_for_assembly() -> void:
 ## Godot 4.4 on macOS writes its errors in colours.
 static func without_colours(output: String) -> String:
 	return RegEx.create_from_string("\\x{1b}\\[[0-9;]*m").sub(output, "", true) if output.contains("\u001b[") else output
+
+
+static func _count_script_errors(output: String) -> int:
+	var count := output.count("SCRIPT ERROR: ") + output.count("SCRIPT ERROR:\u001b[")
+	if output.contains("Exception"):
+		# In a C# script: "ERROR: System.SomeException: ...", with colors in a terminal.
+		var line := RegEx.create_from_string("(?m)^(?:\\x{1b}\\[[0-9;]*m)*ERROR:(?:\\x{1b}\\[[0-9;]*m)* [\\w.]+Exception\\b")
+		var found := line.search(output)
+		while found != null:
+			count += 1
+			found = line.search(output, found.get_end())
+	return count
 
 
 ## What Godot printed when it could not load this script itself, as a sentence.
@@ -240,15 +308,16 @@ func _run_gut_tests(params: Dictionary) -> Dictionary:
 	gut_args.append("-gexit")
 
 	# Structured results come from GUT's JUnit XML export into a temp file
-	# under user://, parsed and deleted afterwards whatever happened.
+	# under user://, parsed and deleted afterwards whatever happened. Without
+	# `junit` only the number of tests is taken from it: GUT also ends with code
+	# 0 when it ran none.
 	var want_junit: bool = optional_bool(params, "junit", true)
 	_gut_run_counter += 1
 	var junit_path := "user://mcp_gut_junit_%d_%d.xml" % [OS.get_process_id(), _gut_run_counter]
 	var junit_abs := ProjectSettings.globalize_path(junit_path)
 	if FileAccess.file_exists(junit_abs):
 		DirAccess.remove_absolute(junit_abs)
-	if want_junit:
-		gut_args.append("-gjunit_xml_file=%s" % junit_abs)
+	gut_args.append("-gjunit_xml_file=%s" % junit_abs)
 
 	var result: Dictionary = await _run_headless(params, gut_args, "GUT tests")
 
@@ -256,7 +325,7 @@ func _run_gut_tests(params: Dictionary) -> Dictionary:
 	# else, then remove it — also on the error paths below.
 	var parsed: Dictionary = {}
 	var no_tests := false
-	if want_junit and FileAccess.file_exists(junit_abs):
+	if FileAccess.file_exists(junit_abs):
 		parsed = _parse_gut_junit(junit_abs)
 		# An empty report, not one that cannot be read.
 		no_tests = int(parsed["totals"]["tests"]) == 0 if not parsed.is_empty() else FileAccess.get_file_as_string(junit_abs).contains("<testsuites")
@@ -274,13 +343,20 @@ func _run_gut_tests(params: Dictionary) -> Dictionary:
 		"command": payload.get("command", ""),
 		"raw_output": payload.get("output", ""),
 	}
+	if payload.has("output_not_read"):
+		response["output_not_read"] = true
+		response["message"] = payload["note"]
 	if no_tests and not payload.get("timed_out", false):
 		response["passed"] = false
 		response["no_tests"] = true
 		response["message"] = "No test was run. Look at dirs, scripts, select and unit_test_name, and at raw_output for test scripts that could not be loaded."
 	if not parsed.is_empty():
-		response["totals"] = parsed["totals"]
-		response["suites"] = parsed["suites"]
+		if want_junit:
+			response["totals"] = parsed["totals"]
+			response["suites"] = parsed["suites"]
+	elif response["passed"]:
+		response["passed"] = null
+		response["junit_note"] = "The exit code is 0, but GUT wrote no JUnit XML that can be read, so it is not known whether any test ran. Look at raw_output."
 	elif want_junit and not no_tests:
 		if payload.get("timed_out", false):
 			response["junit_note"] = "No JUnit XML was written; the run was killed at the timeout before GUT finished."
@@ -288,6 +364,8 @@ func _run_gut_tests(params: Dictionary) -> Dictionary:
 			response["junit_note"] = "No JUnit XML could be read or parsed; rely on raw_output and exit_code."
 	if payload.get("timed_out", false):
 		response["suggestion"] = "Raise timeout_sec (up to 900) or narrow the run with dirs/scripts/select/unit_test_name."
+		if payload.has("many_lines"):
+			response["suggestion"] += " " + payload["many_lines"]
 	return success(response)
 
 
@@ -451,6 +529,9 @@ func _run_headless(params: Dictionary, target_args: Array, target: String, max_t
 					"Argument %s contains a line break, which would terminate the Windows batch command line." % arg
 				)
 
+	for old: int in _running.keys():
+		if not OS.is_process_running(old):
+			_running.erase(old)
 	_run_counter += 1
 	var prefix := "user://mcp_headless_%d_%d" % [OS.get_process_id(), _run_counter]
 	var paths := RunPaths.new(prefix, is_windows)
@@ -466,6 +547,7 @@ func _run_headless(params: Dictionary, target_args: Array, target: String, max_t
 	if pid <= 0:
 		paths.cleanup()
 		return error_internal("Failed to start headless Godot process")
+	_running[pid] = paths
 	if on_started.is_valid():
 		on_started.call(pid)
 
@@ -493,6 +575,9 @@ func _run_headless(params: Dictionary, target_args: Array, target: String, max_t
 			kill_confirmed = await _await_process_exit(pid, _KILL_CONFIRM_SEC)
 			break
 
+	if kill_confirmed:
+		_running.erase(pid)  # else it is ended with the plugin
+
 	# A run that finished before the first poll never entered the loop, so take
 	# the elapsed time here rather than leaving it at zero. On a timeout the
 	# value is left as the deadline it hit, not the deadline plus the time
@@ -503,7 +588,11 @@ func _run_headless(params: Dictionary, target_args: Array, target: String, max_t
 	# Give the shell a moment to flush the redirect before reading it.
 	await get_tree().create_timer(0.2).timeout
 
-	var output := _read_text(paths.log_path)
+	var read: Variant = await _read_log(paths.log_path)
+	var output: String = read if read != null else ""
+	var script_errors := _count_script_errors(output)  # also in what is cut off below
+	var lines := output.count("\n")
+	var printed_nothing := output.strip_edges().is_empty()
 	var truncated := false
 	if output.length() > _MAX_OUTPUT_CHARS:
 		output = output.substr(output.length() - _MAX_OUTPUT_CHARS)
@@ -529,20 +618,35 @@ func _run_headless(params: Dictionary, target_args: Array, target: String, max_t
 		"timed_out": timed_out,
 		"duration_sec": snappedf(elapsed, 0.01),
 	}
+	if script_errors > 0:
+		payload["script_errors"] = script_errors
 	if stalled and timed_out:
 		payload["stalled"] = true
 	if truncated:
 		payload["output_truncated"] = true
 		payload["note"] = "Output exceeded %d characters; only the tail is returned." % _MAX_OUTPUT_CHARS
+	if read == null:
+		payload["output_not_read"] = true
+		payload["note"] = "What it printed is not known: the file with its output could not be opened."
 	if timed_out:
 		payload["kill_confirmed"] = kill_confirmed
+		var printed := "Partial output is included."
+		if read == null:
+			printed = "What it had printed is not known: the file with its output could not be opened."
+		elif printed_nothing:
+			printed = "It had printed nothing by then."
 		if kill_confirmed:
-			payload["message"] = "Process exceeded timeout_sec=%s and was killed. Partial output is included." % str(timeout_sec)
+			payload["message"] = "Process exceeded timeout_sec=%s and was killed. %s" % [str(timeout_sec), printed]
 		else:
 			# Say so rather than claiming a kill that did not demonstrably happen.
-			payload["message"] = "Process exceeded timeout_sec=%s and a kill was issued, but it was still running %ss later. It may survive this call — check for a stray Godot process. Partial output is included." % [
-				str(timeout_sec), str(_KILL_CONFIRM_SEC)
+			payload["message"] = "Process exceeded timeout_sec=%s and a kill was issued, but it was still running %ss later. It may survive this call — check for a stray Godot process. %s" % [
+				str(timeout_sec), str(_KILL_CONFIRM_SEC), printed
 			]
+
+		# Seen on Windows with a slow disk: 0.05 s for each line.
+		if not stalled and lines >= maxi(100, int(timeout_sec * 5.0)):
+			payload["many_lines"] = "It printed %d lines. Godot writes each one to the disk at once, and on a slow disk that can take most of the time: print less, or gather the text and print it once." % lines
+			payload["message"] += " " + payload["many_lines"]
 
 	return success(payload)
 
@@ -685,6 +789,24 @@ func _kill_process_tree(pid: int) -> void:
 ## Godot reports forward-slash paths everywhere; cmd.exe redirects want backslashes.
 func _to_native(path: String, is_windows: bool) -> String:
 	return path.replace("/", "\\") if is_windows else path
+
+
+## What a process that has ended wrote to `path`, or null when the file cannot
+## be opened.
+##
+## On Windows the editor cannot open a file that another process has open for
+## writing (a game or a script run can), and a process that was just killed
+## keeps its files a little longer, most of all when the disk is busy.
+func _read_log(path: String) -> Variant:
+	var since := Time.get_ticks_msec()
+	while true:
+		var file := FileAccess.open(path, FileAccess.READ)
+		if file != null:
+			return file.get_as_text()
+		if not FileAccess.file_exists(path) or Time.get_ticks_msec() - since >= _LOG_WAIT_SEC * 1000.0:
+			break
+		await get_tree().create_timer(0.05).timeout
+	return null
 
 
 func _read_text(path: String) -> String:

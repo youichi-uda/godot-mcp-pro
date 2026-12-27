@@ -609,9 +609,33 @@ func _look_at_everything() -> void:
 ## Call before a tool. {error} refuses it; otherwise pass the result to after().
 func before(command: String, params: Dictionary) -> Dictionary:
 	_preparing += 1
+	var back_to := await _show_for_copy(command, params)
 	var out := await _before(command, params)
 	_preparing -= 1
+	if not back_to.is_empty():
+		if out.has("ticket"):
+			out["ticket"]["back_to"] = back_to
+		else:
+			await _bring_to_front(back_to)
 	return out
+
+
+## Before Godot 4.5 only the scene in front can be copied. So one behind it that is
+## about to lose its unsaved edits comes to the front until that is done. Returns the
+## scene that was there, or "" when nothing was changed.
+func _show_for_copy(command: String, params: Dictionary) -> String:
+	if command != "reload_scene_from_path" or EditorInterface.has_method("get_open_scene_roots") or without or (not auto and current.is_empty()) or get_edited_root() == null:
+		return ""
+	var path := _path_of(str(params.get("path", "")))
+	var front := get_edited_root().scene_file_path
+	if front.is_empty() or _path_of(front) == path or not _would_lose_edits(command, params):
+		return ""  # nothing can bring a scene without a file back to the front
+	return front if await _bring_to_front(path) else ""
+
+
+## Does the open checkpoint have what was in this scene and not in its file?
+func has_unsaved_of(path: String) -> bool:
+	return not without and not current.is_empty() and store.detail(current).get("editor", {}).has(path)
 
 
 ## Waits while another checkpoint is being made. False when the plugin stops.
@@ -752,7 +776,7 @@ func _before(command: String, params: Dictionary) -> Dictionary:
 		typed[0] = typed[0].keys()
 	var resources: Array = targets.filter(EditedResources.is_one)
 	if command in ToolEffects.REPLACE_RESOURCE:
-		ResourceFiles.look(true)  # what only another program changed is nobody's unsaved work
+		take_outside_files()  # what only another program changed is nobody's unsaved work
 		for path: String in resources:
 			if _resources.is_unsaved(path) and not _resources.is_only_by_tool(path):
 				return error_conflict("The editor has another %s than the file: it was edited in the Inspector and not saved, or another program changed the file. No copy of that can be made. Nothing was changed." % path, {"suggestion": "The user has to save it in Godot first, or start Godot again without saving it."})
@@ -909,6 +933,10 @@ func after(ticket: Dictionary, answer: Variant) -> void:
 	ticket = ticket.get("ticket", {})
 	if ticket.is_empty() or not is_inside_tree():
 		return
+	if ticket.has("back_to"):
+		for i in 3:  # Godot 4.4 ignores the call while it still changes to another scene
+			await get_tree().process_frame
+		await _bring_to_front(ticket["back_to"])
 	if ticket.has("untracked"):
 		_running.erase(ticket)
 		return
@@ -1894,7 +1922,10 @@ func _capture_unsaved() -> Dictionary:
 			missing.append("the unsaved changes in %s" % path)
 	for name: String in unsaved[1]:
 		missing.append("the unsaved changes in %s" % name)
-	missing.append_array(_resources.edited_by_person(index.files).map(func(path: String) -> String: return "the unsaved changes in %s (a resource that was changed in the editor)" % path))
+	var resources := _resources.edited_by_person(index.files)
+	missing.append_array(resources[0].map(func(path: String) -> String: return "the unsaved changes in %s (a resource that was changed in the editor)" % path))
+	if not resources[1].is_empty():
+		missing.append("unsaved changes in %d more resource files, if there are any: there was no time to look at them (%s%s)" % [resources[1].size(), ", ".join(resources[1].slice(0, 3)), ", ..." if resources[1].size() > 3 else ""])
 	for path: String in texts:
 		var id := FileStore.id_of(texts[path])
 		# A copy that was damaged is made again: this may be the only one.
@@ -3382,7 +3413,7 @@ func _refresh_editor(items: Array, settings: Array, texts: Dictionary) -> Dictio
 	await wait_until_files_settled()
 	var fs := EditorInterface.get_resource_filesystem()
 	for item: Dictionary in items:
-		fs.update_file(item["path"])
+		take_in_file(item["path"])
 	if not fs.is_scanning():
 		fs.scan()
 	await wait_for_editor_idle(60.0)
@@ -3428,13 +3459,15 @@ func _refresh_editor(items: Array, settings: Array, texts: Dictionary) -> Dictio
 			edit.set_caret_line(mini(line, edit.get_line_count() - 1))
 			edit.tag_saved_version()
 		_failed_save_buffers.erase(path)
+	var new_texts := {}
 	for path: String in scripts:
 		if path.get_extension().to_lower() == "gd" and not scripts[path].is_empty() and ResourceLoader.has_cached(path):
 			var script := load(path) as GDScript
 			if script != null:
-				script.set_source_code(FileAccess.get_file_as_string(path))
-				script.reload(true)
-		elif (EditedResources.is_one(path) or path.get_extension().to_lower() in ["gdshader", "gdshaderinc"]) and not path in kept and not scripts[path].is_empty() and ResourceLoader.has_cached(path):
+				new_texts[script] = FileAccess.get_file_as_string(path)
+	ScriptRefresh.read(new_texts, open_scene_roots(), true)
+	for path: String in scripts:
+		if (EditedResources.is_one(path) or path.get_extension().to_lower() in ["gdshader", "gdshaderinc"]) and not path in kept and not scripts[path].is_empty() and ResourceLoader.has_cached(path):
 			# What uses the resource keeps it: it gets the old content in place.
 			var cached := ResourceLoader.load(path)
 			if cached is Shader or cached is ShaderInclude:
@@ -3456,13 +3489,17 @@ func _refresh_editor(items: Array, settings: Array, texts: Dictionary) -> Dictio
 			notes.append("%s was created after the checkpoint and is deleted now, but its tab is still open in the shader editor: close it without saving." % path)
 
 	var front := get_edited_root().scene_file_path if get_edited_root() != null else ""
+	var still_older := "The editor still shows %s as it was before. %s. Open any other scene, then call reload_scene_from_path with this one and discard_unsaved=true. Do not save it before that."
 	for path: String in scripts:
 		if is_scene_resource_path(path) and not scripts[path].is_empty() and is_scene_path_open(path):
 			if _edits_meanwhile.has(path) or _unsaved_built_in_scripts().has(path):
 				_edited_by_person[path] = true
 				kept.append(path)
 				continue
-			EditorInterface.reload_scene_from_path(path)
+			var not_reloaded := await SceneTabs.reload(path, editor_plugin)
+			if not not_reloaded.is_empty():
+				notes.append(still_older % [path, not_reloaded])
+				continue
 			_edits_meanwhile.erase(path)
 			_just_edited.erase(path)
 			await get_tree().process_frame
@@ -3478,7 +3515,10 @@ func _refresh_editor(items: Array, settings: Array, texts: Dictionary) -> Dictio
 		if unsaved_scenes().has(path) or _edits_meanwhile.has(path):
 			notes.append("%s is open with unsaved changes and still shows the scenes that it uses as they were before. Saving it now would write that into it: look at its instances first, or call reload_scene_from_path with discard_unsaved=true and make its changes again." % path)
 			continue
-		EditorInterface.reload_scene_from_path(path)
+		var why := await SceneTabs.reload(path, editor_plugin)
+		if not why.is_empty():
+			notes.append(still_older % [path, why])
+			continue
 		await get_tree().process_frame
 		await get_tree().process_frame
 	# Before Godot 4.7, reloading brings the tab to the front.
@@ -3982,6 +4022,22 @@ func _meant(params: Dictionary) -> String:
 	return ""
 
 
+## A checkpoint can begin by itself while a named one is open. Without an id the tools
+## are about the new one then, and what was done before it seems to be gone: names the
+## last one of this session that somebody asked for.
+func _tell_about_earlier(params: Dictionary, id: String, out: Dictionary) -> void:
+	if params.has("id") or store.infos[id].get("by") != "auto":
+		return
+	for one: String in store.ids().slice(store.ids().find(id) + 1):
+		var info: Dictionary = store.infos[one]
+		if int(info.get("pid", 0)) != OS.get_process_id():
+			return
+		if info.get("by") in ["ai", "person"]:
+			out["earlier_checkpoint"] = {"id": one, "name": info["name"]}
+			out["earlier_note"] = "This is about a checkpoint that began by itself after earlier_checkpoint. What tools changed between the two is not part of it: pass the id of earlier_checkpoint to go back to there."
+			return
+
+
 const MAX_COMPARED_SCENE := 1024 * 1024
 const ASSEMBLY_NAME := "dotnet/project/assembly_name"
 const MAX_NAMED := 50  # files in an answer
@@ -4044,6 +4100,7 @@ func _checkpoint_diff(params: Dictionary) -> Dictionary:
 		out["cut_note"] = "Where diff_cut is true the difference is longer than shown. Pass path, or a higher max_lines."
 	if found["git_changed"]:
 		out["git"] = "The Git commit or branch is another one than at the checkpoint: many files may have changed by that."
+	_tell_about_earlier(params, id, out)
 	_add_not_read(out, found)
 	return success(out)
 
@@ -4105,6 +4162,7 @@ func _checkpoint_restore(params: Dictionary) -> Dictionary:
 		elif not using.is_empty():
 			out["also_look_at"] = using.slice(0, MAX_NAMED)
 			out["also_look_at_note"] = "These files use files in will_restore, and would stay as they are." + _and_more(using)
+		_tell_about_earlier(params, id, out)
 		_add_not_read(out, found)
 		return success(out)
 	var choices := {}
@@ -4114,6 +4172,7 @@ func _checkpoint_restore(params: Dictionary) -> Dictionary:
 	if done.has("result"):
 		done["result"]["id"] = id
 		done["result"]["left_alone"] = not_mine
+		_tell_about_earlier(params, id, done["result"])
 		_add_not_read(done["result"], found)
 		if done["result"].has("undo_id"):
 			done["result"]["next"] = "To take this back: checkpoint_restore with id: \"%s\" and apply: true." % done["result"]["undo_id"]

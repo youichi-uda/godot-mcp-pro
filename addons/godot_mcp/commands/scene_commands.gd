@@ -6,15 +6,24 @@ const NodeUtils := preload("res://addons/godot_mcp/utils/node_utils.gd")
 const PropertyParser := preload("res://addons/godot_mcp/utils/property_parser.gd")
 const EditorCommandsScript := preload("res://addons/godot_mcp/commands/editor_commands.gd")
 const ResourceCommands := preload("res://addons/godot_mcp/commands/resource_commands.gd")
+const EditedResources := preload("res://addons/godot_mcp/utils/edited_resources.gd")
+const SceneInFront := preload("res://addons/godot_mcp/utils/scene_in_front.gd")
+const SceneTabs := preload("res://addons/godot_mcp/utils/scene_tabs.gd")
+const ToolEffects := preload("res://addons/godot_mcp/utils/tool_effects.gd")
 
 ## How long open_scene waits for the editor to show the scene.
 const OPEN_SCENE_WAIT_SEC := 5
 ## How long reload_scene_from_path waits for the import of what the scene uses.
 const IMPORT_WAIT_SEC := 15
+## These save every open scene that has changes, or all of them.
+const START_A_GAME := ["play_scene", "repro_record", "run_test_scenario"]
+## The client waits for 45 seconds at most.
+const FOLLOW_MSEC := 15000
 
 ## Counts the scenes asked for. Commands run side by side, so an open_scene that
 ## is still waiting must not take the editor back from a newer one.
 var _open_requests := 0
+var _taking_until := 0  # one scene after the other is loaded again. A time: a script error must not block it for ever
 
 
 func get_commands() -> Dictionary:
@@ -49,6 +58,7 @@ func _ready() -> void:
 	editor_plugin.connect("scene_saved", _on_scene_saved)
 	var files := EditorInterface.get_resource_filesystem()
 	files.filesystem_changed.connect(_on_files_changed)
+	files.resources_reimported.connect(_on_files_imported)
 	# Godot has read these again. Before anything else happens to them:
 	files.resources_reload.connect(func(_paths: PackedStringArray) -> void: _look_at_files.call_deferred())
 	# With a scene Godot writes the resources after this signal.
@@ -59,6 +69,10 @@ func _ready() -> void:
 ## Not files_changed() itself, and no lambda: only the connection to a function of
 ## this node goes with it when the plugin is switched off.
 func _on_files_changed() -> void:
+	ResourceFiles.files_changed()
+
+
+func _on_files_imported(_paths: PackedStringArray) -> void:
 	ResourceFiles.files_changed()
 
 
@@ -133,6 +147,7 @@ func _create_scene(params: Dictionary) -> Dictionary:
 	if not force:
 		var guard := guard_offline_scene_save(path)
 		if not guard.is_empty():
+			guard["error"]["data"]["suggestion"] = "Choose another path. Or pass force=true: the open scene is then replaced by the new one, and changes in it that are not saved are lost."
 			return guard
 
 	var root_type: String = optional_string(params, "root_type", "Node2D")
@@ -154,6 +169,9 @@ func _create_scene(params: Dictionary) -> Dictionary:
 			"Scene '%s' already exists" % path,
 			{"path": path, "suggestion": "Pass force=true to overwrite it, or choose another path."}
 		)
+
+	if was_open and not SceneTabs.can_reload(normalize_project_path(path)):
+		return error_conflict("Nothing was created. %s." % SceneTabs.WHY, {"suggestion": SceneTabs.HOW})
 
 	# Create the scene
 	var root: Node = ClassDB.instantiate(root_type)
@@ -186,9 +204,10 @@ func _create_scene(params: Dictionary) -> Dictionary:
 		# Replace the cached PackedScene first, so the reload cannot pick up
 		# the old tree from the resource cache.
 		ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
-		EditorInterface.reload_scene_from_path(path)
-		payload["reloaded_open_scene"] = true
-		payload["note"] = "The scene was open in the editor; its tab was reloaded from the new file and any unsaved edits in it were discarded."
+		var not_reloaded := await SceneTabs.reload(normalize_project_path(path), editor_plugin)
+		payload["reloaded_open_scene"] = not_reloaded.is_empty()
+		payload["note"] = "The scene was open in the editor; its tab was reloaded from the new file and any unsaved edits in it were discarded." if payload["reloaded_open_scene"] \
+			else "The file is written, but the editor still has the scene from before. %s. Call reload_scene_from_path with discard_unsaved=true; it says what to do." % not_reloaded
 	if open_after and is_scene_resource_path(path):
 		# Opening shows the scene's tab (an already-open one is switched to).
 		await leave_message_queue_flush()
@@ -216,6 +235,9 @@ func _open_scene(params: Dictionary) -> Dictionary:
 		if uid != ResourceUID.INVALID_ID and ResourceUID.has_id(uid):
 			target = ResourceUID.get_id_path(uid)
 	target = normalize_project_path(target)
+	var scripts := guard_scene_scripts(target, "The scene was not opened.", target in get_open_scene_paths() and not is_scene_changed_outside(target, true))
+	if scripts.has("error"):
+		return scripts
 
 	# open_scene_from_path() returns nothing: when a file is missing or damaged
 	# the editor shows a dialog, or nothing at all, and stays on another scene.
@@ -224,6 +246,7 @@ func _open_scene(params: Dictionary) -> Dictionary:
 	_open_requests += 1
 	var request := _open_requests
 	var earlier_dialogs := _blocking_dialogs()
+	var was_open := target in get_open_scene_paths()
 	EditorInterface.open_scene_from_path(target)
 	var deadline := Time.get_ticks_msec() + OPEN_SCENE_WAIT_SEC * 1000
 	var dialogs: Array[Dictionary] = []
@@ -242,7 +265,195 @@ func _open_scene(params: Dictionary) -> Dictionary:
 		if dialogs.is_empty() and not asked_again and request == _open_requests and not _editor_shows(target):
 			asked_again = true
 			EditorInterface.open_scene_from_path(target)
-	return success({"path": path, "opened": true})
+	note_open_scenes()  # not only with the next frame: the caller can write the file as soon as it has the answer
+	var out := {"path": path, "opened": true}.merged(scripts)
+	if not was_open:
+		return success(out)
+	# Godot only shows its tab then, with the scene as it was read before.
+	if optional_bool(params, "discard_unsaved", false):
+		if is_scene_changed_outside(target, true) or await _scene_has_unsaved_edits(target) != false:
+			var again := await _load_with_copies(target, true)
+			if again.has("error"):
+				return again
+			out.merge(again["result"])
+		return success(out)
+	var why := await _take_over(target, true)
+	if why == TAKEN:
+		out["reloaded"] = true
+		out["scenes_taken_over"] = _taken_text([target])
+	elif not why.is_empty():
+		out["scene_changed_outside"] = why
+	return success(out)
+
+
+# ── Scenes whose file another program changed ────────────────────────────────
+
+const TAKEN := "taken"
+
+
+func _taken_text(paths: Array) -> String:
+	return "Another program had changed %s. The editor took that over before this tool did its work." % ", ".join(paths)
+
+
+## The router calls this before a tool that works in open scenes, and adds what it
+## returns to the answer. Without it the tool would work in an older scene than the
+## file, and the next save could only choose between the two.
+func follow_files(command: String, params: Dictionary) -> Dictionary:
+	var root := get_edited_root()
+	var front := normalize_project_path(root.scene_file_path) if root != null and not root.scene_file_path.is_empty() else ""
+	if SceneInFront.reads(command, params):
+		return {} if not is_scene_changed_outside(front) else {
+			"scene_changed_outside": "Another program changed %s, and this is still the older scene in the editor. open_scene with that path loads it again, or says why it cannot." % front}
+	var paths: Array = []
+	var starts := command in START_A_GAME and not (command == "run_test_scenario" and str(params.get("scene_path", "")).is_empty())
+	if command == "save_all" and optional_bool(params, "scenes", true) and not optional_bool(params, "discard_outside_changes", false):
+		starts = true  # it saves all of them, too, before Godot 4.5 also those without changes
+	if starts:
+		paths = get_open_scene_paths()
+	elif command == "cross_scene_set_property":
+		# Only when it looks at that scene, too.
+		var wanted := normalize_project_path(optional_string(params, "path_filter", "res://")).to_lower()
+		var below := front.substr(wanted.trim_suffix("/").length() + 1) if front.to_lower().begins_with(wanted.trim_suffix("/") + "/") else ""
+		var left_out := optional_bool(params, "exclude_addons", true) and "addons" in below.get_base_dir().split("/")
+		if ToolEffects.of(command, params) != ToolEffects.READ and (front.to_lower() == wanted or (not below.is_empty() and not left_out)):
+			paths = [front]
+	elif SceneInFront.writes(command, params) and not optional_bool(params, "discard_outside_changes", false):
+		paths = [front]
+	var saved := _saved_by_code(command, params)
+	if not saved.is_empty():
+		await leave_message_queue_flush()
+		paths = _saved_by_code(command, params)
+	var out := {}
+	var taken: Array = []
+	var older: PackedStringArray = []
+	var give_up := Time.get_ticks_msec() + FOLLOW_MSEC
+	for path: String in paths:
+		if Time.get_ticks_msec() > give_up:
+			break  # each one can wait for an import, and so does the caller
+		var why := await _take_over(path, starts or command == "save_scene" or not saved.is_empty())
+		if why == TAKEN:
+			taken.append(path)
+		elif not why.is_empty() and not saved.is_empty():
+			older.append(why)
+		elif not why.is_empty() and not starts and command != "save_scene":  # those refuse, and say it themselves
+			# Nothing is lost by waiting now. After this change, only one of the two could stay.
+			if _cannot_load.has(path) and command != "execute_editor_script":
+				return error_conflict("Nothing was changed. " + why, {
+					"suggestion": "Correct the file or what it uses, then repeat the call. To go on with the older scene and lose what the other program changed, call save_scene with discard_outside_changes=true first."})
+			out["scene_changed_outside"] = why
+	if not taken.is_empty():
+		out["scenes_taken_over"] = _taken_text(taken)
+	var refused := refuse_code(command, params, older)
+	return out if refused.is_empty() else refused
+
+
+## The scenes that the code of execute_editor_script can write when it saves: every open one. It
+## can bring another one to the front first, and Godot saves the scene of an open built-in script
+## along. That costs little: a call is only refused when one of them was changed outside and has
+## changes in the editor as well.
+func _saved_by_code(command: String, params: Dictionary) -> Array:
+	if command != "execute_editor_script":
+		return []
+	# Also when Godot is told not to save before a game starts: the code can change that setting.
+	return [] if SceneInFront.saves(str(params.get("code", ""))).is_empty() else get_open_scene_paths()
+
+
+## {} or the error, when that would write over what another program changed. The router asks
+## once more right before the code runs. older: what is known about these scenes.
+func refuse_code(command: String, params: Dictionary, older: PackedStringArray = []) -> Dictionary:
+	var paths := _saved_by_code(command, params)
+	var changed := scenes_changed_outside(paths) if not paths.is_empty() else ([] as Array[String])
+	if changed.is_empty():
+		return {}
+	var names := PackedStringArray(SceneInFront.saves(str(params["code"])))
+	return error_conflict(("The script was not run: it has %s in it, and that can write over what another program changed in %s. %s" % [
+			" and ".join(names), ", ".join(changed), " ".join(older)]).strip_edges(), {
+		"changed_outside": changed,
+		"suggestion": "%s Then repeat the call. To save the scene in front as a new file, use the tool save_scene with path. If the script saves nothing, leave %s out of it, also out of its comments." % [ways_for_changed_scenes(changed), " and ".join(names)],
+	})
+
+
+## Loads an open scene again when another program changed its file and nothing in
+## the editor is lost by that. "" when the file is not another one, TAKEN, or why
+## the editor still has the older scene, and what to do.
+func _take_over(path: String, sure: bool = false) -> String:
+	while Time.get_ticks_msec() < _taking_until and is_inside_tree():
+		await get_tree().process_frame
+	if not is_inside_tree() or not is_scene_changed_outside(path, sure):
+		return ""
+	var content := _scene_file_hash_now(path)
+	var earlier: Array = _scenes_not_taken.get(path, [])
+	# Loading a large one takes a while, and every tool would try it. But who corrects a
+	# script or a shader of it repeats the call at once.
+	if not sure and not earlier.is_empty() and Time.get_ticks_msec() < earlier[1] and earlier[0] == content \
+			and (earlier[3] as Dictionary).keys().all(func(file: String) -> bool: return _is_as_stamped(file, earlier[3][file])):
+		return earlier[2]
+	# From before it is loaded: what is corrected meanwhile was not looked at.
+	var used := _texts_used_by(path)
+	_cannot_load.erase(path)
+	var start := Time.get_ticks_msec()
+	_taking_until = start + (IMPORT_WAIT_SEC + 15) * 1000
+	var unsaved: Variant = await _scene_has_unsaved_edits(path, false)
+	if unsaved == null:
+		unsaved = await _scene_has_unsaved_edits(path)
+	var why := "Another program changed %s, and this is still the older scene in the editor" % path
+	if unsaved == false:
+		var answer := await _load_with_copies(path, false)
+		if answer.has("error"):
+			var message: String = answer["error"]["message"]
+			why += ". %s %s" % [message, answer["error"].get("data", {}).get("suggestion", "")]
+			if not message.contains(SceneTabs.WHY) and not message.contains(SceneTabs.BUSY):
+				_cannot_load[path] = true
+			_scenes_not_taken[path] = [content, Time.get_ticks_msec() + clampi(20 * (Time.get_ticks_msec() - start), 2000, 30000), why, used]
+		else:
+			why = TAKEN if answer["result"].get("reloaded") == true else ""
+			_scenes_not_taken.erase(path)
+	else:
+		why += ": %s. open_scene with discard_unsaved=true takes the file and loses them; save_scene with discard_outside_changes=true keeps them and loses the change in the file." % (
+			"it has changes that are not saved, and they can be the user's" if unsaved == true else "this Godot cannot tell whether it has changes that are not saved")
+	_taking_until = 0
+	return why
+
+
+## The scripts, shaders, scenes and resource files that can be why a scene does not load, with
+## their stamps. Also all those that are missing, at any depth, and what is not imported yet.
+func _texts_used_by(path: String) -> Dictionary:
+	var missing: Array = []
+	var files := ScriptRefresh.closure([path], missing)
+	var out := {}
+	for one: String in missing:
+		out[one] = []
+	for one: String in files + missing:
+		if one != path and one.get_extension().to_lower() in ["gd", "tres", "tscn", "scn"] or is_shader_resource_path(one):
+			out[one] = []
+		elif one != path:
+			out[one + ".import"] = []  # a picture or a sound: it can be loaded after that is there
+		if is_shader_resource_path(one) and FileAccess.file_exists(one):
+			for included: String in included_by(FileAccess.get_file_as_string(one), one):
+				out[included] = []
+	for script: GDScript in ScriptRefresh.scripts_in(files):
+		out[script.resource_path] = []  # with what they extend
+	for one: String in out:
+		out[one] = _stamp_of(one)
+	return out
+
+
+## reload_scene_from_path, for the other tools: the checkpoints get the same copies
+## before it, and know the same afterwards.
+func _load_with_copies(path: String, discard: bool) -> Dictionary:
+	var params := {"path": path, "discard_unsaved": discard}
+	var checkpoints := _checkpoints()
+	var ticket: Dictionary = await checkpoints.before("reload_scene_from_path", params) if checkpoints != null else {}
+	if ticket.has("error"):
+		return ticket
+	var result := await _load_again(path, discard)
+	if checkpoints != null:
+		await checkpoints.after(ticket, result)
+	return result
+
+
+func _checkpoints() -> Node:
+	return get_parent().get("checkpoints") if get_parent() != null else null
 
 
 ## Unlike is_active_scene_path(), which guards writes, this tells letter case
@@ -266,7 +477,18 @@ func _scene_not_opened(path: String, dialogs: Array[Dictionary]) -> Dictionary:
 		var words := "%s: %s" % [dialog["title"], dialog["text"]]
 		message += " %s: \"%s\"." % ["A dialog was open already" if dialog["already_open"] else "The editor showed a dialog", words.trim_prefix(": ").trim_suffix(": ")]
 		if not dialog["already_open"] and dialog["class"] == "DependencyErrorDialog":
-			suggestion = "A file that the scene uses is missing: find_broken_references with this path names it. Do not edit nodes before open_scene succeeds: the changes would go into the active scene."
+			var waiting: Array[String] = []  # there, but Godot has not imported them yet
+			var gone := false
+			for dependency in ResourceLoader.get_dependencies(path):
+				var file := KeptReferences.target_of(dependency)
+				if not FileAccess.file_exists(file):
+					gone = true
+				elif not ResourceLoader.exists(file):
+					waiting.append(file)
+			suggestion = "" if waiting.is_empty() else "Godot has not imported %s yet: call wait_for_import (without that tool: reload_project), then repeat the call. " % ", ".join(waiting)
+			if gone or waiting.is_empty():
+				suggestion += "A file that the scene uses is missing: find_broken_references with this path names it. "
+			suggestion += "Do not edit nodes before open_scene succeeds: the changes would go into the active scene."
 	return error_conflict(message, {"path": path, "current_scene": current, "dialogs": dialogs, "suggestion": suggestion})
 
 
@@ -297,15 +519,15 @@ func _delete_scene(params: Dictionary) -> Dictionary:
 			"'%s' is not a scene file (.tscn or .scn). delete_scene will not delete other files." % path
 		)
 
-	if is_scene_path_open(path):
-		return error_conflict(
-			"Refusing to delete '%s' while it is open in the editor" % normalize_project_path(path),
-			{"suggestion": "Close the scene tab first."}
-		)
+	var was_open := is_scene_path_open(path)
+	if was_open:
+		var refused := await _close_saved_scene(normalize_project_path(path))
+		if not refused.is_empty():
+			return refused
 
 	var err := DirAccess.remove_absolute(path)
 	if err != OK:
-		return error_internal("Failed to delete scene: %s" % error_string(err))
+		return error_internal("Failed to delete scene: %s%s" % [error_string(err), ". Its tab was closed" if was_open else ""])
 
 	# Also remove .import file if exists
 	var import_path := path + ".import"
@@ -313,7 +535,40 @@ func _delete_scene(params: Dictionary) -> Dictionary:
 		DirAccess.remove_absolute(import_path)
 
 	EditorInterface.get_resource_filesystem().scan()
-	return success({"path": path, "deleted": true})
+	var out := {"path": path, "deleted": true}
+	if was_open:
+		var front := get_edited_root()
+		out["closed_tab"] = true
+		out["scene_in_front_now"] = front.scene_file_path if front != null else ""
+	return success(out)
+
+
+## Closes the tab of the scene in front when nothing would be lost with it. {} or the
+## error to answer with. Godot itself asks nobody here.
+func _close_saved_scene(path: String) -> Dictionary:
+	var message := "Nothing was deleted: '%s' is open in the editor" % path
+	if not EditorInterface.has_method("close_scene"):  # before Godot 4.5
+		return error_conflict(message + ".", {"suggestion": "Ask the user to close the tab of this scene (this Godot has no call for it), then repeat the call."})
+	if not _editor_shows(path):
+		return error_conflict(message + ", but not in front.", {"suggestion": "Call open_scene with this path, then repeat the call: the tab in front is closed when all in it is saved."})
+	await leave_message_queue_flush()
+	var unsaved: Variant = await _scene_has_unsaved_edits(path)
+	if unsaved == null:
+		return error_conflict(message + ", and this Godot cannot tell whether it has unsaved changes.", {"suggestion": "Ask the user to close the tab of this scene, then repeat the call."})
+	# What is only in memory can go with the last scene that uses it.
+	var edited := EditedResources.new()
+	var files := _resource_files_in_memory(path).keys().filter(edited.is_unsaved)
+	if unsaved or not files.is_empty():
+		return error_conflict("%s with changes that are not saved%s." % [message, " (%s)" % ", ".join(files) if not files.is_empty() else ""], {
+			"suggestion": "They may be the user's. When they may go as well, call save_scene, then repeat the call.",
+		})
+	if not _editor_shows(path):
+		return error_conflict("Nothing was deleted: another scene came to the front.", {"suggestion": "Call open_scene with this path, then repeat the call."})
+	EditorInterface.call("close_scene")
+	await get_tree().process_frame
+	if is_scene_path_open(path):
+		return error_conflict(message + ", and Godot did not close it.", {"suggestion": "Ask the user to close the tab of this scene, then repeat the call."})
+	return {}
 
 
 func _add_scene_instance(params: Dictionary) -> Dictionary:
@@ -452,7 +707,10 @@ func _play_scene(params: Dictionary) -> Dictionary:
 	var playing := EditorInterface.is_playing_scene()
 	if not playing:
 		return error(-32000, "The scene did not start", {"mode": mode, "suggestion": "Check the Output panel for the reason (e.g. no main scene set, or a script error)."})
-	return success({"playing": true, "mode": mode})
+	var payload := {"playing": true, "mode": mode}
+	if mode == "current":
+		payload["scene"] = normalize_project_path(EditorInterface.get_playing_scene())
+	return success(payload)
 
 
 func _stop_scene(_params: Dictionary) -> Dictionary:
@@ -618,8 +876,17 @@ func _reload_scene_from_path(params: Dictionary) -> Dictionary:
 			if paths_match(one, path):
 				out["note"] = "A scene is open as '%s', in other letters. Nothing was reloaded: give that path if it is the same file." % one
 		return success(out)
+	return await _load_again(path, optional_bool(params, "discard_unsaved", false))
+
+
+## The one place where a tab gets the scene from its file, for every tool. path is open.
+func _load_again(path: String, discard: bool) -> Dictionary:
+	var scripts := guard_scene_scripts(path, "'%s' was not loaded again; the editor keeps its tree." % path)
+	if scripts.has("error"):
+		return scripts
 	var in_memory := _resource_files_in_memory(path)
 	# A file that does not load would leave the tab empty, and the edits gone.
+	var looked_at := _scene_file_hash(path)
 	var packed := ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE) as PackedScene
 	if packed == null or not packed.can_instantiate():
 		return error(-32602, "'%s' cannot be loaded as a scene now (a broken text or a missing file it uses). Nothing was done: the editor keeps its tree." % path, {
@@ -639,7 +906,6 @@ func _reload_scene_from_path(params: Dictionary) -> Dictionary:
 			"references": gone,
 			"suggestion": lost_references_help(gone) + " Do not save the scene until then: that would write the editor's older tree over the file.",
 		})
-	var discard := optional_bool(params, "discard_unsaved", false)
 	# With discard_unsaved, nothing waits: what is edited meanwhile would not be in the checkpoint.
 	var unsaved: Variant = await _scene_has_unsaved_edits(path, not discard)
 	if unsaved != false and not discard:
@@ -650,13 +916,28 @@ func _reload_scene_from_path(params: Dictionary) -> Dictionary:
 			{
 				"path": path,
 				"unsaved_known": known,
-				"suggestion": "Save the scene first (save_scene), or pass discard_unsaved=true to reload it anyway and lose the edits in the editor." if scenes_changed_outside([path]).is_empty()
-					else "The file was changed outside the editor, so only one of the two can stay. Pass discard_unsaved=true to take the file and make the edits again, or save_scene with discard_outside_changes=true to keep the editor's scene.",
+				"suggestion": "These changes can be the user's. Save the scene first (%ssave_scene), or pass discard_unsaved=true to reload it anyway and lose them." % ("" if is_active_scene_path(path) else "open_scene \"%s\", then " % path) if scenes_changed_outside([path]).is_empty()
+					else "The file was changed outside the editor, too, so only one of the two can stay. " + ways_for_changed_scenes([path]),
 			}
 		)
 	var front := get_edited_root()
 	var front_path := front.scene_file_path if front != null else ""
-	EditorInterface.reload_scene_from_path(path)
+	var aside := SceneTabs.can_crash(path)
+	if aside and not await SceneTabs.show_other(path):
+		return error_conflict("Nothing was loaded. %s." % SceneTabs.WHY, {"suggestion": SceneTabs.HOW})
+	# Before Godot reads it: what is written from now on is a change from outside.
+	var content := _scene_file_hash(path)
+	if content != looked_at:
+		return error_conflict("'%s' was not loaded again: another program is writing it just now. The editor keeps its tree." % path, {"suggestion": "Try again in a moment."})
+	var time := FileAccess.get_modified_time(path)
+	var done := await SceneTabs.load_again(path, editor_plugin)
+	if aside:
+		await SceneTabs.show(path)
+	if not done:
+		return error_conflict("'%s' was not loaded again. %s. The editor keeps its tree." % [path, SceneTabs.BUSY], {"suggestion": "Try again in a moment."})
+	if not content.is_empty():
+		_scene_files[path] = content
+		_scene_times[path] = time
 	# Godot 4.4 to 4.6 bring a tab that was behind to the front some frames later.
 	# It goes back only when that tab is the one in front then.
 	if not front_path.is_empty() and front_path != path:
@@ -669,10 +950,21 @@ func _reload_scene_from_path(params: Dictionary) -> Dictionary:
 				await get_tree().process_frame
 	if not path in get_open_scene_paths():
 		return error(-32603, "Godot did not load '%s' again: the scene is not open now." % path, {"suggestion": "open_scene loads it from the file."})
-	var out :={"path": path, "reloaded": true, "discarded_unsaved": unsaved == true}
+	_failed_scene_saves.erase(path)  # what could not be saved is not in the editor any more
+	# Values that a save was allowed to lose can be in the file again. Godot takes the same materials for them.
+	for material: ShaderMaterial in _materials_of_open_scenes([path]).get(path, {}) if not _values_given_up.is_empty() else {}:
+		_values_given_up.erase(material.get_instance_id())
+	var out := {"path": path, "reloaded": true, "discarded_unsaved": unsaved == true}
 	if unsaved == null:
 		out["unsaved_known"] = false
-		out["note"] = "This Godot could not tell whether the scene had unsaved changes. If it had, they are gone."
+	if unsaved != false:
+		var checkpoints := _checkpoints()
+		out["note"] = ("The changes that were not saved are gone from the editor. " if unsaved == true else "This Godot could not tell whether the scene had unsaved changes. If it had, they are gone from the editor. ") \
+			+ ("A checkpoint has a copy of them, which the user can put back (MCP Pro panel, tab History). checkpoint_diff shows it, if you have that tool." if checkpoints != null and checkpoints.has_unsaved_of(path)
+			else "No checkpoint has a copy of them." if unsaved == true else "")
+		scripts["note"] = "%s %s" % [out["note"].strip_edges(), scripts.get("note", "")]
+	if scripts.has("note"):
+		out["note"] = str(scripts["note"]).strip_edges()
 	return success(out)
 
 
@@ -731,8 +1023,11 @@ func _scene_has_unsaved_edits(path: String, wait: bool = true) -> Variant:
 	if scenes == null:
 		# Before Godot 4.7, the "(*)" in the title of the scene's tab. It comes
 		# some frames after an edit.
+		var version := _version_in_front()
 		for i in 3 if wait else 0:
 			await get_tree().process_frame
+		if _version_in_front() != version:
+			return null  # edited, or another scene came to the front: the titles may not show it yet
 		var editor := EditorCommandsScript.new()
 		scenes = editor._unsaved_scenes_from_tabs()
 		editor.free()
@@ -741,6 +1036,12 @@ func _scene_has_unsaved_edits(path: String, wait: bool = true) -> Variant:
 	var found := (scenes as Array).any(func(one: String) -> bool: return paths_match(one, path))
 	# Without the wait, a tab that looks clean may not show an edit yet.
 	return true if found else (false if wait or get_unsaved_scene_paths() != null else null)
+
+
+## Changes with every edit of the scene in front, and when that is another one.
+func _version_in_front() -> Array:
+	var id := _edited_history_id()
+	return [id, EditorInterface.get_editor_undo_redo().get_history_undo_redo(id).get_version() if id > 0 else 0]
 
 
 func _get_scene_exports(params: Dictionary) -> Dictionary:
@@ -818,10 +1119,8 @@ func _collect_exports_recursive(node: Node, root: Node, nodes_data: Array) -> vo
 func _cleanup_screenshot_files() -> void:
 	var user_dir := get_game_user_dir()
 	var request_path := user_dir + "/mcp_screenshot_request"
-	var screenshot_path := user_dir + "/mcp_screenshot.png"
 	remove_ipc_file_if_owned(request_path)
-	if FileAccess.file_exists(screenshot_path):
-		DirAccess.remove_absolute(screenshot_path)
+	remove_own_answers(user_dir)
 
 
 func _cleanup_input_files() -> void:
@@ -837,6 +1136,5 @@ func _cleanup_input_files() -> void:
 func _cleanup_inspector_files() -> void:
 	var user_dir := get_game_user_dir()
 	var request_path := user_dir + "/mcp_game_request"
-	var response_path := user_dir + "/mcp_game_response"
 	remove_ipc_file_if_owned(request_path)
-	remove_ipc_file_if_owned(response_path)
+	remove_own_answers(user_dir)

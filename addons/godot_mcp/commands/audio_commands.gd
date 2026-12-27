@@ -190,7 +190,7 @@ func _save_layout() -> Dictionary:
 	if not failed.is_empty():
 		failed["error"]["message"] = "The change is in the editor only, the game will not have it. " + failed["error"]["message"]
 		return failed
-	EditorInterface.get_resource_filesystem().update_file(path)
+	take_in_file(path)
 	return {}
 
 
@@ -334,6 +334,17 @@ func _set_audio_bus(params: Dictionary) -> Dictionary:
 		return blocked
 
 	var changes := 0
+	var old := {
+		"volume_db": snappedf(AudioServer.get_bus_volume_db(idx), 0.0001),
+		"solo": AudioServer.is_bus_solo(idx),
+		"mute": AudioServer.is_bus_mute(idx),
+		"bypass_effects": AudioServer.is_bus_bypassing_effects(idx),
+		"send": str(AudioServer.get_bus_send(idx)),
+		"rename": bus_name,
+	}
+	for key: String in old.keys():
+		if not params.has(key):
+			old.erase(key)
 
 	if params.has("volume_db"):
 		AudioServer.set_bus_volume_db(idx, optional_float(params, "volume_db"))
@@ -358,6 +369,7 @@ func _set_audio_bus(params: Dictionary) -> Dictionary:
 
 	var players: Array = []
 	var old_name := bus_name
+	var waiting := range(AudioServer.bus_count).filter(func(i: int) -> bool: return i != idx and str(AudioServer.get_bus_send(i)) == str(params.get("rename", bus_name)))
 	if params.has("rename"):
 		var new_name: String = str(params["rename"])
 		if new_name != bus_name:
@@ -373,7 +385,11 @@ func _set_audio_bus(params: Dictionary) -> Dictionary:
 	var failed := _save_layout()
 	if not failed.is_empty():
 		return failed
-	var out := {"name": bus_name, "index": idx, "changes": changes, "saved_to": _layout_path()}
+	var out := {"name": bus_name, "index": idx, "changes": changes, "saved_to": _layout_path(), "old": old,
+		"undo": "Not in Ctrl+Z. To go back, call set_audio_bus with the values in old."}
+	if bus_name != old_name and not waiting.is_empty():
+		var names := ", ".join(PackedStringArray(waiting.map(func(i: int) -> String: return "'%s'" % AudioServer.get_bus_name(i))))
+		out["undo"] += " Then set send of %s to '%s' again: that name was there before this bus had it, so the sound of them goes through this one now." % [names, bus_name]
 	if bus_name != old_name:
 		# A player on a bus that is gone loses its bus when its scene is saved.
 		for one: Array in players:

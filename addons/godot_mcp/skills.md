@@ -6,7 +6,7 @@
 
 ## What is Godot MCP Pro?
 
-You have access to 209 MCP tools that connect directly to the Godot 4 editor. You can create scenes, write scripts, simulate player input, inspect running games, and more — all without the user leaving this conversation. Every change goes through Godot's UndoRedo system, so the user can always Ctrl+Z.
+You have access to 209 MCP tools that connect directly to the Godot 4 editor. You can create scenes, write scripts, simulate player input, inspect running games, and more — all without the user leaving this conversation. Most changes in the open scene go through Godot's UndoRedo system, so the user can take them back with Ctrl+Z. What a tool writes into a file at once (scripts, shaders, `edit_resource`, audio buses, project settings) is not in Ctrl+Z: `checkpoint_restore` puts it back.
 
 ## Essential Workflows
 
@@ -31,7 +31,7 @@ create_script  → write GDScript for game logic
 attach_script  → attach script to a node
 update_property → set position, scale, modulate, etc.
 save_scene     → save to disk
-reload_scene_from_path → after you changed an open scene's file yourself: the editor shows the file again (refuses over unsaved edits unless discard_unsaved=true)
+reload_scene_from_path → loads an open scene again from its file. After you changed the file yourself, open_scene and the next tool that changes the scene do that by themselves; over unsaved edits only with discard_unsaved=true
 run_gut_tests  → run the project's GUT unit tests headlessly (full suite, scripts, or single tests; structured pass/fail results)
 ```
 
@@ -201,6 +201,7 @@ After creating or significantly modifying scripts, use `reload_project` to ensur
 - Use **short durations** (0.3–0.5 seconds) for precise movement
 - Long durations (1+ seconds) cause overshooting
 - For gameplay testing, prefer `simulate_action` over `simulate_key` when InputMap actions are defined
+- To type into a field, click into it (`simulate_mouse_click`), then `simulate_key` with `text: "Hello"`: any language, a line break is Enter. The answer (`focus`) says which control had the focus, and its text before and after: compare them
 
 ### Holding an input
 - `simulate_key` with `duration` holds a key for that many seconds

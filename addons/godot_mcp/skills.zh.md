@@ -6,7 +6,7 @@
 
 ## 什么是 Godot MCP Pro？
 
-你可以使用 209 个 MCP 工具直接连接 Godot 4 编辑器。你可以创建场景、编写脚本、模拟玩家输入、检查运行中的游戏等等——所有操作都无需用户离开当前对话。每次更改都通过 Godot 的 UndoRedo 系统进行，因此用户随时可以 Ctrl+Z 撤销。
+你可以使用 209 个 MCP 工具直接连接 Godot 4 编辑器。你可以创建场景、编写脚本、模拟玩家输入、检查运行中的游戏等等——所有操作都无需用户离开当前对话。对已打开场景的大多数更改都通过 Godot 的 UndoRedo 系统进行，因此用户可以用 Ctrl+Z 撤销。工具直接写入文件的内容（脚本、着色器、`edit_resource`、音频总线、项目设置）不能用 Ctrl+Z 撤销，请用 `checkpoint_restore` 恢复。
 
 ## 核心工作流
 
@@ -196,6 +196,7 @@ for i in range(some_untyped_array.size()):
 - 精确移动使用**短持续时间**（0.3-0.5 秒）
 - 长持续时间（1 秒以上）会导致过冲
 - 游戏测试时，如果已定义 InputMap 动作，优先使用 `simulate_action` 而非 `simulate_key`
+- 要在输入框中输入文字，先点击它（`simulate_mouse_click`），再用 `simulate_key` 的 `text: "你好"`：支持任何语言，换行即 Enter。返回的 `focus` 会说明焦点在哪个控件上，以及其文字的前后内容，请对比
 
 ### 按住输入
 - `simulate_key` 的 `duration` 会按住按键相应的秒数

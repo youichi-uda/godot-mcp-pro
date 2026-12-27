@@ -4,6 +4,160 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ---
 
+## v1.32.0 — January 2027
+
+**Minor** — Working together with Git, a text editor and the AI's own file tools: what they write into your project is now taken over by itself, and it no longer gets lost with the next save. Text can be typed into the running game, and the AI gets clearer answers when it runs code there. No new tools (209), no new settings. **Update the addon and the server together, and start Godot again after the update.**
+
+**Version 1.31.0 was not released on its own.** All of it is in 1.32.0. If you come from 1.30.3 or earlier, this section and the one for 1.31.0 below are both new to you. This list covers both:
+
+> **What behaves differently from 1.30.3**
+> - **An open scene that another program changed is loaded again by itself**, before a tool changes it, saves it or starts the game. The answer says so (`scenes_taken_over`). Only when the scene also has unsaved changes in the editor, one of the two has to be chosen: the answer names both ways. Before, the tools worked in the older scene, and only the save refused.
+> - `open_scene` with a scene that is open already takes the newer file, too, and has `discard_unsaved: true` for the case that it has unsaved changes.
+> - `edit_script` with the whole `content` refuses when somebody else changed the script after the AI read it, and shows the lines that would be lost.
+> - `run_test_scenario` refuses a step with a misnamed key (such as `op` for `operator`) and tells the right name. Before, it ran another test without a word.
+> - `setup_environment` refuses to replace a panorama, physical or shader sky, unless `replace_sky: true`.
+> - `create_particles` below a Node3D makes 3D particles. It always made 2D ones. In a HUD of a 3D scene, particles, rays and navigation agents are 2D.
+> - `set_blend_tree_node` on a node of the same name and type changes only what you give. Before, it was replaced by a new one.
+> - `move_to` no longer turns the whole level when the camera is directly in it. The first call then does not arrive, and the answer names the `camera_path` to give.
+> - `reload_plugin` does nothing when the same project setting was changed in the editor and in project.godot. It names the setting.
+> - **A key that is sent to the game now carries its character**, as on a real keyboard. `simulate_key` with `KEY_A` therefore writes an "a" when a text field has the focus, and code that reads `event.unicode` gets it. Before, such a key did nothing in a field. Actions, `Input.is_key_pressed()` and everything else about the event are as before.
+> - `simulate_key` takes either `keycode` or the new `text`. With both, nothing is sent and the answer says so.
+> - `execute_game_script`: when the game's own scripts keep failing while the code waits, or when the game stands at a breakpoint that you set, the call ends at once and says where the game stands. Before, it waited until its time was up.
+> - An input step of `run_test_scenario` whose `shift`, `ctrl`, `alt` or `meta` is not `true` or `false` is refused. `meta` with anything but a key is refused, too.
+> - The instruction files for AI clients (`AGENTS.md`, `instructions/`) begin with what matters most, because some clients read only the first part of a long text. The rules are the same. Copy the file into your project again to get the new order.
+
+### Changed: execute_game_script
+- **`var x := node.value` works when the type of the value is not known.** GDScript refuses such a line. Nothing has run by then, so the code is run with `var x = node.value` instead, and the answer names the variables (`changed`).
+- **An error names the line of the code that was sent, and the values of the variables there**, those of that line first. Before, the line was counted in a file that nobody sees.
+- When a script of the game itself fails while the code waits, the error is part of the answer and the game goes on. After three such errors, the call ends with the reason.
+- When the call ends early in one of these ways, the answer says whether the code has begun, so that the AI does not run it twice.
+
+### Added
+- `simulate_key`, `simulate_sequence` and the input steps of `run_test_scenario` take `meta`: Cmd on a Mac, the Windows key on Windows. With an older addon, `simulate_key` and `simulate_sequence` say that the key was sent without it.
+
+### Fixed
+- **A recorded Cmd+S was a plain S in the replay.** `start_recording` now keeps Cmd, and `replay_recording` sends it. Recordings from earlier versions play as before.
+- A call to the running game that ran out of time no longer says that a script error stopped the game when none did. What the game has reported is still in the answer, and is not called the reason.
+- **A picture or sound whose import failed is imported again after you replace the file**, by `wait_for_import` and `reload_project`. Godot itself does not try such a file again. A file that is still the same is not tried again.
+- A resource that waits for a picture is read again when only the imported content came back, for example after the `.godot` folder was restored.
+- **On Windows, the output of a run that was stopped at its time limit was often missing**, although `run_headless_scene` and `run_headless_script` said that it was included. The file with the output was still in use for a moment, mostly when the disk was busy. It is now waited for, up to 0.8 seconds, also for `run_gut_tests`, `build_csharp` and the other tools that start Godot. If a run had printed nothing, or its output cannot be read, the answer says so.
+- `run_headless_scene`, `run_headless_script` and `run_gut_tests`: a run that was cut off after very many lines says that writing them can have taken the time.
+- `get_game_screenshot` with two editors on the same project: one no longer replaces the request that the other has just made.
+
+### Known limits
+- When the computer is very busy, code with a long calculation can still run out of time instead of naming its error.
+- With an editor that answers very slowly, a request for a game screenshot counts as left over after 11 seconds.
+- A picture that is damaged and restored within the same second is not noticed at once.
+- Those listed under 1.31.0 below.
+
+---
+
+## v1.31.0 — not released on its own, part of 1.32.0
+
+What was made for 1.31.0. You get it with 1.32.0. What behaves differently is in the list at the top of 1.32.0.
+
+### Fixed: work that was lost
+- **A scene that another program changed, and that cannot be loaded because its script has a mistake, is no longer changed in its older form.** The tool says what to correct. Before, it added its change to the old scene, and then either that change or the one in the file had to go.
+- **Values of a new `@export` stay in the scene or `.tres` file.** When a field was added to a script, to its base class or to a shader outside the editor, and the file already had a value for it, opening and saving the file dropped the value. The script is now read again first. When it does not compile, the tool stops and names it, but only if a value would be lost.
+- **A material keeps the values of a new shader uniform.** When another program or `edit_shader` wrote a shader that does not compile yet, and the Godot window got the focus before it was corrected, Godot read the material without the value of the new uniform. The next save answered "ok" and wrote the default of the shader over the value in the file. The value in the file is now taken over, or, when the material was changed in the editor too, the save stops and names both values. 1.30.3 and earlier have this.
+- `open_scene` also refuses a scene with values for a shader that does not compile when Godot has read that shader by itself. A scene that is open already is still shown.
+- A script that is read again while it is in use gives its new fields their defaults. Godot leaves them at 0, "" or null, and the next save wrote that.
+- **Loading a scene again no longer crashes Godot** when an empty scene tab stands before the last one.
+- Code for `execute_editor_script` that has `save_scene`, `save_all_scenes` or another method in it that saves scenes or starts a game: when another program changed an open scene, the editor takes the new file over first. When it cannot (unsaved changes, a script that does not compile), the code is not run, and the message says what to do. That also holds for a scene in another tab, and for code that only has such a name in it.
+- A `.tres` file that was read before its picture was imported no longer loses the picture with the next save.
+- `take_outside_changes: true` also takes a `.tres` file from which another program removed metadata. Before, the editor kept its version, and Godot 4.4 could write that over the file. When nobody had changed the file in the editor, `save_scene` no longer reports a conflict there.
+- `duplicate_node`: the copy of an instanced scene follows later changes of that scene, and its groups are copied. Before, its values and shapes were saved as fixed values in the copy, and some of your changes could be lost.
+- After `git checkout`, changing a project setting no longer takes the plugin's own autoloads out of project.godot, and the loading order of the autoloads stays as it is in the file.
+- `repair_references`, `lint_gdscript` and `edit_shader` leave files alone that are not UTF-8, instead of damaging their letters. A byte order mark is kept.
+- `repair_references` no longer writes over a shader that has unsaved changes in the shader editor.
+- `apply_particle_preset` keeps its colors when `set_particle_material` is sent at the same time. On Godot 4.4, changing a particle material no longer saves a copy of its pictures inside the scene.
+- **Setup, update and undo leave a complete plugin folder when a file of it is in use.** The old folder is now put aside in one step before the new one takes its place. Before, an update while another program had a file open could leave a part of the old plugin. The message says what to close.
+- **A tool that asks the running game no longer fails with "Could not read game response file"** when a virus scanner has the answer open for a moment (Windows). The game had done its work by then, so a second call did it twice. When the answer cannot be read at all, the error now says that the work may be done already.
+- A plugin folder with links in it: `undo` also puts back links to a folder of the plugin itself and to other links, relative links stay as they are written (macOS, Linux) and no longer stop an update, and an update writes nothing through a link.
+- Two editors with the same project (or the same `user://` folder), or two calls at the same time: each one gets its own answers and game screenshots. Before, one could take away what the other had not read yet, and that one said that the game made no picture. A game that ends and starts again while a tool waits for it: that call fails and says so. Before, it could get the picture of the new game, or its answer.
+- **A script in a folder with a `.gdignore` that a tool creates or edits is no longer registered with its `class_name`.** Before, that class was known in the project, although Godot leaves such a folder out, until all files were read again. 1.30.3 and earlier have this.
+- A tool that saved a resource, a scene, a theme, a bus layout or a shader in the moment in which Godot ended its look at the files made Godot register the changed scripts twice (`Task 'update_scripts_classes' already exists` in the output). A new shader was then missing in the FileSystem dock until the next look. These tools now wait until that look has ended, 8 seconds at most. 1.30.3 and earlier have this. It takes two or more scripts that changed outside of the editor just before.
+- On Windows, a file that a tool replaces stays as it was when another program has the new one open for too long. Before, it could be gone.
+- When the connection is lost while the editor is busy, a call that had not begun is not carried out later, so trying again does not do it twice. The error says what may have happened and what to check.
+
+### Fixed: undo
+- Undo and redo of theme overrides, `setup_control` and blend tree nodes also work after the plugin was reloaded.
+- Undo of `move_node` into a container brings back rotation, scale and visibility. Undo of `delete_node` in a TabContainer brings back the tab that was in front.
+- Undo of `remove_state_machine_state` and of a replaced blend tree node brings the parameter values back, too, in the open scene.
+- On Godot 4.4, adding or removing an AnimationTree state no longer resets the values of other states whose names begin the same.
+- `edit_resource` and `set_audio_bus` say that Ctrl+Z does not undo them, and how to go back.
+
+### Fixed: "done" that was not true
+- `set_node_groups` no longer says that it removed a group that comes from an inherited scene: it refuses and names that scene.
+- `delete_node` lists the fields, node paths, animation tracks and signal connections of other nodes that led to the deleted one.
+- `setup_environment`, `setup_physics_body` and `set_material_3d` say so when what you set has no effect: ambient light with another source, `contact_monitor` with `max_contacts_reported` 0, a transparent color without `transparency`, a material that a `material_override` covers.
+- `run_headless_scene` and `run_headless_script` tell about script errors in the output, a run that was cut off, and editor changes that were not saved and so were not in the run.
+- A run of `run_headless_scene`, `run_headless_script` or `run_gut_tests` ends when the editor is closed or `reload_plugin` is called. Before, nothing watched its time limit then, and Godot could go on in the background without end.
+- `run_gut_tests` with `junit: false` no longer passes when no test was run.
+- `get_test_report` counts checks that could not be carried out, and two AIs in one editor no longer get each other's results.
+- `run_stress_test` names the files in `user://` that were changed while it pressed buttons in your game.
+- `replay_recording` and `run_test_scenario` can take up to 10 minutes instead of timing out after 45 or 60 seconds.
+- `set_game_node_property` says so when the game puts the old value back at once.
+- `validate_script` no longer says that a C# file is valid when the build stopped before it was compiled.
+- `export_project` and `export_patch_pck` name scenes with unsaved changes, on Godot 4.4 to 4.6, too.
+- `add_state_machine_transition` refuses a transition from a state to itself, which Godot does not make.
+- `add_mesh_instance`, `setup_collision` and the other 3D tools: a second node of the same name is called `Crate2`, not `@MeshInstance3D@21226`.
+- `get_project_settings`, `get_project_info` and `get_input_actions` show what is in project.godot after another program changed it.
+- `get_signals` works for a node with a signal that is connected to something other than a node, such as a resource, and names what it is. On Godot 4.4 it stopped with an internal error.
+- `read_script` and `lint_gdscript` say when the script editor shows another text than the file.
+- `set_input_action` lists a joypad button or axis in `removed_events` when only its device changed.
+
+### Changed: fewer refusals, and answers that say what to do
+- When another scene is in front, the refusal says what the AI did last and what to call next, not "you work in X". It no longer names a scene that the AI never worked in, or a file that does not exist.
+- When a changed file stops a save or a game, the answer names the scene and a way out that every mode has (`open_scene`), and says that the unsaved changes can be yours.
+- `open_scene` that is sent together with an earlier change or save waits for it. Before, the next change could go into the wrong scene.
+- `play_scene` with mode `current` says which scene it plays.
+- `save_all` loads scenes again that only another program changed, instead of stopping. It is no longer stopped by a broken shader in a scene without changes (Godot 4.5+).
+- `save_scene`: `discard_outside_changes` and `take_outside_changes` together keep the editor's scene and take the resource files. A conflict names the properties with both values.
+- `files_not_compared` says why, for each file, and what to correct.
+- `edit_shader` no longer needs `force: true` just because the shader is open in the shader editor. Text that you typed and did not save is still protected.
+- `delete_scene` closes the tab of a saved scene that is in front (Godot 4.5+).
+- `open_scene` says when a picture is only not imported yet, instead of calling it missing.
+- `checkpoint_restore` and `checkpoint_diff` without an id name the earlier checkpoint when a new one began by itself.
+- More or fewer empty lines at the end of a scene file no longer count as a change.
+- Before Godot 4.7, an empty scene tab no longer hides which scenes have unsaved changes.
+
+### Typing into a field of the running game
+- **`simulate_key` has `text`**: `text: "José 日本 !1"` types it into the field that has the focus, in any language, up to 500 characters. A line break is Enter. `simulate_sequence` has the same as an event, `{type: "text", text: "..."}`, so one call can click into a field, fill it in and go on to the next one.
+- **The answer says where the text went** (`focus`): each control that had the focus while the keys were sent, with its text before and after, and at Enter for a field that empties itself. When no control had the focus, or the text of the field is the same as before, it says so instead of only "sent". For a password field, the answer has only the length of the text.
+- A recording and a bug recording keep the characters and play them again.
+
+### Panel
+- **"Check for updates"** in the MCP Pro panel asks GitHub for the number of the newest version, only when you press it. It sends nothing about you, your project or your version, and it does not download or change anything.
+
+### New options
+- `add_autoload` has `replace`: a new file in the place of an autoload, with the loading order kept.
+- `add_animation_track` and `set_animation_keyframe` work on animations in an AnimationLibrary file (`.tres`).
+- `get_game_screenshot` says how to turn a place in the picture into a click when the game is stretched to its window.
+- `godot-cli`: `scene reload`, `scene save --drop_shader_values` and `scene create --force`. Yes/no options now work.
+
+### Known limits
+- `repro_finish` can say `confirmed: true` when the replay fails only after it has gone another way than the recorded game (a game that reads the clock or calls `randomize()`): look at `divergence` in the same answer.
+- Undo of `set_animation_keyframe` does nothing after the plugin was reloaded.
+- When `set_blend_tree_node` changes a blend tree with a file of its own, what another open scene has set for that node goes back to the default there. The answer says so.
+- `edit_script` with the whole `content` does not notice when a line that another program deleted comes back in a changed form.
+- `move_to` stops after about a second when the player cannot walk yet, for example in a cutscene, and says so. Call it again then.
+- `run_headless_scene` and `run_headless_script` count script errors from the text of the output, so what the project prints in the form of an error is counted, too.
+- Undo of `create_animation` and `remove_animation` in a library with a file of its own is a step of that file, not of the scene.
+- Loading a scene again empties its undo history, as Scene > Reload Saved Scene in Godot does.
+- Text can be typed only into the running game, not into a field of the editor. The draft of an input method (IME) is not shown: the finished characters arrive.
+- A field that the game itself shows in clear letters before the text is typed counts as a normal field, even when it is for a password.
+- `set_input_action` replaces all events of the action, and names those that went. `edit_resource` and `set_audio_bus` have no step for Ctrl+Z.
+- An editor without a window (`--headless`) does not compile shaders, so the tools cannot find a broken one there.
+- An `@tool` script that is in use is not read again while a scene that uses it is open in a tab that has not been in front yet. The answer names the script.
+- Not covered: a save by hand (Ctrl+S, the play button), code in `execute_editor_script` that saves in another way than with the methods named above, and `.tres` files larger than 2 MB.
+- Whether a scene was changed outside the editor is known from the moment the plugin runs.
+
+### Verified
+- See "What was tested" in the release notes.
+
+---
+
 ## v1.30.3 — December 2026
 
 **Security** — A newer Node.js. Both editions have it. Nothing else changed: the addon and the tools (209) are the same as in 1.30.2, apart from the version number.
@@ -20,7 +174,7 @@ All notable changes to Godot MCP Pro will be documented in this file.
 **Patch** — One fix in the addon: Godot could crash while a tool worked. Both editions have it. No tool was added, renamed or removed (209). Only the version number of the server changed. **Close Godot, update, and start it again.**
 
 ### Fixed: a crash of Godot
-- **Godot no longer crashes when a tool saves, or writes a script, right after scripts were changed.** An example: some `edit_script` calls, a `create_script`, then `save_scene`. The same happened with `save_all`, and with `play_scene` when a scene had unsaved changes. The whole editor closed, and what was not saved was lost. Files that the tools had written, and scenes that were saved before, were still there. Godot draws its window while it takes in changed scripts, and a tool that saved in that moment made it do the same work twice ([godotengine/godot#115460](https://github.com/godotengine/godot/issues/115460)). 1.30.1, 1.30.0 and 1.28.0 have this, with Godot 4.4.1 and 4.8 (seen on Windows and Linux).
+- **Godot no longer crashes when a tool saves, or writes a script, right after scripts were changed.** An example: some `edit_script` calls, a `create_script`, then `save_scene`. The same happened with `save_all`, and with `play_scene` when a scene had unsaved changes. The whole editor closed, and what was not saved was lost. Files that the tools had written, and scenes that were saved before, were still there. Godot draws its window while it takes in changed scripts, and a tool that saved in that moment made it do the same work twice ([godotengine/godot#115460](https://github.com/godotengine/godot/issues/115460)). 1.30.1, 1.30.0 and 1.28.0 have this, with Godot 4.4.1 and 4.8 (seen on Windows, macOS and Linux).
 - Tools that write files, save or start a game now wait until Godot has finished that work. In most cases that takes less than a second. When it takes too long (a large import, for example), the answer says that nothing was done and that you can try again.
 
 ### Known limits

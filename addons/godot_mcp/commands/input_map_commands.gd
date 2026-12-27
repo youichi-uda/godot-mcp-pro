@@ -1,6 +1,8 @@
 @tool
 extends "res://addons/godot_mcp/commands/base_command.gd"
 
+const ProjectCommands := preload("res://addons/godot_mcp/commands/project_commands.gd")
+
 
 func get_commands() -> Dictionary:
 	return {
@@ -12,6 +14,7 @@ func get_commands() -> Dictionary:
 func _get_input_actions(params: Dictionary) -> Dictionary:
 	var filter: String = optional_string(params, "filter", "")
 	var include_builtin: bool = optional_bool(params, "include_builtin", false)
+	var file := ProjectCommands.take_over_or_compare()
 
 	# The project's actions live in ProjectSettings (input/<name>, the [input]
 	# section of project.godot). The addon runs in the editor process, whose
@@ -36,20 +39,29 @@ func _get_input_actions(params: Dictionary) -> Dictionary:
 		var value: Variant = ProjectSettings.get_setting(key)
 		if not value is Dictionary:
 			continue
-		var events: Array = []
-		for event: Variant in (value as Dictionary).get("events", []):
-			if event is InputEvent:
-				var info := _serialize_event(event)
-				info["device"] = (event as InputEvent).device
-				events.append(info)
-		actions[action_str] = {
-			"deadzone": float((value as Dictionary).get("deadzone", 0.5)),
-			"events": events,
-		}
+		actions[action_str] = _serialize_action(value)
 		if builtin:
 			actions[action_str]["builtin"] = true
 
-	return success({"actions": actions, "count": actions.size()})
+	var out := {"actions": actions, "count": actions.size()}
+	var in_file := {}
+	for key: String in file.get("values", {}):
+		if key.begins_with("input/") and (filter.is_empty() or key.trim_prefix("input/").contains(filter)):
+			var value: Variant = file["values"][key]
+			in_file[key.trim_prefix("input/")] = _serialize_action(value) if value is Dictionary else null
+	if not in_file.is_empty():
+		out["in_file"] = in_file
+	if not file.is_empty() and (not in_file.is_empty() or file["values"].is_empty()):
+		out["in_file_note"] = ProjectCommands.note_on_file(file)
+	return success(out)
+
+
+func _serialize_action(value: Dictionary) -> Dictionary:
+	var events: Array = []
+	for event: Variant in value.get("events", []):
+		if event is InputEvent:
+			events.append(_with_device(event))
+	return {"deadzone": float(value.get("deadzone", 0.5)), "events": events}
 
 
 func _set_input_action(params: Dictionary) -> Dictionary:
@@ -114,16 +126,28 @@ func _set_input_action(params: Dictionary) -> Dictionary:
 		"action": action_name,
 		"deadzone": deadzone,
 		"events_count": events.size(),
-		"events": events.map(_serialize_event),
+		"events": events.map(_with_device),
 		"saved": true,
 	}
 	var removed: Array = []
 	for event: Variant in old.get("events", []) if old is Dictionary else []:
-		if event is InputEvent and not events.any(func(one: InputEvent) -> bool: return one.is_match(event)):
-			removed.append(_serialize_event(event))
+		if event is InputEvent and not events.any(_is_same_event.bind(event)):
+			removed.append(_with_device(event))
 	if not removed.is_empty():
 		out["removed_events"] = removed
 	return success(out)
+
+
+## Godot's is_match() does not look at the device. With joypads that is which player
+## it is for; a key has other numbers there in other versions, and means the same.
+func _is_same_event(one: InputEvent, other: InputEvent) -> bool:
+	return one.is_match(other) and (one.device == other.device or not (one is InputEventJoypadButton or one is InputEventJoypadMotion))
+
+
+func _with_device(event: InputEvent) -> Dictionary:
+	var info := _serialize_event(event)
+	info["device"] = event.device
+	return info
 
 
 func _serialize_event(event: InputEvent) -> Dictionary:

@@ -2,7 +2,7 @@
 
 # Godot MCP Pro
 
-用于 AI 驱动 Godot 游戏开发的高级 MCP（Model Context Protocol）服务器。将 Claude 等 AI 助手直接连接到你的 Godot 编辑器，提供 **207 个强大工具**。
+用于 AI 驱动 Godot 游戏开发的高级 MCP（Model Context Protocol）服务器。将 Claude 等 AI 助手直接连接到你的 Godot 编辑器，提供 **209 个强大工具**。
 
 ## 架构
 
@@ -18,7 +18,7 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 
 ## 本仓库包含的内容
 
-> 本仓库包含[免费版](../README.md)（63 个工具：服务器和插件），以及两个版本共用的插件。免费版可在 [Releases](https://github.com/youichi-uda/godot-mcp-pro/releases/latest) 下载。本页介绍的是完整版（207 个工具），其服务器包含在付费套件中 — **一次性购买**，终身更新：
+> 本仓库包含[免费版](../README.md)（63 个工具：服务器和插件），以及两个版本共用的插件。免费版可在 [Releases](https://github.com/youichi-uda/godot-mcp-pro/releases/latest) 下载。本页介绍的是完整版（209 个工具），其服务器包含在付费套件中 — **一次性购买**，终身更新：
 >
 > - **Buy Me a Coffee**: <https://buymeacoffee.com/y1uda/extras>
 > - **itch.io**: <https://y1uda.itch.io/godot-mcp-pro>
@@ -43,13 +43,13 @@ Godot MCP Pro 提供多种模式，以适应各客户端的工具数量和定义
 
 | 模式 | 工具数 | 最适合 |
 |------|-------|----------|
-| **Full**（默认） | 207 | Claude Code, Cline, VS Code Copilot, Cursor |
+| **Full**（默认） | 209 | Claude Code, Cline, VS Code Copilot, Cursor |
 | **Code** (`--code`) | 3 | 把每个工具定义都放进上下文的客户端 |
 | **3D** (`--3d`) | 100 | Antigravity 及其他需要 3D 功能的 100 工具上限客户端 |
-| **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
+| **Lite** (`--lite`) | 94 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode、上下文较小的本地 LLM |
 
-**Code** 用 3 个工具即可覆盖全部 207 个，AI 需要阅读的定义为 约 5,000 个字符，而不是 约 220,000 个。
+**Code** 用 3 个工具即可覆盖全部 209 个，AI 需要阅读的定义为 约 5,000 个字符，而不是 约 220,000 个。
 
 `--3d` 包含核心工具以及物理、AnimationTree 和导航工具，但省略了 `uid_to_project_path`、`project_path_to_uid`、`compare_screenshots`、`clear_output`、`close_script`、`reload_open_scripts`、`set_anchor_preset`、`click_button_by_text`、`clear_editor_selection`、`reload_plugin`、`build_csharp` 和 `show_editor_dock`，以保持在 100 个工具的上限内。
 
@@ -127,7 +127,7 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 
 **它不能代替 Git。** 副本保存在项目内的 `.godot_mcp/` 中（Git 会忽略），合计最多 1 GB。其中是你的文件原样，因此把项目文件夹交给别人时请不要包含这个文件夹。单个超过 20 MB 或合计超过 500 MB 的二进制文件不会被复制。大型项目的首次复制需要一些时间（在我们的电脑上 10,000 个文件需要 30 到 45 秒），在此期间，会更改内容的工具会回答需要等待。无法还原到第一个检查点之前，也不包括项目文件夹之外的内容。其他限制：[Known limits](FULL-VERSION.md#known-limits-of-125)（英文）。
 
-## 全部 207 个工具
+## 全部 209 个工具
 
 ### 项目工具 (10)
 | 工具 | 描述 |
@@ -143,13 +143,14 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 | `add_autoload` | 注册自动加载单例 |
 | `remove_autoload` | 移除自动加载单例 |
 
-### 场景工具 (10)
+### 场景工具 (11)
 | 工具 | 描述 |
 |------|-------------|
 | `get_scene_tree` | 带层级结构的实时场景树 |
 | `get_scene_file_content` | .tscn 文件原始内容 |
 | `create_scene` | 创建新场景文件 |
 | `open_scene` | 在编辑器中打开场景 |
+| `reload_scene_from_path` | 场景文件在编辑器之外被改动后，从文件重新加载已打开的场景 |
 | `delete_scene` | 删除场景文件 |
 | `add_scene_instance` | 将场景实例化为子节点 |
 | `play_scene` | 运行场景（main/current/custom） |
@@ -413,6 +414,11 @@ CLI 通过 WebSocket 直接连接到 Godot 编辑器插件。需要：
 | `run_stress_test` | 运行性能压力测试 |
 | `set_game_speed` | 读取/设置运行中游戏的 Engine.time_scale（慢动作 / 快进） |
 | `get_test_report` | 获取测试结果报告 |
+
+### 冒烟测试 (1)
+| 工具 | 描述 |
+|------|-------------|
+| `run_smoke_test` | 自动把整个游戏玩一遍：点击按钮、使用输入动作、打开每个场景。返回脚本错误（文件、行号和之前的输入）、崩溃、卡死、无反应或被遮挡的按钮、无尽下落，以及各个画面的图片 |
 
 ### Bug 复现工具 (4)
 | 工具 | 描述 |

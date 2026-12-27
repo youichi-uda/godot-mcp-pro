@@ -745,7 +745,7 @@ func _dispatch_message(text: String, source_port: int) -> void:
 		_send_response(source_port, id, null, {"code": -32603, "message": "No command router"})
 		return
 
-	_execute_command.call_deferred(source_port, id, method, params, _who(msg_dict, source_port))
+	_execute_command.call_deferred(source_port, id, method, params, _who(msg_dict, source_port), _peers.get(source_port))
 
 
 ## One server can work for several clients, and then says which one it is.
@@ -763,7 +763,20 @@ func _execute_notification(method: String, params: Dictionary, who: String) -> v
 	command_executed.emit(method, ok)
 
 
-func _execute_command(source_port: int, id: Variant, method: String, params: Dictionary, who: String) -> void:
+## Whether this is still the connection of the port. Asked anew: nobody looked while
+## the editor was busy.
+func _is_still_open(p: int, ws: WebSocketPeer) -> bool:
+	if ws == null or _peers.get(p) != ws:
+		return false
+	ws.poll()
+	return ws.get_ready_state() == WebSocketPeer.STATE_OPEN
+
+
+func _execute_command(source_port: int, id: Variant, method: String, params: Dictionary, who: String, from: WebSocketPeer) -> void:
+	# Whoever sent it was told that the connection is lost, and may have sent it again.
+	if not _is_still_open(source_port, from):
+		print_verbose("[MCP] Not begun, its connection on port %d has ended: %s" % [source_port, method])
+		return
 	var cmd_result: Dictionary = await command_router.execute(method, params, who)
 	# A command can outlive the plugin (restart_editor, plugin disabled while
 	# it awaited); there is no connection left to answer on.

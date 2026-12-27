@@ -26,6 +26,19 @@ const TEXT := {
 	"Client connected": "クライアントがつながりました",
 	"Client disconnected": "クライアントが切れました",
 
+	# The button for updates (status_panel.gd, update_check.gd)
+	"Check for updates": "更新を確認",
+	"Asks GitHub for the number of the newest version. The add-on does that only when you press this, and sends nothing about you, your project or this version.": "いちばん新しい版の番号を GitHub に聞きます。聞くのはこのボタンを押した時だけで、あなた・プロジェクト・この版のことは何も送りません。",
+	"Asking GitHub...": "GitHub に聞いています…",
+	"Open the page": "ページを開く",
+	"GitHub takes no more questions from this network for now. Try again in an hour.": "このネットワークからの問い合わせが多く、GitHub が今は答えません。1 時間ほどしてからもう一度押してください。",
+	"GitHub could not be reached, so it is not known whether there is a newer version.": "GitHub につながらないので、新しい版があるかは分かりません。",
+	"The answer of GitHub could not be read, so it is not known whether there is a newer version.": "GitHub の答えを読めないので、新しい版があるかは分かりません。",
+	"The newest version is %s. The number of this one could not be read.": "いちばん新しい版は %s です。この版の番号は読めませんでした。",
+	"This is the newest version (%s).": "いちばん新しい版です（%s）。",
+	"This version (%s) is newer than the newest one on GitHub (%s).": "この版（%s）は、GitHub にあるいちばん新しい版（%s）より新しい版です。",
+	"Version %s is out, this is %s. The page says what is new and where to get it.": "新しい版 %s が出ています（この版は %s）。変わった所と入手先は、ページにあります。",
+
 	# Who changed it (history_tab.gd)
 	"AI tool": "AI のツール",
 	"You, in Godot": "あなた（Godot で）",

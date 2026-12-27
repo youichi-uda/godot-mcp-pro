@@ -2,7 +2,7 @@
 
 # Godot MCP Pro
 
-AI-powered Godot गेम डेवलपमेंट के लिए प्रीमियम MCP (Model Context Protocol) सर्वर। Claude जैसे AI assistants को सीधे आपके Godot editor से जोड़ता है, **207 powerful tools** के साथ।
+AI-powered Godot गेम डेवलपमेंट के लिए प्रीमियम MCP (Model Context Protocol) सर्वर। Claude जैसे AI assistants को सीधे आपके Godot editor से जोड़ता है, **209 powerful tools** के साथ।
 
 ## Architecture
 
@@ -18,7 +18,7 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 
 ## इस repo में क्या है
 
-> इस repository में [Free Edition](../README.md) (63 tools: server और plugin) और वह plugin है जिसे दोनों editions इस्तेमाल करते हैं। Free Edition [Releases](https://github.com/youichi-uda/godot-mcp-pro/releases/latest) से download होता है। यह page full version (207 tools) के बारे में है; उसका server paid package में है — **one-time purchase**, lifetime updates:
+> इस repository में [Free Edition](../README.md) (63 tools: server और plugin) और वह plugin है जिसे दोनों editions इस्तेमाल करते हैं। Free Edition [Releases](https://github.com/youichi-uda/godot-mcp-pro/releases/latest) से download होता है। यह page full version (209 tools) के बारे में है; उसका server paid package में है — **one-time purchase**, lifetime updates:
 >
 > - **Buy Me a Coffee**: <https://buymeacoffee.com/y1uda/extras>
 > - **itch.io**: <https://y1uda.itch.io/godot-mcp-pro>
@@ -43,13 +43,13 @@ Godot MCP Pro हर client की सीमाओं के हिसाब स
 
 | Mode | Tools | किसके लिए सबसे अच्छा |
 |------|-------|----------|
-| **Full** (default) | 207 | Claude Code, Codex, Cursor, VS Code Copilot, Cline |
+| **Full** (default) | 209 | Claude Code, Codex, Cursor, VS Code Copilot, Cline |
 | **Code** (`--code`) | 3 | ऐसे clients जो हर tool definition को context में रख देते हैं |
 | **3D** (`--3d`) | 100 | Antigravity और 3D की जरूरत वाले अन्य 100-tool-limit clients |
-| **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
+| **Lite** (`--lite`) | 94 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode, छोटे context वाले local LLMs |
 
-**Code** AI को 207 की जगह तीन tools देता है: `godot_search` tools और उनके parameters ढूँढता है, `godot_run` उन्हें बुलाने वाला JavaScript चलाता है, `godot_inspect` वही उन tools के साथ करता है जो कुछ बदलते नहीं। सभी 207 tools उपलब्ध रहते हैं। AI को करीब 220,000 की जगह करीब 5,000 characters पढ़ने पड़ते हैं।
+**Code** AI को 209 की जगह तीन tools देता है: `godot_search` tools और उनके parameters ढूँढता है, `godot_run` उन्हें बुलाने वाला JavaScript चलाता है, `godot_inspect` वही उन tools के साथ करता है जो कुछ बदलते नहीं। सभी 209 tools उपलब्ध रहते हैं। AI को करीब 220,000 की जगह करीब 5,000 characters पढ़ने पड़ते हैं।
 
 `--3d` में core tools के साथ physics, AnimationTree और navigation शामिल हैं, लेकिन 100-tool cap के अंदर रहने के लिए `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `clear_editor_selection`, `reload_plugin`, `build_csharp` और `show_editor_dock` को छोड़ दिया गया है।
 
@@ -128,7 +128,7 @@ Full और Code mode में AI भी अपने बदलाव वाप
 
 **यह Git की जगह नहीं लेता।** Copies project के अंदर `.godot_mcp/` में रहती हैं (Git इन्हें ignore करता है), कुल मिलाकर ज़्यादा से ज़्यादा 1 GB। इनमें आपकी files जैसी हैं वैसी ही होती हैं, इसलिए project folder किसी को देते समय यह folder शामिल न करें। 20 MB से बड़ी, या कुल 500 MB से ऊपर की binary files copy नहीं होतीं। बड़े project में पहली copies में समय लगता है (हमारे computer पर 10,000 files के लिए 30 से 45 सेकंड); तब तक बदलाव करने वाले tools जवाब देते हैं कि उन्हें इंतज़ार करना है। पहले checkpoint से पहले की state पर नहीं लौटा जा सकता, और project folder के बाहर की चीज़ें शामिल नहीं हैं। बाकी सीमाएँ: [Known limits](FULL-VERSION.md#known-limits-of-125) (English में)।
 
-## सभी 207 Tools
+## सभी 209 Tools
 
 ### Project Tools (10)
 | Tool | विवरण |
@@ -144,13 +144,14 @@ Full और Code mode में AI भी अपने बदलाव वाप
 | `add_autoload` | Autoload singleton register करें |
 | `remove_autoload` | Autoload singleton remove करें |
 
-### Scene Tools (10)
+### Scene Tools (11)
 | Tool | विवरण |
 |------|-------------|
 | `get_scene_tree` | Hierarchy के साथ live scene tree |
 | `get_scene_file_content` | .tscn file का raw content |
 | `create_scene` | नई scene files बनाएं |
 | `open_scene` | Editor में scene खोलें |
+| `reload_scene_from_path` | Editor के बाहर बदली गई file से खुले हुए scene को फिर से load करें |
 | `delete_scene` | Scene file delete करें |
 | `add_scene_instance` | Scene को child node के रूप में instance करें |
 | `play_scene` | Scene run करें (main/current/custom) |
@@ -414,6 +415,11 @@ Full और Code mode में AI भी अपने बदलाव वाप
 | `run_stress_test` | Performance stress test run करें |
 | `set_game_speed` | Running game का Engine.time_scale पढ़ें/set करें (slow motion / fast-forward) |
 | `get_test_report` | Test results report पाएं |
+
+### Smoke Test (1)
+| Tool | विवरण |
+|------|-------------|
+| `run_smoke_test` | पूरा game एक बार अपने आप खेलें: buttons दबाएं, input actions इस्तेमाल करें, हर scene खोलें। Script errors (file, line और उससे पहले के input के साथ), crash, freeze, काम न करने वाले या ढके हुए buttons, अंतहीन गिरना और screens की तस्वीर लौटाता है |
 
 ### Bug Reproduction Tools (4)
 | Tool | विवरण |

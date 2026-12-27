@@ -678,7 +678,15 @@ async function cmdDoctor(o: Options): Promise<void> {
   checks.forEach(printCheck);
   console.log(`\n  Version: ${getVersion()}`);
   const warned = checks.some((c) => c.status === "warn");
-  console.log(failed ? "\nSome issues found." : warned ? '\nIt should work; see the points marked "!".' : "\nAll good!");
+  // "All good!" only when Godot has answered.
+  const answered = checks.some((c) => c.id === "editor" && c.status === "ok");
+  console.log(
+    failed ? "\nSome issues found."
+    : warned ? '\nIt should work; see the points marked "!".'
+    : answered ? "\nAll good!"
+    : project ? "\nThe setup is fine. The connection to Godot was not tested."
+    : "\nThe server is fine. No Godot project was checked."
+  );
   if (project && checks.some((c) => c.repair)) {
     console.log(`To fix them:  ${self()} repair --project "${project}"${selfNote()}`);
   }
@@ -729,7 +737,7 @@ async function cmdRepair(o: Options): Promise<void> {
     (c) => c.status === "fail" || c.status === "warn"
   );
   if (left.length === 0) {
-    console.log("\nAll good!");
+    console.log("\nThe setup is fine. Open the project in Godot: the MCP panel shows there when an AI connects.");
     return;
   }
   console.log("\nStill open:");

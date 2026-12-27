@@ -5,6 +5,25 @@ export class GodotConnectionError extends Error {
   }
 }
 
+/** The connection ended while commands were waiting for their answers. */
+export class ConnectionLostError extends GodotConnectionError {
+  constructor(why: string) {
+    super(why);
+    this.name = "ConnectionLostError";
+  }
+
+  /** The same for one of the commands: what may have become of it, and what to do. */
+  about(method: string, onlyReads: boolean, begun: "no" | "unknown"): ConnectionLostError {
+    const end = onlyReads
+      ? "It only reads, so call it again when the editor is back."
+      : begun === "no"
+        ? "The editor was busy with something else and had not begun with it. Look at the state before you call it again."
+        : "It is not known what became of it: it may still be running, be carried out later, or be done. " +
+          "Wait until the editor is back and look at the state before you call it again, or it may be done twice.";
+    return new ConnectionLostError(`${this.message} before '${method}' was answered. ${end}`);
+  }
+}
+
 export class GodotCommandError extends Error {
   public code: number;
   public data?: Record<string, unknown>;
@@ -47,6 +66,9 @@ export function formatErrorForMcp(error: unknown): string {
         "`setup.cmd repair --project <project folder>` (Windows) or `sh setup.sh repair --project <project folder>` from the Godot MCP Pro folder, then reopen the project in Godot.";
     }
     return msg;
+  }
+  if (error instanceof ConnectionLostError) {
+    return `Connection error: ${error.message}`;
   }
   if (error instanceof GodotConnectionError) {
     // Only where it helps: the message may say so itself, or be about

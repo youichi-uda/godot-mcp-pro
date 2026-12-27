@@ -28,7 +28,7 @@ export function registerNodeTools(
 
   server.tool(
     "delete_node",
-    "Delete a node from the current scene (supports undo)",
+    "Delete a node from the current scene (supports undo). The answer names the fields, node paths and signal connections of other nodes that it cuts off.",
     {
       node_path: z.string().describe("Path to the node to delete"),
     },

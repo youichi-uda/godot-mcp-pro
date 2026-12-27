@@ -29,6 +29,10 @@ func _guard_saved(player: AnimationPlayer, stored: Resource) -> Dictionary:
 	var file := stored.resource_path.get_slice("::", 0)
 	if file == get_edited_root().scene_file_path:
 		return {}
+	# In a library with a file of its own: Godot saves that file together with the scene.
+	if stored is Animation and file.get_extension().to_lower() in ["tres", "res"]:
+		if player.get_animation_library(player.find_animation_library(stored)).resource_path == file:
+			return {}
 	return error_conflict("This animation is stored in '%s'. The change would be lost when this scene is saved. Nothing was changed." % file, {
 		"suggestion": "Open '%s' and change it there, or create the animation in an AnimationPlayer of this scene." % file,
 	})

@@ -3,6 +3,7 @@ extends "res://addons/godot_mcp/commands/base_command.gd"
 
 const PropertyParser := preload("res://addons/godot_mcp/utils/property_parser.gd")
 const NodeUtils := preload("res://addons/godot_mcp/utils/node_utils.gd")
+const OwnCopy := preload("res://addons/godot_mcp/utils/own_copy.gd")
 
 
 func get_commands() -> Dictionary:
@@ -60,8 +61,9 @@ func _restore_values(object: Object, before: Dictionary) -> void:
 			object.set(property, before[property])
 
 
-## One undo step for everything that differs from _stored_values().
-func _record_changes(object: Object, before: Dictionary, action_name: String, more: Array = []) -> void:
+## One undo step for everything that differs from _stored_values(). True when that changes a
+## file of its own, too: the one of a resource that other scenes can use.
+func _record_changes(object: Object, before: Dictionary, action_name: String, more: Array = []) -> bool:
 	var now := _stored_values(object)
 	var changes: Array = []
 	for property: String in before:
@@ -69,7 +71,7 @@ func _record_changes(object: Object, before: Dictionary, action_name: String, mo
 			changes.append({"target": object, "property": property, "old": before[property], "value": now[property]})
 	changes.append_array(more)
 	if changes.is_empty():
-		return
+		return false
 	record_values_with_undo(changes, action_name)
 	# A resource with a file of its own has another history than the scene, but
 	# it is the scene's save that writes it.
@@ -77,13 +79,15 @@ func _record_changes(object: Object, before: Dictionary, action_name: String, mo
 		# Godot writes only files whose resource was changed through set().
 		object.set(changes[0]["property"], changes[0]["value"])
 		mark_current_scene_unsaved()
+		return true
+	return false
 
 
 ## cameras: those that are no longer the current one.
 func _add_child_with_undo(node: Node, parent: Node, root: Node, action_name: String, cameras: Array = []) -> void:
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action(action_name)
-	undo_redo.add_do_method(parent, "add_child", node)
+	undo_redo.add_do_method(parent, "add_child", node, true)
 	undo_redo.add_do_method(node, "set_owner", root)
 	undo_redo.add_do_reference(node)
 	for camera: Camera3D in cameras:
@@ -592,11 +596,16 @@ func _set_material_3d(params: Dictionary) -> Dictionary:
 		if not save_err.is_empty():
 			return save_err
 		mat.take_over_path(save_path)
-		EditorInterface.get_resource_filesystem().update_file(save_path)
+		take_in_file(save_path)
 
 	# Apply. material_override covers every surface (and glTF scenes whose
 	# meshes have several); a surface override covers one surface.
 	var target := optional_string(params, "target", "surface").to_lower()
+	var before: Material = mesh_inst.material_override
+	if target != "override":
+		before = mesh_inst.get_surface_override_material(surface_index)
+		if before == null:
+			before = mesh_inst.mesh.surface_get_material(surface_index)
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action("MCP: Set material on %s" % mesh_inst.name)
 	if target == "override":
@@ -624,9 +633,51 @@ func _set_material_3d(params: Dictionary) -> Dictionary:
 	if not missing_textures.is_empty():
 		payload["missing_textures"] = missing_textures
 		payload["warning"] = "Some textures could not be loaded and were left unset. Import them first (wait_for_import)."
+	var notes := PackedStringArray()
 	if params.has("emission_energy") and not mat.emission_enabled:
-		payload["note"] = "emission_energy has no effect: give emission (a color) or emission_texture too."
+		notes.append("emission_energy has no effect: give emission (a color) or emission_texture too.")
+	if mat.albedo_color.a < 1.0 and mat.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED:
+		notes.append("The alpha of albedo_color has no effect: transparency is DISABLED, so nothing is seen through it. Give transparency (ALPHA) too.")
+	if target != "override" and mesh_inst.material_override != null:
+		notes.append("Nothing of this is seen: the material_override of this node (%s) covers every surface. Give target 'override' to replace that one, or set material_override to null." % mesh_inst.material_override.get_class())
+	var not_kept := _not_kept(before, mat, params)
+	if not not_kept.is_empty():
+		payload["not_kept"] = not_kept
+		notes.append("This tool makes a new material. not_kept is what the one before had and this one has not. To keep it, call again with those values, too; what this tool has no parameter for can be set with execute_editor_script.")
+	elif before is ShaderMaterial:
+		notes.append("It takes the place of a ShaderMaterial%s." % ("" if before.resource_path.is_empty() or "::" in before.resource_path else " (%s)" % before.resource_path))
+	if not notes.is_empty():
+		payload["note"] = " ".join(notes)
 	return success(payload)
+
+
+## What the material before had set and the new one has not, without what the caller
+## has given: {property: value}.
+func _not_kept(before: Material, now: BaseMaterial3D, given: Dictionary) -> Dictionary:
+	var out := {}
+	if not before is BaseMaterial3D:
+		return out
+	var plain := StandardMaterial3D.new()
+	for info: Dictionary in before.get_property_list():
+		var key: String = info["name"]
+		if not int(info["usage"]) & PROPERTY_USAGE_STORAGE or given.has(key) or key.begins_with("resource_") or not key in plain:
+			continue
+		var value: Variant = before.get(key)
+		if value == plain.get(key) or now.get(key) != plain.get(key):
+			continue
+		if value is Object:
+			var path := str((value as Resource).resource_path) if value is Resource else ""
+			value = value.get_class() if path.is_empty() or "::" in path else path
+		elif value is Color:
+			value = var_to_str(value)  # "#rrggbb" has no place for more than 1 (HDR)
+		elif key.ends_with("_texture_channel"):
+			value = ["RED", "GREEN", "BLUE", "ALPHA", "GRAYSCALE"][value]
+		elif _MATERIAL_MODES.has(key) and _MATERIAL_MODES[key].find_key(value) != null:
+			value = _MATERIAL_MODES[key].find_key(value)
+		elif not (value is bool or value is int or value is float):
+			value = str(value)
+		out[key] = value
+	return out
 
 
 const _MATERIAL_MODES := {
@@ -743,13 +794,24 @@ func _setup_environment(params: Dictionary) -> Dictionary:
 
 	# Procedural sky: a copy of the one that is there, with the given values.
 	var sky: Sky = null
+	var replaced_sky := ""
+	var copied: Array = []
 	var sky_params: Dictionary = params["sky"] if params.get("sky") is Dictionary else {}
 	if params.get("sky") is Dictionary or (env.sky == null and str(params.get("background_mode", "" if has_own_env else "sky")).to_lower() == "sky"):
 		var sky_mat := ProceduralSkyMaterial.new()
 		if env.sky != null:
 			sky = env.sky.duplicate()
-			if env.sky.sky_material is ProceduralSkyMaterial:
-				sky_mat = env.sky.sky_material.duplicate()
+			copied.append(env.sky)
+			var there := env.sky.sky_material
+			if there is ProceduralSkyMaterial:
+				sky_mat = there.duplicate()
+				copied.append(there)
+			elif there != null:
+				if not optional_bool(params, "replace_sky", false):
+					return error_conflict("Nothing was changed. The sky of '%s' is drawn by a %s, which has no such values: a ProceduralSkyMaterial would take its place." % [root.get_path_to(world_env), there.get_class()], {
+						"suggestion": "To keep it, leave 'sky' out; its own values are in environment.sky.sky_material. To have the new sky instead, pass replace_sky: true.",
+					})
+				replaced_sky = there.get_class()
 		else:
 			sky = Sky.new()
 		for key: String in sky_params:
@@ -790,13 +852,17 @@ func _setup_environment(params: Dictionary) -> Dictionary:
 			notes.append("The %s values are set but not visible: %s_enabled is false." % [effect, effect])
 	if params.has("background_color") and env.background_mode != Environment.BG_COLOR:
 		notes.append("background_color is set but not visible: it needs background_mode 'color'.")
+	var ambient := _ambient_without_effect(env, params)
+	if not ambient.is_empty():
+		notes.append(ambient)
 
+	var in_file := false
 	if not is_existing:
 		world_env = WorldEnvironment.new()
 		world_env.name = node_name
 		world_env.environment = env
 	elif has_own_env:
-		_record_changes(env, before, "MCP: Change environment")
+		in_file = _record_changes(env, before, "MCP: Change environment")
 	else:
 		set_property_with_undo(world_env, "environment", env, "MCP: Set environment")
 
@@ -819,11 +885,41 @@ func _setup_environment(params: Dictionary) -> Dictionary:
 		"features": features,
 		"is_existing": is_existing,
 	}
+	if not replaced_sky.is_empty():
+		out["replaced_sky"] = replaced_sky
+	if in_file:
+		out["also_changes_file"] = env.resource_path
+		out["shared"] = "This environment is a file, so everything else that uses it changes, too, once this scene is saved (undo takes it back)."
+	OwnCopy.tell(out, copied)
 	if not without_effect.is_empty():
 		notes.append("Only the first WorldEnvironment in the scene tree has an effect. That is the new one now, and no longer: %s." % ", ".join(without_effect))
 	if not notes.is_empty():
 		out["notes"] = notes
 	return success(out)
+
+
+## Why the ambient light that was given is not seen, or "". Its color counts with the source
+## COLOR, and where the light comes from a sky: when there is none, or for the share that
+## ambient_light_sky_contribution leaves to it.
+func _ambient_without_effect(env: Environment, params: Dictionary) -> String:
+	var given := PackedStringArray(["ambient_light_color", "ambient_light_energy"].filter(func(key: String) -> bool: return params.has(key)))
+	if given.is_empty():
+		return ""
+	var source := env.ambient_light_source
+	var from_sky := source == Environment.AMBIENT_SOURCE_SKY or (source == Environment.AMBIENT_SOURCE_BG and env.background_mode == Environment.BG_SKY)
+	var is_black := Color(env.ambient_light_color, 1.0) == Color.BLACK
+	var why := ""
+	if source != Environment.AMBIENT_SOURCE_COLOR and not (from_sky and (env.sky == null or env.ambient_light_sky_contribution < 1.0)):
+		why = "ambient_light_source has to be 'COLOR', not '%s'" % (_ENVIRONMENT_MODES["ambient_light_source"] as Dictionary).find_key(source)
+		if is_black and not params.has("ambient_light_color"):
+			why += ", and ambient_light_color is black"
+	elif is_black and not params.has("ambient_light_color"):
+		why = "ambient_light_color is black"
+	elif env.ambient_light_energy == 0.0 and not params.has("ambient_light_energy"):
+		why = "ambient_light_energy is 0"
+	else:
+		return ""
+	return "%s %s set but not visible: %s." % [" and ".join(given), "is" if given.size() == 1 else "are", why]
 
 
 const _ENVIRONMENT_MODES := {

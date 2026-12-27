@@ -2,6 +2,13 @@
 extends "res://addons/godot_mcp/commands/base_command.gd"
 
 const CSharp := preload("res://addons/godot_mcp/commands/csharp_commands.gd")
+const LineDiff := preload("res://addons/godot_mcp/utils/line_diff.gd")
+
+const KNOWN_TEXTS := 400
+
+## The text of a script as an AI client last read or wrote it: "client path" -> text.
+## A whole new text from it is written over what it knows, not over what it has not seen.
+static var _known_texts := {}
 
 ## For who only wants to know whether a script compiles: the reasons may take
 ## seconds to get.
@@ -120,6 +127,21 @@ static func _class_and_base(code: String) -> Dictionary:
 	return out
 
 
+## `reader` comes from the MCP server, one for each AI client. Without it nothing is noted.
+static func known_text(params: Dictionary, path: String) -> Variant:
+	return _known_texts.get("%s %s" % [params.get("reader", ""), path])
+
+
+static func remember_text(params: Dictionary, path: String, text: String) -> void:
+	if str(params.get("reader", "")).is_empty():
+		return
+	var key := "%s %s" % [params["reader"], path]
+	_known_texts.erase(key)  # so that it is the newest one
+	_known_texts[key] = text
+	if _known_texts.size() > KNOWN_TEXTS:
+		_known_texts.erase(_known_texts.keys()[0])
+
+
 func _read_script(params: Dictionary) -> Dictionary:
 	var result := require_string(params, "path")
 	if result[1] != null:
@@ -134,13 +156,19 @@ func _read_script(params: Dictionary) -> Dictionary:
 		return read
 	var content: String = read["text"]
 	var line_count := content.count("\n") + 1
+	remember_text(params, normalize_project_path(path), content)
 
-	return success({
+	var payload := {
 		"path": path,
 		"content": content,
 		"line_count": line_count,
 		"size": content.length(),
-	})
+	}
+	var shown: Variant = get_script_buffer_text(path)
+	if shown is String and (shown as String).replace("\r\n", "\n") != content.replace("\r\n", "\n"):
+		payload["editor_has_other_text"] = true
+		payload["note"] = "This is the text in the file. The script editor shows another one: changes that are not saved, or an older state of the file."
+	return success(payload)
 
 
 func _create_script(params: Dictionary) -> Dictionary:
@@ -217,6 +245,7 @@ func _create_script(params: Dictionary) -> Dictionary:
 	if not verify.is_empty():
 		return verify
 	watch_text_persistence(path, content.md5_text(), "create_script")
+	remember_text(params, normalize_project_path(path), content)
 
 	var payload := {"path": path, "created": true}
 	if is_csharp:
@@ -245,10 +274,7 @@ func _create_script(params: Dictionary) -> Dictionary:
 	if taken_by.is_empty():
 		# Godot would lose it during its look through the project.
 		await _wait_for_scan()
-		if get_editor_busy_state()["busy"]:
-			_take_in_later(path)
-		else:
-			EditorInterface.get_resource_filesystem().update_file(path)
+		take_in_file(path)
 	await _reload_script(path, false)
 	if not taken_by.is_empty():
 		payload["valid"] = false
@@ -410,7 +436,19 @@ func _edit_script_write(path: String, params: Dictionary) -> Dictionary:
 
 	if one_kind and windows_ends > 0 and way["way"] != "content":
 		content = content.replace("\n", "\r\n")
+	var file_path := normalize_project_path(path)
+	if way["way"] == "content" and not optional_bool(params, "force", false):
+		var known: Variant = known_text(params, file_path)
+		var undone := _undone_changes(known, original, content) if known is String else ""
+		if not undone.is_empty():
+			return error_conflict("Nothing was written. '%s' was changed since you last read or wrote it with these tools: by a person, by another AI, or by you with another tool. Your text would undo that change. %s" % [path, undone], {
+				"suggestion": "Read it again with read_script and put the change into your text, or change only some lines with replacements. force=true writes your text as it is.",
+			})
+	# After a part of the file was written, a change that the client has not seen is still unseen.
+	var knows_all: bool = way["way"] == "content" or is_same(known_text(params, file_path), original)
 	if content == original:
+		if knows_all:
+			remember_text(params, file_path, content)
 		return success({"changes_made": 0, "indent_warning": ""})
 
 	var blocked := guard_writable(path)
@@ -432,6 +470,8 @@ func _edit_script_write(path: String, params: Dictionary) -> Dictionary:
 	if not verify.is_empty():
 		return verify
 	watch_text_persistence(path, content.md5_text(), "edit_script")
+	if knows_all:
+		remember_text(params, file_path, content)
 
 	var out := {"changes_made": changes_made, "indent_warning": indent_warning}
 	if places != changes_made:
@@ -445,6 +485,39 @@ func _edit_script_write(path: String, params: Dictionary) -> Dictionary:
 	if way["way"] in ["range", "insert"]:
 		out["lines_moved_by"] = content.count("\n") - original.count("\n")
 	return success(out)
+
+
+## What a whole new text would undo of a change that its writer has not seen: lines that
+## go away, and lines that were taken out and come back. "" when the new text has the
+## change in it. Empty lines and spaces at the end of a line do not count.
+static func _undone_changes(known: String, now: String, wanted: String) -> String:
+	if known == now:
+		return ""
+	var texts: Array = [known, now, wanted].map(func(text: String) -> PackedStringArray:
+		var lines := PackedStringArray()
+		for line in text.split("\n"):
+			if not line.strip_edges().is_empty():
+				lines.append(line.strip_edges(false, true))
+		return lines)
+	var gone := PackedStringArray()
+	var back := PackedStringArray()
+	var written := LineDiff.changes(texts[1], texts[2])
+	for theirs: Array in LineDiff.changes(texts[0], texts[1]):
+		var taken_out: PackedStringArray = texts[0].slice(theirs[0], theirs[1])
+		for ours: Array in written:
+			for i in range(maxi(theirs[2], ours[0]), mini(theirs[3], ours[1])):
+				gone.append(texts[1][i])
+			# Where they put other lines in the place, those say it.
+			if theirs[2] == theirs[3] and ours[0] <= theirs[2] and theirs[2] <= ours[1]:
+				for line: String in texts[2].slice(ours[2], ours[3]):
+					if line in taken_out:
+						back.append(line)
+	var out := PackedStringArray()
+	for one: Array in [["These lines would be lost", gone], ["These lines, which were taken out, would come back", back]]:
+		var lines := Array(one[1]).map(func(line: String) -> String: return "'%s'" % line.strip_edges().left(100))
+		if not lines.is_empty():
+			out.append("%s: %s%s." % [one[0], ", ".join(PackedStringArray(lines.slice(0, 5))), " and %d more" % (lines.size() - 5) if lines.size() > 5 else ""])
+	return " ".join(out)
 
 
 ## Which way of editing the parameters ask for: {way} or an error. Two ways in
@@ -849,10 +922,8 @@ func _reload_script(path: String, take_in := true) -> void:
 	if ResourceLoader.exists(path):
 		var script = load(path)
 		if script is GDScript:
-			var on_disk := FileAccess.get_file_as_string(path)
-			if script.source_code != on_disk:
-				(script as GDScript).set_source_code(on_disk)
-		if script is Script:
+			ScriptRefresh.read({script: FileAccess.get_file_as_string(path)}, open_scene_roots(), true)
+		elif script is Script:
 			script.reload(true)
 
 	# If the script is open in the script editor, the reload above updates it.
@@ -870,20 +941,6 @@ func _class_name_taken_by(path: String, content: String) -> String:
 		if global_class.get("class", "") == found.get_string(1) and not paths_match(other, path) and FileAccess.file_exists(other):
 			return other
 	return ""
-
-
-var _later := {}
-
-
-## When Godot is not ready within the time that a tool has.
-func _take_in_later(path: String) -> void:
-	if _later.has(path):
-		return
-	_later[path] = true
-	await wait_until_files_settled()
-	_later.erase(path)
-	if is_inside_tree() and FileAccess.file_exists(path):
-		EditorInterface.get_resource_filesystem().update_file(path)
 
 
 func _wait_for_scan() -> void:
@@ -1148,12 +1205,16 @@ func _validate_csharp(path: String, params: Dictionary) -> Dictionary:
 		else:
 			others += 1
 	var my_warnings: Array = (built.get("warnings", []) as Array).filter(func(w: Dictionary) -> bool: return paths_match(str(w.get("file", "")), res_path))
+	# The project file or the packages can stop the build before that, and so can an error
+	# in another project that this one needs.
+	var compiled := (built.get("errors", []) as Array).any(func(e: Dictionary) -> bool:
+		return not e.has("project") and (str(e.get("code", "")).begins_with("CS") or str(e.get("file", "")).get_extension().to_lower() == "cs"))
 	var payload := {"path": path, "language": "csharp", "build_success": built.get("success", false), "duration_sec": built.get("duration_sec", 0.0)}
 	if not mine.is_empty():
 		payload["valid"] = false
-		payload["errors"] = mine
+		payload["errors"] = mine.slice(0, CSharp.MAX_DIAGNOSTICS)
 		payload["message"] = "The C# compiler reports %d error(s) in this file." % mine.size()
-	elif built.get("success", false) or others > 0:
+	elif built.get("success", false) or compiled:
 		payload["valid"] = true
 		payload["message"] = "No compiler errors in this file."
 	else:
@@ -1161,13 +1222,15 @@ func _validate_csharp(path: String, params: Dictionary) -> Dictionary:
 		payload["valid"] = null
 		payload["indeterminate"] = true
 		payload["message"] = str(built.get("message", "The build failed before the compiler ran."))
+		if others > 0 and not built.has("message"):
+			payload["message"] = "The build stopped before the compiler ran, so nothing is known about this file. %s: %s" % [built["errors"][0]["code"], built["errors"][0]["message"]]
 		if built.has("output"):
 			payload["output"] = built["output"]
 	if others > 0:
 		payload["errors_in_other_files"] = others
 		payload["note"] = "The project does not build: other files have %d error(s). build_csharp lists them." % others
 	if not my_warnings.is_empty():
-		payload["warnings"] = my_warnings
+		payload["warnings"] = my_warnings.slice(0, CSharp.MAX_DIAGNOSTICS)
 	return success(payload)
 
 

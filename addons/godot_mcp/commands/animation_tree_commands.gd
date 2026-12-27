@@ -296,12 +296,53 @@ func _link_info(link: Array) -> Dictionary:
 	return {"from": link[2], "to": link[0], "port": link[1]}
 
 
-## Makes these the connections of a blend tree.
-func _set_blend_links(bt: AnimationNodeBlendTree, links: Array) -> void:
-	for link: Array in _blend_links(bt):
-		bt.disconnect_node(StringName(link[0]), link[1])
-	for link: Array in links:
-		bt.connect_node(StringName(link[0]), link[1], StringName(link[2]))
+## The steps that turn the connections `now` of a blend tree into `wanted`. They call
+## the blend tree itself: after the plugin was started again its own objects are
+## gone, and Godot passes over what calls them. method: add_do_method or add_undo_method.
+func _add_link_steps(method: String, bt: AnimationNodeBlendTree, now: Array, wanted: Array) -> void:
+	var undo_redo := get_undo_redo()
+	for link: Array in now:
+		if not wanted.has(link):
+			undo_redo.call(method, bt, "disconnect_node", StringName(link[0]), link[1])
+	for link: Array in wanted:
+		if not now.has(link):
+			undo_redo.call(method, bt, "connect_node", StringName(link[0]), link[1], StringName(link[2]))
+
+
+## What Godot forgets when a state or blend node of this name goes: its parameters, in
+## every AnimationTree that uses it, and before Godot 4.8 also those of others
+## whose name begins the same. [[tree, "parameters/...", value], ...]
+## changed: the state machine or blend tree that has it.
+func _values_at_risk(changed: AnimationNode, node_name: String) -> Array:
+	var values: Array = []
+	var playing: Array = []
+	var part := "/" + node_name + ("/" if Engine.get_version_info().hex >= 0x040800 else "")
+	var root := get_edited_root()
+	var looked := {}
+	for tree: Node in [root] + root.find_children("*", "AnimationTree", true, false):
+		if not tree is AnimationTree or not _reaches((tree as AnimationTree).tree_root, changed, looked):
+			continue
+		for info: Dictionary in tree.get_property_list():
+			var path: String = info["name"]
+			if not path.begins_with("parameters/") or not path.contains(part) or not info["usage"] & PROPERTY_USAGE_STORAGE:
+				continue
+			var value: Variant = tree.get(path)
+			if value == null or value is Object:
+				continue
+			if not info["usage"] & PROPERTY_USAGE_READ_ONLY:
+				values.append([tree, path, value])
+			elif path.ends_with("/current_state") and not str(value).is_empty():
+				# The input of a Transition that plays: it cannot be set, only asked for.
+				var request := path.get_base_dir() + "/transition_request"
+				if str(tree.get(request)).is_empty():
+					playing.append([tree, request, value])
+	return values + playing
+
+
+## method: add_do_property or add_undo_property. Those that are not there are passed over.
+func _add_value_steps(method: String, values: Array) -> void:
+	for value: Array in values:
+		get_undo_redo().call(method, value[0], value[1], value[2])
 
 
 func _add_state_machine_state(params: Dictionary) -> Dictionary:
@@ -366,6 +407,7 @@ func _add_state_machine_state(params: Dictionary) -> Dictionary:
 	undo_redo.add_do_method(sm, "add_node", StringName(state_name), node, position)
 	undo_redo.add_do_reference(node)
 	undo_redo.add_undo_method(sm, "remove_node", StringName(state_name))
+	_add_value_steps("add_undo_property", _values_at_risk(sm, state_name))
 	undo_redo.commit_action()
 
 	var state_out := {
@@ -415,9 +457,11 @@ func _remove_state_machine_state(params: Dictionary) -> Dictionary:
 
 	var old_node := sm.get_node(StringName(state_name))
 	var old_position := sm.get_node_position(StringName(state_name))
+	var values := _values_at_risk(sm, state_name)
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action("MCP: Remove state machine state", UndoRedo.MERGE_DISABLE, tree)
 	undo_redo.add_do_method(sm, "remove_node", StringName(state_name))
+	_add_value_steps("add_do_property", values)
 	undo_redo.add_undo_method(sm, "add_node", StringName(state_name), old_node, old_position)
 	undo_redo.add_undo_reference(old_node)
 	# Godot drops the transitions of the state with it.
@@ -425,6 +469,7 @@ func _remove_state_machine_state(params: Dictionary) -> Dictionary:
 		if state_name in [str(sm.get_transition_from(i)), str(sm.get_transition_to(i))]:
 			undo_redo.add_undo_method(sm, "add_transition", sm.get_transition_from(i), sm.get_transition_to(i), sm.get_transition(i))
 			undo_redo.add_undo_reference(sm.get_transition(i))
+	_add_value_steps("add_undo_property", values)
 	undo_redo.commit_action()
 
 	return success(_with_sharers({"state_name": state_name, "removed": true}, sm, tree))
@@ -464,6 +509,8 @@ func _add_state_machine_transition(params: Dictionary) -> Dictionary:
 
 	if to_state == "Start" or from_state == "End":
 		return error_invalid_params("A transition can only lead out of Start and into End. Nothing was changed.")
+	if from_state == to_state:
+		return error_invalid_params("Godot has no transition from a state to itself. Nothing was changed. To start '%s' again while it plays, set allow_transition_to_self on the state machine and call travel(\"%s\") from a script." % [from_state, from_state])
 	var blocked := _guard_saved(tree)
 	if not blocked.is_empty():
 		return blocked
@@ -533,7 +580,7 @@ func _add_state_machine_transition(params: Dictionary) -> Dictionary:
 		"advance_mode": _ADVANCE_MODES.find_key(transition.advance_mode),
 		"advance_expression": transition.advance_expression,
 		"xfade_time": transition.xfade_time,
-		"added": not existed,
+		"added": not existed and sm.has_transition(StringName(from_state), StringName(to_state)),
 	}
 	if existed:
 		out["updated"] = not wanted.is_empty()
@@ -615,6 +662,25 @@ func _remove_state_machine_transition(params: Dictionary) -> Dictionary:
 	return success(_with_sharers({"from": from_state, "to": to_state, "removed": true}, sm, tree))
 
 
+## The steps that add a node, or put it in the place of old_node, for the action that is open.
+func _add_replace_steps(bt: AnimationNodeBlendTree, bt_node_name: String, node: AnimationNode, position: Vector2, old_node: AnimationNode, old_position: Vector2, links: Array, old_links: Array, values: Array) -> void:
+	var undo_redo := get_undo_redo()
+	if old_node != null:
+		undo_redo.add_do_method(bt, "remove_node", StringName(bt_node_name))
+		_add_value_steps("add_do_property", values)
+	undo_redo.add_do_method(bt, "add_node", StringName(bt_node_name), node, position)
+	undo_redo.add_do_reference(node)
+	# Godot cuts what leads to or from a node together with it. This stays.
+	var others := old_links.filter(func(link: Array) -> bool: return not bt_node_name in [link[0], link[2]])
+	_add_link_steps("add_do_method", bt, others, links)
+	undo_redo.add_undo_method(bt, "remove_node", StringName(bt_node_name))
+	if old_node != null:
+		undo_redo.add_undo_method(bt, "add_node", StringName(bt_node_name), old_node, old_position)
+		undo_redo.add_undo_reference(old_node)
+	_add_link_steps("add_undo_method", bt, others.filter(func(link: Array) -> bool: return links.has(link)), old_links)
+	_add_value_steps("add_undo_property", values)
+
+
 func _set_blend_tree_node(params: Dictionary) -> Dictionary:
 	var result := require_string(params, "node_path")
 	if result[1] != null:
@@ -663,13 +729,12 @@ func _set_blend_tree_node(params: Dictionary) -> Dictionary:
 		if connect_port < 0 or connect_port >= inputs:
 			return error_invalid_params("connect_port %d does not exist: '%s' has %d input(s), counted from 0. Nothing was changed." % [connect_port, connect_to, inputs])
 
-	var position_x: float = optional_float(params, "position_x", 0.0)
-	var position_y: float = optional_float(params, "position_y", 0.0)
-	var position := Vector2(position_x, position_y)
-
 	var had_old_node := bt.has_node(StringName(bt_node_name))
 	var old_node: AnimationNode = bt.get_node(StringName(bt_node_name)) if had_old_node else null
 	var old_position := bt.get_node_position(StringName(bt_node_name)) if had_old_node else Vector2.ZERO
+	var position_x: float = optional_float(params, "position_x", old_position.x)
+	var position_y: float = optional_float(params, "position_y", old_position.y)
+	var position := Vector2(position_x, position_y)
 
 	var node: AnimationNode
 	match bt_node_type:
@@ -711,6 +776,25 @@ func _set_blend_tree_node(params: Dictionary) -> Dictionary:
 		_:
 			return error_invalid_params("Unknown bt_node_type: '%s'. Use: Animation, Add2, Blend2, Add3, Blend3, TimeScale, TimeSeek, Transition, OneShot, Sub2, BlendSpace1D, BlendSpace2D" % bt_node_type)
 
+	# One of the same kind stays, with all that was not given: a new one would also
+	# lose the values of its parameters.
+	var given := {}
+	if params.has("animation") and node is AnimationNodeAnimation:
+		given["animation"] = node.get("animation")
+	elif params.has("abort_on_reset") and node is AnimationNodeOneShot:
+		given["abort_on_reset"] = node.get("abort_on_reset")
+	var stays := had_old_node and old_node.get_class() == node.get_class()
+	if stays and (node is AnimationNodeBlendSpace1D or node is AnimationNodeBlendSpace2D):
+		stays = not ["blend_points", "min_space", "max_space", "sync", "sync_mode", "cyclic_length"].any(func(key: String) -> bool: return params.has(key))
+	var copied := stays and not given.is_empty()
+	if stays:
+		node = old_node
+	if copied:
+		# Another blend tree, or another scene, can use the same node.
+		node = old_node.duplicate()
+		for property: String in given:
+			node.set(property, given[property])
+
 	# Godot cuts every connection of a node that is replaced. They are made again
 	# where the new node has the input. An output can lead to one input only.
 	var old_links := _blend_links(bt)
@@ -728,18 +812,18 @@ func _set_blend_tree_node(params: Dictionary) -> Dictionary:
 	if not connect_to.is_empty():
 		links.append(new_link)
 
+	var values := _values_at_risk(bt, bt_node_name)
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action("MCP: Set blend tree node", UndoRedo.MERGE_DISABLE, tree)
-	if had_old_node:
-		undo_redo.add_do_method(bt, "remove_node", StringName(bt_node_name))
-	undo_redo.add_do_method(bt, "add_node", StringName(bt_node_name), node, position)
-	undo_redo.add_do_reference(node)
-	undo_redo.add_do_method(self, "_set_blend_links", bt, links)
-	undo_redo.add_undo_method(bt, "remove_node", StringName(bt_node_name))
-	if had_old_node:
-		undo_redo.add_undo_method(bt, "add_node", StringName(bt_node_name), old_node, old_position)
-		undo_redo.add_undo_reference(old_node)
-	undo_redo.add_undo_method(self, "_set_blend_links", bt, old_links)
+	if stays and not copied:
+		undo_redo.add_do_method(bt, "set_node_position", StringName(bt_node_name), position)
+		undo_redo.add_undo_method(bt, "set_node_position", StringName(bt_node_name), old_position)
+		_add_link_steps("add_do_method", bt, old_links, links)
+		_add_link_steps("add_undo_method", bt, links, old_links)
+	else:
+		_add_replace_steps(bt, bt_node_name, node, position, old_node, old_position, links, old_links, values)
+		if copied:
+			_add_value_steps("add_do_property", values)
 	undo_redo.commit_action()
 
 	var connected_to_value: Variant = null
@@ -754,7 +838,7 @@ func _set_blend_tree_node(params: Dictionary) -> Dictionary:
 		"bt_node_type": bt_node_type,
 		"position": {"x": position_x, "y": position_y},
 		"connected_to": connected_to_value,
-		"added": true,
+		"added": not stays,
 	}
 	if node is AnimationNodeBlendSpace1D or node is AnimationNodeBlendSpace2D:
 		bt_out["blend_space"] = _read_blend_space_structure(node)
@@ -764,8 +848,27 @@ func _set_blend_tree_node(params: Dictionary) -> Dictionary:
 		var missing := _animation_warning(tree, str((node as AnimationNodeAnimation).animation))
 		if not missing.is_empty():
 			bt_out["warning"] = missing
-	if had_old_node:
+	if stays:
+		bt_out["updated"] = true
+		bt_out["note"] = "This node was there already. The given settings were changed, the others kept."
+		if copied and not old_node.resource_path.is_empty() and not "::" in old_node.resource_path:
+			bt_out["note"] += " It came from %s, which is as it was: this blend tree has a copy now." % old_node.resource_path
+	elif had_old_node:
 		bt_out["replaced"] = true
+		var reset := {}
+		for value: Array in values:
+			var now: Variant = value[0].get(value[1])
+			var numbers: bool = (now is float or now is int) and (value[2] is float or value[2] is int)
+			if now != null and not ((numbers or typeof(now) == typeof(value[2])) and now == value[2]):
+				reset[value[1] if value[0] == tree else "%s:%s" % [get_edited_root().get_path_to(value[0]), value[1]]] = str(value[2])
+		if not reset.is_empty():
+			bt_out["parameters_reset"] = reset
+	if had_old_node and (copied or not stays):
+		for resource: Resource in [bt, tree.tree_root]:
+			var file := resource.resource_path.get_slice("::", 0)
+			if not file.is_empty() and file != get_edited_root().scene_file_path:
+				bt_out["note"] = (str(bt_out.get("note", "")) + " The blend tree is in %s. If another open scene uses it, what was set there for this node (its 'parameters/...') has gone back to the default, and an undo does not bring that back: look at it before you save that scene." % file).strip_edges()
+				break
 	if not cut.is_empty():
 		bt_out["connections_cut"] = cut
 	return success(_with_sharers(bt_out, tree.tree_root, tree))

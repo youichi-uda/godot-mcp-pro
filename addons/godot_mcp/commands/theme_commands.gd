@@ -109,7 +109,7 @@ func _set_theme_color(params: Dictionary) -> Dictionary:
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action("MCP: Set theme color override")
 	undo_redo.add_do_method(control, "add_theme_color_override", color_name, color)
-	undo_redo.add_undo_method(self, "_restore_theme_override", control, "color", color_name, had_old, old_value)
+	undo_redo.callv("add_undo_method", _override_step(control, "color", color_name, had_old, old_value))
 	undo_redo.commit_action()
 
 	var out := _override_answer(control, "theme_override_colors/", color_name, {"node_path": node_path, "name": color_name, "color": "#" + color.to_html()})
@@ -161,7 +161,7 @@ func _set_theme_constant(params: Dictionary) -> Dictionary:
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action("MCP: Set theme constant override")
 	undo_redo.add_do_method(control, "add_theme_constant_override", const_name, value)
-	undo_redo.add_undo_method(self, "_restore_theme_override", control, "constant", const_name, had_old, old_value)
+	undo_redo.callv("add_undo_method", _override_step(control, "constant", const_name, had_old, old_value))
 	undo_redo.commit_action()
 
 	return _override_answer(control, "theme_override_constants/", const_name, {"node_path": node_path, "name": const_name, "value": value})
@@ -196,7 +196,7 @@ func _set_theme_font_size(params: Dictionary) -> Dictionary:
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action("MCP: Set theme font size override")
 	undo_redo.add_do_method(control, "add_theme_font_size_override", font_name, size)
-	undo_redo.add_undo_method(self, "_restore_theme_override", control, "font_size", font_name, had_old, old_value)
+	undo_redo.callv("add_undo_method", _override_step(control, "font_size", font_name, had_old, old_value))
 	undo_redo.commit_action()
 
 	return _override_answer(control, "theme_override_font_sizes/", font_name, {"node_path": node_path, "name": font_name, "size": size})
@@ -266,7 +266,7 @@ func _set_theme_stylebox(params: Dictionary) -> Dictionary:
 	undo_redo.create_action("MCP: Set theme stylebox override")
 	undo_redo.add_do_method(control, "add_theme_stylebox_override", style_name, stylebox)
 	undo_redo.add_do_reference(stylebox)
-	undo_redo.add_undo_method(self, "_restore_theme_override", control, "stylebox", style_name, had_old, old_value)
+	undo_redo.callv("add_undo_method", _override_step(control, "stylebox", style_name, had_old, old_value))
 	if old_value is Resource:
 		undo_redo.add_undo_reference(old_value)
 	undo_redo.commit_action()
@@ -413,34 +413,14 @@ func _apply_anchor_preset(control: Control, target: Control, preset: int, old: D
 			control.set(group + side, old[group + side])
 
 
-func _restore_theme_override(control: Control, kind: String, override_name: String, had_old: bool, old_value: Variant) -> void:
-	match kind:
-		"color":
-			if had_old:
-				control.add_theme_color_override(override_name, old_value)
-			else:
-				control.remove_theme_color_override(override_name)
-		"constant":
-			if had_old:
-				control.add_theme_constant_override(override_name, old_value)
-			else:
-				control.remove_theme_constant_override(override_name)
-		"font_size":
-			if had_old:
-				control.add_theme_font_size_override(override_name, old_value)
-			else:
-				control.remove_theme_font_size_override(override_name)
-		"stylebox":
-			if had_old:
-				control.add_theme_stylebox_override(override_name, old_value)
-			else:
-				control.remove_theme_stylebox_override(override_name)
-		"sound":
-			# Godot 4.8+ API, called by name so this file still parses on older versions.
-			if had_old:
-				control.call("add_theme_sound_override", override_name, old_value)
-			else:
-				control.call("remove_theme_sound_override", override_name)
+## What a step in the history calls to give an override this state. A method of the
+## control itself: after the plugin was started again its own objects are gone, and
+## Godot passes over what calls them. kind: color, constant, font_size, stylebox or
+## sound (Godot 4.8+).
+func _override_step(control: Control, kind: String, override_name: String, had: bool, value: Variant) -> Array:
+	if had:
+		return [control, "add_theme_%s_override" % kind, override_name, value]
+	return [control, "remove_theme_%s_override" % kind, override_name]
 
 
 ## Control properties that only exist on newer Godot versions, with the version
@@ -629,8 +609,8 @@ func _register_control_setup_undo(control: Control, old_state: Dictionary, new_s
 	for constant_name: String in new_state["theme_constants"]:
 		var new_constant: Dictionary = new_state["theme_constants"][constant_name]
 		var old_constant: Dictionary = old_state["theme_constants"][constant_name]
-		undo_redo.add_do_method(self, "_restore_theme_override", control, "constant", constant_name, new_constant["had"], new_constant["value"])
-		undo_redo.add_undo_method(self, "_restore_theme_override", control, "constant", constant_name, old_constant["had"], old_constant["value"])
+		undo_redo.callv("add_do_method", _override_step(control, "constant", constant_name, new_constant["had"], new_constant["value"]))
+		undo_redo.callv("add_undo_method", _override_step(control, "constant", constant_name, old_constant["had"], old_constant["value"]))
 	undo_redo.commit_action()
 
 
@@ -848,7 +828,7 @@ func _set_theme_sound(params: Dictionary) -> Dictionary:
 		undo_redo.add_do_method(control, "add_theme_sound_override", sound_name, stream)
 	else:
 		undo_redo.add_do_method(control, "remove_theme_sound_override", sound_name)
-	undo_redo.add_undo_method(self, "_restore_theme_override", control, "sound", sound_name, had_old, old_value)
+	undo_redo.callv("add_undo_method", _override_step(control, "sound", sound_name, had_old, old_value))
 	undo_redo.commit_action()
 
 	return success({

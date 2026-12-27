@@ -6,6 +6,9 @@ const LintCommands := preload("res://addons/godot_mcp/commands/gdscript_lint_com
 const ScriptCommands := preload("res://addons/godot_mcp/commands/script_commands.gd")
 const CodeLines := preload("res://addons/godot_mcp/utils/code_lines.gd")
 const Pictures := preload("res://addons/godot_mcp/utils/pictures.gd")
+const SceneTabs := preload("res://addons/godot_mcp/utils/scene_tabs.gd")
+const ResourceCommands := preload("res://addons/godot_mcp/commands/resource_commands.gd")
+const ProjectCommands := preload("res://addons/godot_mcp/commands/project_commands.gd")
 
 
 func get_commands() -> Dictionary:
@@ -293,6 +296,9 @@ func _guard_picture_path(params: Dictionary) -> Dictionary:
 	return {} if path.is_empty() else guard_expected_extension(path, ["png"], "a PNG picture")
 
 
+var _picture_seq := 0
+
+
 func _get_game_screenshot(params: Dictionary) -> Dictionary:
 	var wrong := _guard_picture_path(params)
 	if not wrong.is_empty():
@@ -308,16 +314,29 @@ func _get_game_screenshot(params: Dictionary) -> Dictionary:
 	# Communicate with the game process via file system
 	var user_dir := get_game_user_dir()
 	var request_path := user_dir + "/mcp_screenshot_request"
-	var screenshot_path := user_dir + "/mcp_screenshot.png"
+	# The picture has the id in its name, see mcp_screenshot_service.gd.
+	_picture_seq += 1
+	var id := "%d_%d_%d" % [OS.get_process_id(), Time.get_ticks_msec(), _picture_seq]
+	var screenshot_path := user_dir + "/mcp_picture_%s.png" % id
+	var view_path := user_dir + "/mcp_picture_%s.view" % id
+	var request := JSON.stringify({"editor_pid": OS.get_process_id(), "request_id": id})
+	var is_asked := func() -> bool: return FileAccess.file_exists(request_path) and FileAccess.get_file_as_string(request_path) == request
 
-	# Clean up any stale screenshot file
-	if FileAccess.file_exists(screenshot_path):
-		DirAccess.remove_absolute(screenshot_path)
-
-	# Create the request file to signal the game process
-	# The game only checks that the file exists; the content names the
-	# requesting editor so cleanup elsewhere leaves it alone.
-	if write_file_atomic(request_path, JSON.stringify({"editor_pid": OS.get_process_id()})) != OK:
+	# Not over a request of another call, or of another editor, that the game is about to
+	# read. One that stays there is left over: every call waits 10 seconds at most for that.
+	var session := _play_session_gen
+	var there := FileAccess.get_file_as_string(request_path) if FileAccess.file_exists(request_path) else ""
+	var sent := await publish_ipc_exclusive(request_path, request, Time.get_ticks_msec() + 11000, false, session)
+	if sent == ERR_BUSY:
+		if not there.is_empty():
+			sent = await replace_left_over_ipc(request_path, there, request, Time.get_ticks_msec() + 2000)
+		if sent == ERR_BUSY:  # another one came first. The server waits 30 seconds for this call.
+			sent = await publish_ipc_exclusive(request_path, request, Time.get_ticks_msec() + 6000, false, session)
+	if sent == ERR_BUSY:
+		return error(-32000, "No screenshot: other calls were asking for one all the time", {"game_running": true, "suggestion": "Try again when they are through."})
+	if sent == ERR_UNAVAILABLE:
+		return _no_screenshot_of_that_game()
+	if sent != OK:
 		return error_internal("Could not create screenshot request file")
 
 	# Poll for the screenshot file (max 3 seconds, 0.1s interval). A game that has
@@ -326,23 +345,24 @@ func _get_game_screenshot(params: Dictionary) -> Dictionary:
 	var halted := false
 	while attempts > 0:
 		await get_tree().create_timer(0.1).timeout
-		if FileAccess.file_exists(screenshot_path) or not ei.is_playing_scene():
+		if FileAccess.file_exists(screenshot_path) or not ei.is_playing_scene() or session != _play_session_gen:
 			break
 		halted = is_debugger_paused()
 		if halted:
 			break
 		attempts -= 1
-		if not FileAccess.file_exists(request_path):
+		if not is_asked.call():
 			attempts = mini(attempts, 30)
 
-	if not FileAccess.file_exists(screenshot_path):
+	var gone: bool = session != _play_session_gen or not ei.is_playing_scene()
+	if session != _play_session_gen or not FileAccess.file_exists(screenshot_path):
 		# Did the game read the request, and then make no picture?
-		var was_read := not FileAccess.file_exists(request_path)
+		var was_read: bool = not is_asked.call()
 		# Clean up request file if it still exists
 		if not was_read:
 			DirAccess.remove_absolute(request_path)
-		if not ei.is_playing_scene():
-			return error(-32000, "No screenshot: the game has stopped", {"game_running": false, "suggestion": "get_output_log and get_editor_errors may say why. Call play_scene to start it again."})
+		if gone:
+			return _no_screenshot_of_that_game()
 		if halted:
 			return await _no_screenshot_while_halted()
 		return error(-32000, "Screenshot timed out: the game runs, but %s" % ("made no picture (a game without a window has none)" if was_read else "did not react within 10 seconds"), {
@@ -353,12 +373,24 @@ func _get_game_screenshot(params: Dictionary) -> Dictionary:
 	# Load the PNG file
 	var image := Image.new()
 	var err := image.load(screenshot_path)
+	# The game may be writing it, or a virus scanner has it open for a moment.
+	for _again in 20:
+		if err == OK:
+			break
+		await get_tree().create_timer(0.05).timeout
+		err = image.load(screenshot_path)
 	if err != OK:
 		DirAccess.remove_absolute(screenshot_path)
 		return error_internal("Failed to load screenshot: %s" % error_string(err))
 
 	# Clean up temp file
 	DirAccess.remove_absolute(screenshot_path)
+	var note := {}
+	if FileAccess.file_exists(view_path):
+		var places := _note_on_places(JSON.parse_string(FileAccess.get_file_as_string(view_path)), image.get_size())
+		if not places.is_empty():
+			note["note"] = places
+		DirAccess.remove_absolute(view_path)
 
 	var save_path_param: String = params.get("save_path", "")
 	if save_path_param != "":
@@ -372,7 +404,7 @@ func _get_game_screenshot(params: Dictionary) -> Dictionary:
 			"width": image.get_width(),
 			"height": image.get_height(),
 			"format": "png",
-		})
+		}.merged(note))
 
 	var png_buffer := image.save_png_to_buffer()
 	var base64 := Marshalls.raw_to_base64(png_buffer)
@@ -382,7 +414,33 @@ func _get_game_screenshot(params: Dictionary) -> Dictionary:
 		"width": image.get_width(),
 		"height": image.get_height(),
 		"format": "png",
-	})
+	}.merged(note))
+
+
+func _no_screenshot_of_that_game() -> Dictionary:
+	if get_editor().is_playing_scene():
+		return error(-32000, "No screenshot: the game was started again before the picture was made", {"game_running": true, "suggestion": "Call get_game_screenshot again for a picture of the new game."})
+	return error(-32000, "No screenshot: the game has stopped", {"game_running": false, "suggestion": "get_output_log and get_editor_errors may say why. Call play_scene to start it again."})
+
+
+## A game that is stretched to its window is drawn in another size than the one that
+## it counts in, and a click is told in the latter. "" when they are the same. Black
+## bars are not in the picture, so there is nothing to add to a place.
+func _note_on_places(view: Variant, picture: Vector2i) -> String:
+	if not view is Dictionary or picture.x < 1 or picture.y < 1:
+		return ""
+	var game := Vector2(view.get("width", 0.0), view.get("height", 0.0))
+	if game.x < 1.0 or game.y < 1.0:
+		return ""
+	if not view.get("plain", false):
+		return "The game has moved or scaled its whole view (global_canvas_transform), so a place in this picture is not the one for simulate_mouse_click, and where that is is not known"
+	# A picture that is larger, if only by one, has places that are not in the game.
+	if picture.x - game.x < 1.0 and picture.y - game.y < 1.0 and game.x - picture.x < 2.0 and game.y - picture.y < 2.0:
+		return ""
+	var x := String.num(game.x / picture.x, 4)
+	var y := String.num(game.y / picture.y, 4)
+	return "The game counts in %dx%d. For simulate_mouse_click and simulate_mouse_move take a place in this picture and multiply its %s" % [
+		game.x, game.y, "x and y by %s" % x if x == y else "x by %s and its y by %s" % [x, y]]
 
 
 func _no_screenshot_while_halted() -> Dictionary:
@@ -654,6 +712,12 @@ func _reload_plugin(params: Dictionary) -> Dictionary:
 	var plugin_name := "godot_mcp"
 	var ei := get_editor()
 
+	# Godot writes the whole project.godot from its memory when a plugin is switched
+	# off or on. What another program changed in it has to be there before.
+	var problem := take_over_project_file()
+	if not problem.is_empty():
+		return error_conflict("The plugin was not reloaded, because that writes project.godot, and what another program changed in it would be lost. " + problem)
+
 	# Send success BEFORE reloading (connection will briefly drop)
 	# Use call_deferred so the response is sent first
 	_deferred_reload_plugin.call_deferred(ei, plugin_name)
@@ -674,6 +738,7 @@ func _deferred_reload_plugin(ei: EditorInterface, plugin_name: String) -> void:
 
 
 func _reload_project(params: Dictionary) -> Dictionary:
+	var settings := ProjectCommands.take_over_or_compare()
 	# Rescan filesystem and reload changed scripts
 	var files := get_editor().get_resource_filesystem()
 	var give_up := Time.get_ticks_msec() + 15000
@@ -689,29 +754,39 @@ func _reload_project(params: Dictionary) -> Dictionary:
 	if files.is_scanning():
 		return success({"reloaded": false, "scanning": true, "message": "The filesystem scan has started and still runs. Scripts were not reloaded yet. Use wait_for_import, or call this again."})
 
+	# Godot itself never tries a file again that it could not import, also when it is a good one now.
+	var replaced: Array = []
+	_collect_replaced_imports(files.get_filesystem(), replaced)
+	if not replaced.is_empty():
+		# What the scan found is taken in after it: not in the middle of an import.
+		if not await files_settled():
+			return error_files_unsettled("the scripts were not reloaded yet")
+		files.reimport_files(PackedStringArray(replaced))
+		if not await files_settled(true):
+			return error_files_unsettled("the scripts were not reloaded yet")
 	var found := {"changed": {}, "kept": [], "not_read": [], "old_tabs": []}
-	_collect_changed_scripts(files.get_filesystem(), _scripts_with_typing(), found)
+	_collect_changed_scripts(files.get_filesystem(), scripts_with_typing(), found)
 	var changed: Dictionary = found["changed"]  # script: what is on the disk
 	var kept: Array = found["kept"]
 	var not_read: Array = found["not_read"]
-	for script: GDScript in changed:
-		script.set_source_code(changed[script])
+	var failed := ScriptRefresh.read(changed, open_scene_roots(), true)
+	ScriptRefresh.heal(open_scene_roots())
 	var reloaded: Array = []
 	for script: GDScript in _scripts_with_errors.keys():
 		# Those that were passed over this time stay on the list.
 		if changed.has(script) or not FileAccess.file_exists(script.resource_path):
 			_scripts_with_errors.erase(script)
-	for script: GDScript in changed:
-		if script.reload(true) != OK:
-			_scripts_with_errors[script] = true
-	for script: GDScript in _scripts_with_errors.keys():
-		# It may have needed one that came after it.
-		if changed.has(script) and script.reload(true) == OK:
-			_scripts_with_errors.erase(script)
+	for script: GDScript in failed:
+		_scripts_with_errors[script] = true
 	for script: GDScript in changed:
 		if not _scripts_with_errors.has(script):
 			reloaded.append(script.resource_path)
 	var payload := {"reloaded": true, "message": "Filesystem rescanned.", "scripts_reloaded": reloaded}
+	if not replaced.is_empty():
+		payload["imported_again"] = replaced  # wait_for_import tells whether it worked this time
+	if not settings.is_empty():
+		payload["settings_note"] = "What is in project.godot was not taken over%s. %s" % [
+			"" if settings["values"].is_empty() else ": " + ", ".join(settings["values"].keys().slice(0, 50)), settings["why"]]
 	var old_tabs := _show_in_tabs(changed.keys() + found["old_tabs"])
 	if not old_tabs.is_empty():
 		payload["tabs_with_old_text"] = old_tabs
@@ -725,6 +800,17 @@ func _reload_project(params: Dictionary) -> Dictionary:
 		payload["kept_unsaved"] = kept
 		payload["note"] = "kept_unsaved: the script editor has unsaved changes in these, so they were left alone."
 	return success(payload)
+
+
+## Files whose import failed, and that were replaced since.
+func _collect_replaced_imports(folder: EditorFileSystemDirectory, found: Array) -> void:
+	if folder == null:
+		return
+	for i: int in folder.get_file_count():
+		if not folder.get_file_import_is_valid(i) and ResourceCommands.was_replaced_since_it_failed(folder.get_file_path(i)):
+			found.append(folder.get_file_path(i))
+	for i: int in folder.get_subdir_count():
+		_collect_replaced_imports(folder.get_subdir(i), found)
 
 
 ## Scripts whose last reload failed: they are tried again next time.
@@ -742,20 +828,6 @@ func _show_in_tabs(scripts: Array) -> Array:
 	if not old.is_empty() and get_protected_unsaved_buffers().is_empty() and reload_script_editor_buffers():
 		old = old.filter(is_old)
 	return old.map(func(script: GDScript) -> String: return script.resource_path)
-
-
-## The scripts whose tab has typing that is not on the disk. Godot lists them from
-## 4.7 on; the text field itself knows in every version.
-func _scripts_with_typing() -> Array:
-	var out: Array = get_protected_unsaved_buffers()
-	var listed: Variant = get_unsaved_script_paths()
-	if listed is Array:
-		out = out + listed
-	for pair: Dictionary in get_open_script_editor_pairs():
-		var field: Control = (pair["editor"] as ScriptEditorBase).get_base_editor()
-		if field is TextEdit and (field as TextEdit).get_version() != (field as TextEdit).get_saved_version():
-			out.append(normalize_project_path(pair["path"]))
-	return out
 
 
 ## Finds scripts in memory whose text is not the one on the disk: Godot does not
@@ -820,8 +892,10 @@ func _get_signals(params: Dictionary) -> Dictionary:
 		# Get connections for this signal
 		var connections: Array = []
 		for conn in node.get_signal_connection_list(sig["name"]):
+			var target: Object = conn["callable"].get_object()
 			connections.append({
-				"target": str(root.get_path_to(conn["callable"].get_object())),
+				# Also a resource, or a node that is in no tree, can listen.
+				"target": str(root.get_path_to(target)) if target is Node and target.is_inside_tree() else "(%s, not a node in the tree)" % (target.get_class() if target != null else "nothing"),
 				"method": conn["callable"].get_method(),
 			})
 		sig_info["connections"] = connections
@@ -1284,26 +1358,22 @@ func _tabs_up_to_date() -> void:
 
 ## Paths of open scenes whose scene tab carries Godot's "(*)" unsaved marker,
 ## or null when the tabs cannot be matched to the open scenes reliably (tab
-## bar not found, an empty tab, or a title that does not match its scene).
+## bar not found, or a title that does not match its scene).
 func _unsaved_scenes_from_tabs() -> Variant:
-	var base := EditorInterface.get_base_control()
-	if base == null:
+	var bar := SceneTabs.bar()
+	if bar == null:
 		return null
-	var holders := base.find_children("*", "EditorSceneTabs", true, false)
-	if holders.is_empty():
-		return null
-	var bars := holders[0].find_children("*", "TabBar", true, false)
-	if bars.is_empty():
-		return null
-	var bar := bars[0] as TabBar
 	var open_paths: PackedStringArray = EditorInterface.get_open_scenes()
-	# get_open_scenes() skips tabs without a scene root; the tab bar does not.
+	# get_open_scenes() skips tabs without a scene root ("+"); the tab bar does not.
+	# When something was changed in one, a scene lost its root there, so it is not passed over.
+	var titles: Array = range(bar.tab_count).filter(func(i: int) -> bool: return not SceneTabs.is_empty_tab(bar, i) or bar.get_tab_title(i).strip_edges().ends_with("(*)")) \
+		.map(func(i: int) -> String: return bar.get_tab_title(i).strip_edges())
 	# Only a one-to-one match lets index i of both refer to the same scene.
-	if bar.tab_count != open_paths.size():
+	if titles.size() != open_paths.size():
 		return null
 	var unsaved: Array = []
-	for i in bar.tab_count:
-		var title := bar.get_tab_title(i).strip_edges()
+	for i in titles.size():
+		var title: String = titles[i]
 		var dirty := title.ends_with("(*)")
 		var tab_name := title.trim_suffix("(*)").strip_edges().to_lower()
 		var scene_path: String = open_paths[i]
@@ -1479,12 +1549,13 @@ func _save_all(params: Dictionary) -> Dictionary:
 		var written := get_open_scene_paths()
 		if before["unsaved_scenes"] is Array and Engine.get_version_info().hex >= 0x040500:
 			written = written.filter(func(path: String) -> bool: return path in before["unsaved_scenes"])
-		changed_outside = scenes_changed_outside(written + scenes_with_open_scripts())
+		written.append_array(scenes_with_open_scripts())
+		changed_outside = scenes_changed_outside(written)
 		if not changed_outside.is_empty():
 			if not optional_bool(params, "discard_outside_changes", false):
 				return error_changed_outside(changed_outside)
 			notes.append("Changes that were made to these files outside the editor were written over: %s" % ", ".join(changed_outside))
-		var values := guard_shader_values(params, get_open_scene_paths() + [""])
+		var values := guard_shader_values(params, written + [""])
 		if not values.is_empty():
 			return values
 		var files := guard_resource_files(params)

@@ -13,7 +13,7 @@ import {
 import { homedir } from "os";
 import { basename, dirname, isAbsolute, join, resolve } from "path";
 import { normalizeProjectDir, sameProject } from "../utils/port-registry.js";
-import { Journal, NOT_CONTENT, copyPath, fingerprint, isFolder, removePath } from "./journal.js";
+import { Journal, contentOf, isFolder, removeAside, removePath, setAside } from "./journal.js";
 
 /** Everything setup does inside a Godot project: find it, copy the plugin, enable it. */
 
@@ -101,24 +101,21 @@ export function pluginVersionIn(addonDir: string): string | null {
 export function pluginDifferences(source: string, addonDir: string): { missing: string[]; changed: string[] } {
   const out = { missing: [] as string[], changed: [] as string[] };
   const text = (p: string) => readFileSync(p, "latin1").replace(/\r\n/g, "\n");
-  const walk = (sub: string) => {
-    for (const file of readdirSync(join(source, sub))) {
-      const name = sub ? `${sub}/${file}` : file;
-      if (NOT_CONTENT.test(file) || /\.(uid|import)$/.test(file)) continue;
-      if (isFolder(join(source, name))) walk(name);
-      else if (!existsSync(join(addonDir, name))) out.missing.push(name);
-      else {
-        let same = false;
-        try {
-          same = text(join(source, name)) === text(join(addonDir, name));
-        } catch {
-          // a folder of that name, or not readable: not what the package has
-        }
-        if (!same) out.changed.push(name);
-      }
+  for (const [name, path] of contentOf(source)) {
+    if (/\.(uid|import)$/.test(name)) continue;
+    const there = join(addonDir, name);
+    if (!existsSync(there)) {
+      out.missing.push(name);
+      continue;
     }
-  };
-  walk("");
+    let same = false;
+    try {
+      same = text(path) === text(there);
+    } catch {
+      // a folder of that name, or not readable: not what the package has
+    }
+    if (!same) out.changed.push(name);
+  }
   return out;
 }
 
@@ -347,8 +344,12 @@ export function installPlugin(source: string, dir: string, journal: Journal): vo
   mkdirSync(dirname(target), { recursive: true });
   removePath(staging);
   try {
-    copyPath(source, staging, (p) => !NOT_CONTENT.test(basename(p)));
-    if (fingerprint(staging) !== fingerprint(source)) {
+    for (const [name, path] of contentOf(source)) {
+      mkdirSync(dirname(join(staging, name)), { recursive: true });
+      copyFileSync(path, join(staging, name));
+    }
+    const { missing, changed } = pluginDifferences(source, staging);
+    if (missing.length + changed.length > 0) {
       throw new Error("the copied plugin does not match the package (disk full, or a virus scanner removed a file?)");
     }
     if (existsSync(target)) {
@@ -357,9 +358,15 @@ export function installPlugin(source: string, dir: string, journal: Journal): vo
       keepSidecars(target, staging);
     }
     const entry = journal.protect(target, "dir");
-    removePath(target);
-    renameSync(staging, target);
+    const aside = entry.existed ? setAside(target) : "";
+    try {
+      renameSync(staging, target);
+    } catch (err) {
+      if (aside) renameSync(aside, target);
+      throw err;
+    }
     journal.settle(entry);
+    if (aside) removeAside(aside);
   } finally {
     removePath(staging);
   }
@@ -370,8 +377,9 @@ function keepSidecars(from: string, to: string): void {
     const src = join(from, name);
     const dst = join(to, name);
     if (isFolder(src)) {
-      if (existsSync(dst)) keepSidecars(src, dst);
+      if (isFolder(dst)) keepSidecars(src, dst); // not through a link, into a folder of somebody else
     } else if (/\.(uid|import)$/.test(name) && existsSync(dst.replace(/\.(uid|import)$/, ""))) {
+      if (lstatSync(dst, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
       if (existsSync(src)) copyFileSync(src, dst);
     }
   }

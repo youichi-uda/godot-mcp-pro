@@ -11,7 +11,8 @@ extends RefCounted
 ## - it was: nothing is saved until somebody has chosen (blocking)
 ## - nobody can tell, because a script or shader that the resource uses is another one
 ##   by now, or the editor cannot take the file over: neither of the two. The editor
-##   goes on with what it has, and the next answer says so (untold)
+##   goes on with what it has, and the next answer says so (untold). When it is only
+##   that Godot has the old text of a script, that is read again first (waiting_for_scripts)
 ## Godot's own mark is only used the other way round: what has none is not written.
 
 const EditedResources := preload("edited_resources.gd")
@@ -28,16 +29,25 @@ const _UNSURE := "unsure"  # its script or shader is another one now, and with t
 ## than this with a tool that does not save; look_on() does the rest a little later.
 const FIRST_LOOK_MSEC := 300
 const FRAME_USEC := 200
+## The same as long as some were never looked at: before Godot 4.6 nobody can tell for
+## these whether they were changed in the editor.
+const FIRST_FRAME_USEC := 2000
+## How many files an answer names.
+const NAMED := 5
 ## Larger files, mostly meshes, take too long to compare and are not watched.
 const MAX_BYTES := 2 * 1024 * 1024
 
-static var _notes := {}  # path -> [MD5 of the file, content that the editor made of it, {script or shader: what it was then}]. content: null when it was another one from the start, so edited before; "" when that is not known
+static var _notes := {}  # path -> [MD5 of the file, content that the editor made of it, {script or shader: what it was then}, each property then]. content: null when it was another one from the start, so edited before; "" when that is not known
 static var _times := {}  # path -> [time of the file, true when it is old enough to tell a change by it]
-static var _open := {}  # path -> {md5, content, why}: the file is another one than the editor's version
+static var _open := {}  # path -> {md5, content, why, texts, missing}: the file is another one than the editor's version. unread: the content when all was the same but for files that Godot could not read yet
 static var _again := {}  # path in _open, or without a content in _notes -> when look_on() looks at it again
 static var _told := {}  # path -> MD5 of the file when untold() named it
 static var _named := {}  # path -> true: an answer said that both versions were changed
 static var _makers := {}  # script or shader -> what it is now, during one look
+static var _texts := {}  # the same for its text
+static var _broken := {}  # shader -> it does not compile, during one look
+static var _hidden := {}  # path -> what the file and its shaders were when only a shader that does not compile kept the two apart
+static var _fresh := 0  # how many look_on() still has to look at for the first time
 static var _wrote := {}  # path -> MD5 of what a tool of this editor wrote, until the next look
 static var _unused := {}  # path -> [MD5, time] of the file while the editor did not have it in memory
 static var _looked := 0.0  # when look() last went through all of them
@@ -50,12 +60,13 @@ static var _shader_order: Array = []  # the paths in _shaders
 static var _next_shader := 0
 static var _order: Array = []  # the paths in _files, for look_on()
 static var _next := 0
+static var _scans := 0  # grows when Godot has looked at the files of the project, or imported some
 static var _in_text: RegEx = null
 
 
 ## Call when the plugin starts, but not for reload_plugin: what is noted still holds.
 static func forget_all() -> void:
-	for all: Dictionary in [_notes, _times, _open, _again, _told, _named, _wrote, _unused, _files, _more, _scenes, _shaders]:
+	for all: Dictionary in [_notes, _times, _open, _again, _told, _named, _wrote, _unused, _files, _more, _scenes, _makers, _texts, _shaders, _broken, _hidden]:
 		all.clear()
 	_listed = false
 	_looked = 0.0
@@ -63,6 +74,7 @@ static func forget_all() -> void:
 
 static func files_changed() -> void:
 	_listed = false
+	_scans += 1
 
 
 ## Looks at every resource file that the editor has in memory. take: gives the
@@ -70,7 +82,7 @@ static func files_changed() -> void:
 ## paths. before_save: leaves none out, and does not trust the time of a file.
 static func look(take: bool, before_save: bool = false) -> Array[String]:
 	_list_files()
-	_makers.clear()
+	_begin()
 	var taken: Array[String] = []
 	var start := Time.get_ticks_msec()
 	var now := Time.get_unix_time_from_system()
@@ -95,12 +107,14 @@ static func look_on() -> void:
 	_look_at_shaders()
 	if _order.size() != _files.size():
 		_order = _files.keys()
-	_makers.clear()
+		_fresh = _order.size()
+	_begin()
 	var start := Time.get_ticks_usec()
 	for i in _order.size():
-		if Time.get_ticks_usec() - start > FRAME_USEC:
+		if Time.get_ticks_usec() - start > (FIRST_FRAME_USEC if _fresh > 0 else FRAME_USEC):
 			return
 		_next = (_next + 1) % _order.size()
+		_fresh -= 1
 		var path: String = _order[_next]
 		var now := Time.get_ticks_msec()
 		if now < _again.get(path, 0):
@@ -109,7 +123,7 @@ static func look_on() -> void:
 		if ResourceLoader.has_cached(path) and FileAccess.file_exists(path) and Time.get_unix_time_from_system() - FileAccess.get_modified_time(path) > 2.0:
 			if _look_at(path):
 				_again[path] = now + _pause(now)
-			elif not _is_without_content(path):
+			elif not _is_without_content(path) and not _hidden.has(path):
 				_again.erase(path)
 
 
@@ -171,7 +185,7 @@ static func _pause(start: int) -> int:
 ## Call right after a save in the editor, when look() was right before it: what is
 ## different now was written by Godot.
 static func note_saved() -> void:
-	_makers.clear()
+	_begin()
 	for path: String in _files:
 		if not _open.has(path) and ResourceLoader.has_cached(path) and FileAccess.file_exists(path) and not _is_as_seen(path):
 			_note(path, FileAccess.get_md5(path), EditedResources.content(ResourceLoader.load(path)))
@@ -213,22 +227,42 @@ static func was_named(path: String) -> bool:
 
 
 ## Those that the editor has in another version than the file and that stop nothing,
-## each one once.
-static func untold() -> Array[String]:
-	var out: Array[String] = []
+## each one once, with the reason: {path: from EditedResources.missing_of()}
+static func untold() -> Dictionary:
+	var out := {}
 	for path: String in _open:
 		if _open[path]["why"] in [_LEFT, _UNSURE] and _told.get(path) != _open[path]["md5"]:
 			_told[path] = _open[path]["md5"]
+			if not is_as_tool_wrote(path):
+				out[path] = _open[path]["missing"]
+	return out
+
+
+## Those that could be compared, or taken over, if Godot read a script again: each one
+## once, until something changes.
+static func waiting_for_scripts() -> Array:
+	var out: Array = []
+	for path: String in _open:
+		if _open[path]["why"] in [_LEFT, _UNSURE] and not _open[path]["missing"].is_empty() and not _open[path].has("asked"):
+			_open[path]["asked"] = true
 			out.append(path)
 	return out
 
 
+## A list for an answer that can be read: the first ones, and how many more.
+static func names(paths: Array, limit: int = NAMED) -> String:
+	var out := ", ".join(PackedStringArray(paths.slice(0, limit)))
+	return out if paths.size() <= limit else "%s and %d more (%d files)" % [out, paths.size() - limit, paths.size()]
+
+
 static func _may_be_written(path: String) -> bool:
 	var used := ResourceLoader.load(path)
+	if not EditorInterface.has_method("is_object_edited") and _open.get(path, {}).has("unread") and _open[path]["unread"] == EditedResources.content(used):
+		return false  # its marks were taken off
 	if EditorInterface.has_method("is_object_edited"):
 		return EditedResources.may_be_edited(used)
 	# Godot before 4.6 does not tell. But what nobody changed has a mark only for its parts.
-	return EditedResources.has_parts(used) or was_edited(path, used) != false
+	return EditedResources.has_parts(used) or was_edited(path, used, null) != false
 
 
 ## Makes the editor's version what the file is, whatever it was. False when Godot
@@ -249,18 +283,75 @@ static func is_as_tool_wrote(path: String) -> bool:
 
 ## Call after the editor's version was written over the file.
 static func note_written(path: String) -> void:
-	_makers.clear()
+	_begin()
 	_note(path, FileAccess.get_md5(path), EditedResources.content(ResourceLoader.load(path)))
 
 
 ## Was the resource changed in the editor since it was the same as its file?
-## null: that is not known.
-static func was_edited(path: String, used: Resource) -> Variant:
-	_makers.clear()
+## null: that is not known. on_disk: what the file has, or null when that does not matter.
+static func was_edited(path: String, used: Resource, on_disk: Resource) -> Variant:
+	_begin()
+	return _was_edited(path, used, EditedResources.content(used), on_disk)
+
+
+static func _was_edited(path: String, used: Resource, content: int, on_disk: Resource) -> Variant:
 	var note: Variant = _notes.get(path)
-	if note == null or note[1] is String or not _has_same_makers(path):
+	if note == null or note[1] is String:
 		return null
-	return note[1] == null or note[1] != EditedResources.content(used)
+	if note[1] == null:
+		return true
+	if note[1] == content:
+		return false
+	if on_disk != null and _is_file_with_old_metadata(used, on_disk, note[3]) and EditedResources.missing_of(path, on_disk).is_empty():
+		return false
+	if _has_same_makers(path):
+		return true
+	# With another script than before: what both have in common tells it.
+	var then: Dictionary = note[3]
+	var now := EditedResources.properties(used)
+	var out: Variant = false
+	for property: String in now:
+		if not then.has(property):
+			if not now[property][2]:
+				out = null
+		elif now[property][1] == then[property][1]:
+			continue
+		elif now[property][2] and then[property][2]:
+			# Another first value. A script gives it to all that nobody changed. A material keeps
+			# the value that it has, so somebody set it to the new one. That is no conflict when
+			# the file has the same.
+			if now[property][0] == then[property][0] and property.begins_with("shader_parameter/") and used is ShaderMaterial and EditedResources.may_be_edited(used) and (on_disk == null or EditedResources.content(on_disk.get(property), 1) != now[property][1]):
+				out = null
+		elif now[property][0] != then[property][0] or not EditedResources.makers_in(used.get(property)).is_empty():
+			out = null
+		else:
+			return true
+	var gone := then.keys().filter(func(property: String) -> bool: return not now.has(property))
+	if not gone.is_empty():
+		if on_disk == null:
+			return null
+		# The file has it with the same script or shader, so it was removed in the editor.
+		var in_file := stored_properties(on_disk)
+		if gone.any(func(property: String) -> bool: return property in in_file):
+			return true
+	return out
+
+
+## Godot reads the file by itself when its window gets the focus, and then keeps the metadata
+## that another program took out. then: what the editor had, from EditedResources.properties()
+static func _is_file_with_old_metadata(used: Resource, on_disk: Resource, then: Dictionary) -> bool:
+	if used.get_class() != on_disk.get_class():
+		return false
+	var names := stored_properties(used)
+	var old := Array(names).filter(func(property: String) -> bool: return property.begins_with("metadata/") and not on_disk.has_meta(property.trim_prefix("metadata/")))
+	if old.is_empty() or not old.all(func(property: String) -> bool: return then.has(property) and then[property][1] == EditedResources.content(used.get(property), 1)):
+		return false
+	var rest := PackedStringArray(Array(names).filter(func(property: String) -> bool: return not property in old))
+	# One part used twice is not the same as two equal ones.
+	var seen := {}
+	var seen_on_disk := {}
+	return _same_names(rest, stored_properties(on_disk)) and Array(rest).all(func(property: String) -> bool:
+		return EditedResources.content(used.get(property), 1, seen) == EditedResources.content(on_disk.get(property), 1, seen_on_disk))
 
 
 ## Is the file another one than the last that the editor's version was compared
@@ -269,7 +360,7 @@ static func was_changed_outside(path: String) -> Variant:
 	var note: Variant = _notes.get(path)
 	if note == null:
 		return null
-	_makers.clear()
+	_begin()
 	if note[0] != FileAccess.get_md5(path):
 		return true
 	return null if note[1] is String or not _has_same_makers(path) else false
@@ -291,6 +382,13 @@ static func note_named(params: Dictionary) -> void:
 
 # ── One file ─────────────────────────────────────────────────────────────────
 
+## What scripts and shaders are is looked up once in every look.
+static func _begin() -> void:
+	_makers.clear()
+	_texts.clear()
+	_broken.clear()
+
+
 static func _is_as_seen(path: String) -> bool:
 	var seen: Variant = _times.get(path)
 	return seen != null and seen[1] and seen[0] == FileAccess.get_modified_time(path)
@@ -300,8 +398,8 @@ static func _is_without_content(path: String) -> bool:
 	return _notes.has(path) and not _notes[path][1] is int
 
 
-## makers: only when they are known already.
-static func _note(path: String, md5: String, content: Variant, makers: Variant = null) -> void:
+## same: the note until now, when only the time of the file is another one.
+static func _note(path: String, md5: String, content: Variant, same: Variant = null) -> void:
 	_open.erase(path)
 	_named.erase(path)
 	_unused.erase(path)
@@ -310,11 +408,14 @@ static func _note(path: String, md5: String, content: Variant, makers: Variant =
 	if md5.is_empty():
 		_times.erase(path)  # another program holds it for a moment
 		return
-	if makers == null:
-		makers = {}
-		for maker: Resource in EditedResources.makers(ResourceLoader.load(path)):
+	if same == null:
+		var makers := {}
+		var used := ResourceLoader.load(path)
+		for maker: Resource in EditedResources.makers(used):
 			makers[maker.resource_path] = _maker_now(maker.resource_path)
-	_notes[path] = [md5, content, makers]
+		# Without a content only the names count: which values the editor has had.
+		var known: bool = not content is int and _notes.has(path) and _notes[path][2] == makers
+		_notes[path] = [md5, content, makers, _notes[path][3] if known else EditedResources.properties(used)]
 	var time := FileAccess.get_modified_time(path)
 	# Times are whole seconds: a second change can have the same one.
 	_times[path] = [time, Time.get_unix_time_from_system() - time > 2.0]
@@ -342,44 +443,103 @@ static func _look_at(path: String, sure: bool = false) -> bool:
 	if md5.is_empty():
 		return _open.has(path)
 	if note != null and note[0] == md5 and note[1] is int and same_makers:
-		_note(path, md5, note[1], note[2])
+		_note(path, md5, note[1], note)
 		return false
 	var start := Time.get_ticks_msec()
 	var used := ResourceLoader.load(path)
+	if _hidden.has(path):
+		if not sure and note != null and note[0] == md5 and _hidden[path] == _shaders_of(used):
+			_again[path] = start + _pause(start)
+			return false
+		_hidden.erase(path)
 	var content := EditedResources.content(used)
 	var before: Dictionary = _open.get(path, {})
-	if not before.is_empty() and before["md5"] == md5 and before["content"] == content and before["why"] in [BOTH, UNREADABLE, _OLDER]:
+	var texts := _texts_of(used, before.get("missing", {}).get("scripts", []))
+	if not before.is_empty() and before["md5"] == md5 and before["content"] == content and before["texts"] == texts and (before["why"] != REFERENCES or _still_waits(before, sure)):
 		return true
 	var on_disk := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
 	var why := UNREADABLE
+	var missing := {}
+	var unread := false
+	var gone: Array = []
 	if on_disk != null:
-		var whole := EditedResources.has_all_of(path, on_disk)
+		missing = EditedResources.missing_of(path, on_disk)
 		var same := EditedResources.content(on_disk) == content
-		if same and (whole or note == null or note[0] == md5):
-			_note(path, md5, content)
-			return false
-		if note[0] == md5 if note != null else not _open.has(path) and _is_older_than_the_load(path):
-			# Nobody wrote the file since the editor read it: changed in the editor
-			# before anybody looked, or a script of its own changes it all the time.
-			# With another script than before nobody can tell.
-			_note(path, md5, null if note == null or (same_makers and not note[1] is String) else "")
+		var edited: Variant = _was_edited(path, used, content, on_disk)
+		gone = missing_references(path, on_disk)
+		# While its shader does not compile, a value of the file is in neither of the two.
+		var hidden: bool = missing.get("names", []).any(func(field: String) -> bool: return field.begins_with("shader_parameter/")) and _has_broken_shader(on_disk)
+		# Godot has read the file while the shader did not compile, and now it has the values of the shader.
+		var lost := [] if same else EditedResources.shader_values_apart(used, on_disk, true)
+		if same and (not hidden or note == null) and (missing.is_empty() or note == null or note[0] == md5):
+			# Read before a picture of it was imported: it is not in there, and saving
+			# would take it out of the file. One that is not there at all will not come.
+			unread = gone.any(func(target: String) -> bool: return FileAccess.file_exists(target))
+			if not unread:
+				_note(path, md5, content)
+				if hidden and _notes.has(path):
+					_notes[path][3].merge(EditedResources.hidden_values(used, missing["names"]))
+				return false
+			if not before.has("unread"):
+				EditedResources.take_marks_off(used)
+		elif note != null and note[0] == md5 and _has_broken_shader(on_disk):
+			# Its values are hidden, and that is all. What was noted before still holds.
+			_open.erase(path)
+			_hidden[path] = _shaders_of(used)
 			_again[path] = start + _pause(start)
 			return false
-		if not missing_references(path, on_disk).is_empty():
+		elif note[0] == md5 and note[3].has_all(lost) if note != null else not _open.has(path) and _is_older_than_the_load(path) and lost.is_empty():
+			# Nobody wrote the file since the editor read it: changed in the editor
+			# before anybody looked, or a script of its own changes it all the time.
+			# With another script than before that is not always known.
+			_note(path, md5, null if note == null or edited == true else "")
+			_again[path] = start + _pause(start)
+			return false
+		if not gone.is_empty():
 			why = REFERENCES
-		elif note != null and (note[1] is String or not same_makers):
+		elif note == null:
+			why = _OLDER if before.get("unread") == content or not EditedResources.may_be_edited(used) else BOTH
+		elif edited == null:
 			why = _UNSURE
-		elif note != null:
-			# The same as far as the older script can tell: no two versions to choose from.
-			why = _OLDER if note[1] is int and note[1] == content else _UNSURE if same else BOTH
 		else:
-			why = BOTH if EditedResources.may_be_edited(used) else _OLDER
-		if why == _OLDER and not whole:
+			# The same as far as the older script can tell: no two versions to choose from.
+			why = _OLDER if edited == false else _UNSURE if same else BOTH
+		if why == _UNSURE and not EditedResources.shader_values_apart(used, on_disk, false).is_empty() and EditedResources.may_be_edited(used):
+			why = BOTH  # Godot would write its values over those in the file
+		if why == _OLDER and not missing.is_empty():
 			why = _LEFT
-	_open[path] = {"md5": md5, "content": content, "why": why}
+	_open[path] = {"md5": md5, "content": content, "why": why, "texts": _texts_of(used, missing.get("scripts", [])), "missing": missing}
+	if unread or (why == REFERENCES and before.get("unread") == content):
+		_open[path]["unread"] = content
+	if why == REFERENCES:
+		_open[path]["gone"] = gone
+		_open[path]["seen"] = _state_of(gone)
 	if why == _LEFT and before.get("why") != _LEFT:
 		EditedResources.take_marks_off(used)
 	return true
+
+
+## Nothing happened to the files that Godot could not read: to try again would only
+## print the same error again, in every look. A scene or resource file can wait for
+## others in turn, so before a save those are tried again.
+static func _still_waits(before: Dictionary, sure: bool) -> bool:
+	if sure and before["gone"].any(func(target: String) -> bool: return EditedResources.is_one(target) or target.get_extension().to_lower() in ["tscn", "scn"]):
+		return false
+	return before["seen"] == _state_of(before["gone"])
+
+
+static func _state_of(targets: Array) -> Array:
+	return [_scans] + targets.map(func(target: String) -> Array:
+		return ([target, target + ".import"] + _made_from(target)).map(func(file: String) -> int: return FileAccess.get_modified_time(file) if FileAccess.file_exists(file) else 0))
+
+
+## What Godot made of a picture or the like when it imported it. That alone can be broken, or missing.
+static func _made_from(target: String) -> Array:
+	var import := ConfigFile.new()
+	if not FileAccess.file_exists(target + ".import") or import.load(target + ".import") != OK:
+		return []
+	var made: Variant = import.get_value("deps", "dest_files", [])
+	return Array(made) if made is Array or made is PackedStringArray else []
 
 
 static func _has_same_makers(path: String) -> bool:
@@ -388,6 +548,28 @@ static func _has_same_makers(path: String) -> bool:
 		if _maker_now(maker) != then[maker]:
 			return false
 	return true
+
+
+## scripts: that the file names, and that were not up to date.
+static func _texts_of(used: Resource, scripts: Array) -> int:
+	var out: Array = []
+	for maker: Resource in EditedResources.makers(used) + scripts.filter(ResourceLoader.has_cached).map(func(path: String) -> Resource: return ResourceLoader.load(path)):
+		if not _texts.has(maker):
+			_texts[maker] = EditedResources.text_of(maker)
+		out.append(_texts[maker])
+	return hash(out)
+
+
+static func _has_broken_shader(resource: Resource) -> bool:
+	return EditedResources.makers(resource).any(func(maker: Resource) -> bool:
+		if not _broken.has(maker):
+			_broken[maker] = EditedResources.is_broken_shader(maker)
+		return _broken[maker])
+
+
+## Another text, or one that compiles now, also when only an included file was corrected.
+static func _shaders_of(resource: Resource) -> Array:
+	return [_texts_of(resource, [])] + EditedResources.makers(resource).map(func(maker: Resource) -> bool: return maker is Shader and maker.get_shader_uniform_list().is_empty())
 
 
 ## What a script or shader gives to the resources that use it, as a number.
@@ -426,9 +608,9 @@ static func _take(path: String) -> bool:
 	if on_disk == null:
 		_open[path]["why"] = UNREADABLE
 		return false
-	if not EditedResources.has_all_of(path, on_disk) or not take_content(used, on_disk):
+	if not EditedResources.missing_of(path, on_disk).is_empty() or not take_content(used, on_disk):
 		_open[path]["why"] = _LEFT
-		EditedResources.take_marks_off(used)
+		EditedResources.take_marks_off(used, true)
 		return false
 	if EditorInterface.has_method("set_object_edited"):
 		EditorInterface.call("set_object_edited", used, false)
@@ -582,6 +764,9 @@ static func take_content(used: Resource, from: Resource) -> bool:
 static func _copy_content(to: Resource, from: Resource, empty: bool) -> void:
 	if to.get_script() != from.get_script():
 		to.set_script(from.get_script())
+	for name in to.get_meta_list():
+		if not from.has_meta(name):
+			to.remove_meta(name)
 	var wanted := stored_properties(from)
 	if empty or not _same_names(stored_properties(to), wanted):
 		# Properties that the other one does not have: start empty.

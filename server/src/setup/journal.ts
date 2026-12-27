@@ -1,3 +1,4 @@
+import { spawnSync } from "child_process";
 import { createHash } from "crypto";
 import {
   chmodSync,
@@ -19,7 +20,7 @@ import {
   writeFileSync,
 } from "fs";
 import { homedir } from "os";
-import { dirname, join, relative, resolve } from "path";
+import { basename, dirname, join, relative, resolve } from "path";
 
 /**
  * Change journal for the setup commands.
@@ -65,32 +66,81 @@ export function isFolder(path: string): boolean {
   return lstatSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
 }
 
-const linkTarget = (path: string) => resolve(dirname(path), readlinkSync(path));
+/** Where a link leads. As written, except on Windows: a junction cannot be relative. */
+export const linkTarget = (path: string) => (WINDOWS ? resolve(dirname(path), readlinkSync(path)) : readlinkSync(path));
 
 /**
- * Copies a file or a folder. Not with cpSync on Windows: that of some Node.js versions
- * (22.17 to 24.14, 25.2) ends the program without a word, or writes to another place, when
- * a folder has letters such as "é" or "ゲ" in its name.
+ * The files below a folder as [name, path], with what links in it lead to: for the package,
+ * whose copy must not depend on where the package was. A link to nothing, or back to a
+ * folder that it is in, has nothing to copy.
  */
-export function copyPath(from: string, to: string, wanted: (path: string) => boolean = () => true): void {
+export function contentOf(root: string): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
+  const walk = (folder: string, name: string, above: string[]) => {
+    const real = realpathSync(folder);
+    if (above.includes(real)) return;
+    for (const file of readdirSync(folder)) {
+      if (NOT_CONTENT.test(file)) continue;
+      const path = join(folder, file);
+      const stat = statSync(path, { throwIfNoEntry: false });
+      if (stat?.isDirectory()) walk(path, `${name}${file}/`, [...above, real]);
+      else if (stat) out.push([name + file, path]);
+    }
+  };
+  walk(root, "", []);
+  return out;
+}
+
+/** Node.js cannot tell a junction from a link to a file when what it leads to is not there. */
+const isJunction = (path: string) => {
+  const fsutil = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "fsutil.exe");
+  const { stdout } = spawnSync(fsutil, ["reparsepoint", "query", path], { encoding: "utf8", windowsHide: true });
+  return !/\b0xa000000c\b/i.test(stdout ?? ""); // the number of the other kind; a junction is the usual one
+};
+
+/**
+ * Copies a file or a folder, with the links in it as they are. Not with cpSync on Windows:
+ * that of some Node.js versions (22.17 to 24.14, 25.2) ends the program without a word, or
+ * writes to another place, when a folder has letters such as "é" or "ゲ" in its name.
+ */
+export function copyPath(from: string, to: string): void {
   if (!statSync(from).isDirectory()) {
     copyFileSync(from, to);
     return;
   }
   if (!WINDOWS) {
-    cpSync(from, to, { recursive: true, filter: (path) => path === from || wanted(path) });
+    cpSync(from, to, { recursive: true, verbatimSymlinks: true });
     return;
   }
-  mkdirSync(to, { recursive: true });
-  for (const name of readdirSync(from)) {
-    const src = join(from, name);
-    const dst = join(to, name);
-    if (!wanted(src)) continue;
-    if (lstatSync(src).isSymbolicLink()) {
-      const folder = statSync(src, { throwIfNoEntry: false })?.isDirectory();
-      symlinkSync(linkTarget(src), dst, folder ? "junction" : "file");
-    } else {
-      copyPath(src, dst, wanted);
+  let links: Array<[string, string, string]> = [];
+  const copy = (folder: string, target: string) => {
+    mkdirSync(target, { recursive: true });
+    for (const name of readdirSync(folder)) {
+      const src = join(folder, name);
+      const dst = join(target, name);
+      const stat = lstatSync(src);
+      if (stat.isSymbolicLink()) links.push([linkTarget(src), dst, src]);
+      else if (stat.isDirectory()) copy(src, dst);
+      else copyFileSync(src, dst);
+    }
+  };
+  copy(from, to);
+  // Last, because one can lead to a folder that has just been copied, or to another link:
+  // only when that is there, it is known whether the link is one to a folder.
+  for (let before = -1; links.length !== before; ) {
+    before = links.length;
+    links = links.filter(([target, dst]) => {
+      const stat = statSync(target, { throwIfNoEntry: false });
+      if (stat) symlinkSync(target, dst, stat.isDirectory() ? "junction" : "file");
+      return !stat;
+    });
+  }
+  // They lead to nothing. A junction stays one: the folder can come back, on a drive for example.
+  for (const [target, dst, src] of links) {
+    try {
+      symlinkSync(target, dst, isJunction(src) ? "junction" : "file");
+    } catch {
+      symlinkSync(target, dst, "junction"); // needs no right of its own
     }
   }
 }
@@ -111,8 +161,38 @@ export function removePath(path: string): void {
     for (const name of readdirSync(path)) removePath(join(path, name));
     rmdirSync(path);
   } else {
-    if (stat.isFile()) chmodSync(path, 0o600); // Windows does not remove a read-only file
     unlinkSync(path);
+  }
+}
+
+/**
+ * Renames a folder away, to a name that Godot does not look into, and returns that name.
+ * Unlike removing, this takes all of it or nothing: a program that has a file of it open
+ * leaves the folder complete.
+ */
+export function setAside(folder: string): string {
+  const aside = join(dirname(folder), `.${basename(folder)}_old_${process.pid}`);
+  removePath(aside);
+  for (let left = 10; ; left--) {
+    try {
+      renameSync(folder, aside);
+      return aside;
+    } catch (err) {
+      // A virus scanner has new files open for a moment.
+      if (left > 0 && WINDOWS) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+        continue;
+      }
+      throw new Error(`${folder} is in use, so it was left as it is. Close Godot and the programs that have a file or a folder of it open, then run this again. (${(err as Error).message})`);
+    }
+  }
+}
+
+export function removeAside(aside: string): void {
+  try {
+    removePath(aside);
+  } catch {
+    // A file of it is open. It is only a leftover, and the next run removes nothing else.
   }
 }
 
@@ -147,9 +227,8 @@ export function fingerprint(path: string): string {
   for (const file of own.sort()) {
     hash.update(relative(path, file).replace(/\\/g, "/"));
     hash.update("\0");
-    // A link to a folder, or to nothing, has no content to read.
-    const readable = statSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
-    hash.update(!readable && lstatSync(file).isSymbolicLink() ? `link ${linkTarget(file)}` : readFileSync(file));
+    // What a link leads to is not in this folder, and a relative one leads elsewhere from a copy.
+    hash.update(lstatSync(file).isSymbolicLink() ? `link ${linkTarget(file)}` : readFileSync(file));
     hash.update("\0");
   }
   return hash.digest("hex");
@@ -352,11 +431,23 @@ export function undoJournal(
       for (let n = 2; existsSync(keep); n++) keep = `${first}-${n}`;
       mkdirSync(dirname(keep), { recursive: true, mode: 0o700 });
       copyPath(entry.path, keep);
-      removePath(entry.path);
     }
+    const aside = now !== "" && entry.kind === "dir" ? setAside(entry.path) : "";
+    if (now !== "" && !aside) removePath(entry.path);
     if (entry.saved) {
       mkdirSync(dirname(entry.path), { recursive: true });
-      copyPath(join(dir, entry.saved), entry.path);
+      try {
+        copyPath(join(dir, entry.saved), entry.path);
+      } catch (err) {
+        if (aside) {
+          removePath(entry.path);
+          renameSync(aside, entry.path);
+        }
+        throw err;
+      }
+    }
+    if (aside) removeAside(aside);
+    if (entry.saved) {
       results.push({ path: entry.path, action: "restored" });
     } else {
       results.push({ path: entry.path, action: "removed" });

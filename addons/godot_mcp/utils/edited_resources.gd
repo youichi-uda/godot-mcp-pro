@@ -7,8 +7,9 @@ extends RefCounted
 ## tool. So the content is remembered as the last tool left it.
 
 const CheckpointStore := preload("checkpoint_store.gd")
+const KeptReferences := preload("kept_references.gd")
 const EXTENSIONS := ["tres", "res", "material", "theme", "anim", "mesh", "stylebox", "multimesh", "shape", "meshlib"]
-## Comparing all of them may not take longer. The rest counts as a person's.
+## Comparing all of them may not take longer. The rest is not known.
 const MAX_MSEC := 150
 
 var _by_tool := {}  # path -> [content, time] when a tool had edited it, and nobody else
@@ -120,7 +121,8 @@ func is_as_tool_left(path: String) -> bool:
 	return saved != null and content(saved) == _by_tool[path][0]
 
 
-## Of these, the ones with unsaved changes that are not only a tool's: {path: true}
+## Of these, the ones with unsaved changes that are not only a tool's: {path: true}.
+## Also those for which there was no time: whose work they are is not clear then.
 func by_person(paths: Array) -> Dictionary:
 	var out := {}
 	var start := Time.get_ticks_msec()
@@ -130,11 +132,18 @@ func by_person(paths: Array) -> Dictionary:
 	return out
 
 
-## All that the editor holds with unsaved changes that are not only a tool's.
-func edited_by_person(files: Dictionary) -> Array:
+## All that the editor holds with unsaved changes that are not only a tool's, and
+## those for which there was no time: [paths, paths].
+func edited_by_person(files: Dictionary) -> Array[Array]:
+	var out: Array[Array] = [[], []]
 	var start := Time.get_ticks_msec()
 	# Before Godot 4.6 each one is compared with its file. That may not take long.
-	return loaded(files).filter(func(path: String) -> bool: return Time.get_ticks_msec() - start < MAX_MSEC * 2 and is_unsaved(path) and not is_only_by_tool(path))
+	for path: String in loaded(files):
+		if Time.get_ticks_msec() - start >= MAX_MSEC * 2:
+			out[1].append(path)
+		elif is_unsaved(path) and not is_only_by_tool(path):
+			out[0].append(path)
+	return out
 
 
 ## Call after a tool, with what by_person() returned before it.
@@ -188,7 +197,9 @@ static func content(value: Variant, depth: int = 0, seen: Dictionary = {}) -> in
 		var parts: Array = [value.get_class(), seen[value][0] if seen.has(value) else -1]
 		seen[value] = [seen[value][0] if seen.has(value) else seen.size(), depth]
 		for property: String in _stored(value):
-			parts.append([property, content(value.get(property), depth + 1, seen)])
+			var one: Variant = value.get(property)
+			if not is_first_value(value, property, one):
+				parts.append([property, content(one, depth + 1, seen)])
 		return hash(parts)
 	if value is Object:
 		return 0
@@ -200,6 +211,30 @@ static func content(value: Variant, depth: int = 0, seen: Dictionary = {}) -> in
 			parts.append([content(key, depth + 1, seen), content(value[key], depth + 1, seen)])
 		return hash(parts)
 	return hash(value)
+
+
+## Is it what the script gives the field? Godot does not write that into the file, so a
+## field that a script got later is no change of the resource.
+static func is_first_value(resource: Resource, property: String, value: Variant) -> bool:
+	var script: Script = resource.get_script()
+	if script == null or property == "script":
+		return false
+	var first: Variant = script.get_property_default_value(property)
+	return typeof(first) == typeof(value) and first == value
+
+
+## Each property by itself: {name: [type, content, is it the first value]}. Only the metadata
+## of one without a script or shader: it has the same properties all the time.
+static func properties(resource: Resource) -> Dictionary:
+	var out := {}
+	if makers(resource).is_empty():
+		for name in resource.get_meta_list():
+			out["metadata/" + name] = [typeof(resource.get_meta(name)), content(resource.get_meta(name), 1), false]
+	else:
+		for property: String in _stored(resource):
+			var value: Variant = resource.get(property)
+			out[property] = [typeof(value), content(value, 1), value == null or is_first_value(resource, property, value) or is_shader_default(resource, property, value)]
+	return out
 
 
 static func _has_file(resource: Resource) -> bool:
@@ -232,7 +267,7 @@ static func _with_parts(value: Variant, out: Dictionary = {}, depth: int = 0) ->
 
 
 ## The scripts and shaders with a file of their own that these are made with.
-static func makers(resource: Resource) -> Array:
+static func makers(resource: Variant) -> Array:
 	var out := {}
 	for one: Resource in _with_parts(resource):
 		var script: Script = one.get_script()
@@ -257,18 +292,87 @@ static func fields_of(maker: Resource) -> int:
 	return hash(out)
 
 
+## The same for a value of a resource. One with a file of its own counts by its path.
+static func makers_in(value: Variant) -> Array:
+	return [] if value is Resource and _has_file(value) else makers(value)
+
+
+## Godot gives a material the value of the shader for each new uniform, and writes it.
+static func is_shader_default(resource: Resource, property: String, value: Variant) -> bool:
+	if not resource is ShaderMaterial or not property.begins_with("shader_parameter/") or (resource as ShaderMaterial).shader == null:
+		return false
+	var first: Variant = RenderingServer.shader_get_parameter_default((resource as ShaderMaterial).shader.get_rid(), property.trim_prefix("shader_parameter/"))
+	return first != null and content(first, 1) == content(value, 1)
+
+
+## The values for a shader that this version of the file has, and that the material in use
+## has otherwise. given: only those that it has as the shader gives them, or not at all.
+static func shader_values_apart(used: Resource, on_disk: Resource, given: bool) -> Array:
+	if not used is ShaderMaterial or not on_disk is ShaderMaterial:
+		return []
+	return Array(_stored(on_disk)).filter(func(property: String) -> bool:
+		if not property.begins_with("shader_parameter/"):
+			return false
+		var there: Variant = on_disk.get(property)
+		var here: Variant = used.get(property)
+		return there != null and content(there, 1) != content(here, 1) and (not given or here == null or is_shader_default(used, property, here)))
+
+
+## The values that a material keeps while its shader does not compile, as in properties().
+static func hidden_values(used: Resource, names: Array) -> Dictionary:
+	var out := {}
+	for field: String in names:
+		var value: Variant = (used as ShaderMaterial).get_shader_parameter(field.trim_prefix("shader_parameter/")) if used is ShaderMaterial and field.begins_with("shader_parameter/") else null
+		if value != null:
+			out[field] = [typeof(value), content(value, 1), false]
+	return out
+
+
+## Without a window Godot does not compile shaders, and keeps the values.
+static func is_broken_shader(maker: Resource) -> bool:
+	return DisplayServer.get_name() != "headless" and maker is Shader and not maker is VisualShader and maker.get_shader_uniform_list().is_empty() and not shader_compiles(maker.code, maker.resource_path)
+
+
+## Godot has no call for it. One parameter more is in the list only when all of the
+## code compiles.
+static func shader_compiles(code: String, path := "") -> bool:
+	var probe := Shader.new()
+	var extra := "mcp_compiles"
+	while code.contains(extra):
+		extra += "_"
+	if path.begins_with("res://"):
+		# The probe has no folder where "near.gdshaderinc" could be.
+		code = RegEx.create_from_string("(?m)^(\\s*#\\s*include\\s*\")(?!\\w+://|/)").sub(code, "$1" + path.get_base_dir().trim_suffix("/") + "/", true).replace("\"res:/", "\"res://").replace("res:///", "res://")
+	probe.code = code + "\nuniform float %s;\n" % extra
+	return probe.get_shader_uniform_list().any(func(info: Dictionary) -> bool: return info["name"] == extra)
+
+
+## What the text of a script or shader is, here and in its file, as a number.
+static func text_of(maker: Resource) -> int:
+	return hash([maker.source_code if maker is GDScript else maker.code if maker is Shader else "", FileAccess.get_md5(maker.resource_path)])
+
+
+## The heads and the property names of a text resource. Strings are matched as well, so that
+## no line inside of one is taken for a property.
+const _PARTS := "(?m)^\\[(\\w+)( [^\\n]*)?\\]\\s*$|\"[^\"\\\\]*+(?:\\\\[\\s\\S][^\"\\\\]*+)*+\"|^([^\\s\\[\\]{}\"=][^\"=\\n]*?)[ \\t]*="
+
+
 ## Was the resource, which was just read from this file, made with all that the file
-## says? Not when a line has a name that its script or shader does not know (yet), or
-## when the editor has not read the newest text of these.
-static func has_all_of(path: String, resource: Resource) -> bool:
+## says? {} or {scripts: those whose newest text the editor has not read, names: of
+## lines that nothing takes, because the script, shader or type has no such property}
+static func missing_of(path: String, resource: Resource) -> Dictionary:
+	var out := {}
+	var old: Array = []
 	for maker: Resource in makers(resource):
 		if not (maker is GDScript or (maker is Shader and not maker is VisualShader)) or not FileAccess.file_exists(maker.resource_path):
 			continue
 		var now: String = maker.source_code if maker is GDScript else maker.code
 		if now.replace("\r\n", "\n") != FileAccess.get_file_as_string(maker.resource_path).replace("\r\n", "\n"):
-			return false
-	if path.get_extension().to_lower() != "tres":
-		return true  # that is no text
+			old.append(maker.resource_path)
+	if not old.is_empty():
+		out["scripts"] = old
+	if not path.get_extension().to_lower() in ["tres", "tscn"]:
+		return out  # that is no text
 	var known := {}
 	for one: Resource in _with_parts(resource):
 		var names := {}
@@ -276,24 +380,55 @@ static func has_all_of(path: String, resource: Resource) -> bool:
 			names[info["name"]] = true
 		known["" if one == resource else one.resource_scene_unique_id] = names
 	var names: Variant = null
-	# Strings are matched as well, so that no line inside of one is taken for a property.
-	for found in RegEx.create_from_string("(?m)^\\[(\\w+)( [^\\n]*)?\\]\\s*$|\"[^\"\\\\]*+(?:\\\\[\\s\\S][^\"\\\\]*+)*+\"|^([^\\s\\[\\]{}\"=][^\"=\\n]*?) = ").search_all(FileAccess.get_file_as_string(path)):
+	var unknown: Array = []
+	for found in RegEx.create_from_string(_PARTS).search_all(FileAccess.get_file_as_string(path)):
 		if not found.get_string(1).is_empty():
-			var id := RegEx.create_from_string(" id=\"([^\"]*)\"").search(found.get_string(2))
+			var id := RegEx.create_from_string("\\sid\\s*=\\s*\"([^\"]*)\"").search(found.get_string(2))
 			# A part that nothing uses is not there. Then the name of what used it is missed.
 			names = known.get("") if found.get_string(1) == "resource" else known.get(id.get_string(1)) if found.get_string(1) == "sub_resource" and id != null else null
-		elif names != null and not found.get_string(3).is_empty() and not names.has(found.get_string(3)):
-			return false
-	return true
+		elif names != null and not found.get_string(3).is_empty() and not names.has(found.get_string(3)) and not found.get_string(3) in unknown:
+			unknown.append(found.get_string(3))
+	if not unknown.is_empty():
+		out["names"] = unknown
+	return out
+
+
+## The shader files of the materials in this file that have one of these values.
+static func shaders_with(path: String, fields: Array) -> Array:
+	var files := {}  # id -> path
+	var out := {}
+	var shader := ""
+	var has_one := false
+	var text := FileAccess.get_file_as_string(path)
+	for found in RegEx.create_from_string(_PARTS).search_all(text):
+		if not found.get_string(1).is_empty():
+			if has_one and not shader.is_empty():
+				out[shader] = true
+			shader = ""
+			has_one = false
+			var about := {}
+			for one in RegEx.create_from_string("\\s(id|uid|path)\\s*=\\s*\"([^\"]*)\"").search_all(found.get_string(2)):
+				about[one.get_string(1)] = one.get_string(2)
+			if found.get_string(1) == "ext_resource":
+				files[about.get("id", "")] = KeptReferences.target_of("%s::::%s" % [about["uid"], about.get("path", "")] if about.has("uid") else about.get("path", ""))
+		elif found.get_string(3) == "shader":
+			var id := RegEx.create_from_string("^\\s*ExtResource\\(\\s*\"([^\"]*)\"").search(text.substr(found.get_end(), 200))
+			shader = files.get(id.get_string(1), "") if id != null else ""
+		elif found.get_string(3) in fields:
+			has_one = true
+	if has_one and not shader.is_empty():
+		out[shader] = true
+	return out.keys()
 
 
 ## Godot does not write the resource with the next scene then. Only for one that
-## nobody has changed: Godot marks those with built-in parts when it reads them.
-static func take_marks_off(resource: Resource) -> void:
+## nobody has changed, as Godot marks those with built-in parts when it reads them, or
+## (always) for one whose file was chosen, although the editor cannot take that over.
+static func take_marks_off(resource: Resource, always: bool = false) -> void:
 	if EditorInterface.has_method("set_object_edited"):
 		for one: Resource in _with_parts(resource):
 			EditorInterface.call("set_object_edited", one, false)
-	elif has_parts(resource):
+	elif always or has_parts(resource):
 		# Before Godot 4.6 only saving does that. It can be to another place.
 		var copy := EditorInterface.get_editor_paths().get_cache_dir().path_join("mcp_%d.tres" % OS.get_process_id())
 		ResourceSaver.save(resource, copy)

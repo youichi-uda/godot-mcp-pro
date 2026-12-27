@@ -174,16 +174,21 @@ func _guard_own_node(node: Node, root: Node) -> Dictionary:
 ## on; `object` is what holds it and `set` how it is written. A resource that
 ## several nodes use is there once for every node it is read from, also where the
 ## path leads nowhere now ("target" is null): it may where this scene is used.
-func _node_paths(root: Node) -> Array[Dictionary]:
+## deleted: also the fields that hold a node itself, and not what this branch has.
+func _node_paths(root: Node, deleted: Node = null) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	var seen := {}
 	var pictures := {}  # the resources that were looked through
 	# With Editable Children also the nodes of an instance are saved here.
 	var holders: Array = [root] + root.find_children("*", "", true, false).filter(is_saved_with_scene)
+	if deleted != null:
+		holders = holders.filter(func(node: Node) -> bool: return not _is_inside(node, deleted))
 	# An AnimationTree has the animations of its AnimationPlayer: the player first,
 	# wherever it stands.
 	for holder: Node in holders.filter(func(node: Node) -> bool: return not node is AnimationTree) + holders.filter(func(node: Node) -> bool: return node is AnimationTree):
 		for info: Dictionary in holder.get_property_list():
+			if info["type"] < TYPE_NODE_PATH:
+				continue  # most of them: numbers, texts, vectors
 			if info["type"] in [TYPE_NODE_PATH, TYPE_ARRAY, TYPE_DICTIONARY] and info["usage"] & PROPERTY_USAGE_STORAGE:
 				var inside := _paths_in(holder.get(info["name"]))
 				var start: Node = holder
@@ -191,6 +196,11 @@ func _node_paths(root: Node) -> Array[Dictionary]:
 					start = holder.get_node_or_null((holder as AnimationMixer).root_node)  # it names a track
 				for i: int in inside.size():
 					out.append({"holder": holder, "what": info["name"], "path": inside[i], "start": start, "object": holder, "set": "property", "at": i})
+			if deleted != null and info["type"] in [TYPE_OBJECT, TYPE_ARRAY, TYPE_DICTIONARY] and info["usage"] & PROPERTY_USAGE_STORAGE:
+				var held := {}
+				_nodes_in(holder.get(info["name"]), info["name"], root, held)
+				for where: String in held:
+					out.append({"holder": holder, "what": where, "path": str(holder.get_path_to(held[where])), "start": holder, "object": holder, "set": "node"})
 			if info["type"] in [TYPE_OBJECT, TYPE_ARRAY, TYPE_DICTIONARY] and info["usage"] & PROPERTY_USAGE_STORAGE:
 				var textures := {}
 				_viewport_textures(holder.get(info["name"]), info["name"], root, pictures, textures)
@@ -203,7 +213,11 @@ func _node_paths(root: Node) -> Array[Dictionary]:
 					out.append({"holder": holder, "what": textures[texture], "path": str(texture.viewport_path), "start": from, "object": texture, "set": "viewport"})
 		if holder is AnimationMixer:
 			var start := (holder as AnimationMixer).get_node_or_null((holder as AnimationMixer).root_node)
-			for animation_name: String in holder.get_animation_list():
+			var player := (holder as AnimationTree).get_node_or_null((holder as AnimationTree).anim_player) if holder is AnimationTree else null
+			var names: PackedStringArray = holder.get_animation_list()
+			if deleted != null and player != null and _is_inside(player, deleted):
+				names = []  # they go with the player
+			for animation_name: String in names:
 				var animation: Animation = holder.get_animation(animation_name)
 				if seen.has([animation, start]):
 					continue  # an AnimationTree has those of its AnimationPlayer
@@ -226,6 +240,24 @@ func _node_paths(root: Node) -> Array[Dictionary]:
 	return out.filter(func(entry: Dictionary) -> bool:
 		# An AnimationTree plays the animations of its AnimationPlayer.
 		return entry["target"] != null or not (entry["set"] == "property" or (entry["set"] == "track" and entry["holder"] is AnimationTree and not (entry["holder"] as AnimationTree).anim_player.is_empty())))
+
+
+## The nodes of the scene that a field holds: itself, in a list or in a dictionary.
+## {where: node}
+func _nodes_in(value: Variant, where: String, root: Node, out: Dictionary) -> void:
+	match typeof(value):
+		TYPE_ARRAY:
+			for i: int in value.size():
+				_nodes_in(value[i], "%s[%d]" % [where, i], root, out)
+		TYPE_DICTIONARY:
+			var number := 0
+			for key: Variant in value:
+				number += 1
+				_nodes_in(key, "%s, key %d" % [where, number], root, out)
+				_nodes_in(value[key], "%s[%s]" % [where, key], root, out)
+		TYPE_OBJECT:
+			if is_instance_valid(value) and value is Node and _is_inside(value, root):
+				out[where] = value
 
 
 ## The ViewportTextures in a value: itself, in a list, in a material or in what
@@ -545,18 +577,68 @@ func _delete_node(params: Dictionary) -> Dictionary:
 	var node_name := str(node.name)
 	var index := node.get_index()
 	var owned := _owned_by_scene(node, root)
+	var paths := _node_paths(root, node)
+	var cut := _connections_across(node, root)
 
 	var undo_redo := get_undo_redo()
 	undo_redo.create_action("MCP: Delete %s" % node_name)
 	undo_redo.add_do_method(parent, "remove_child", node)
 	undo_redo.add_undo_method(parent, "add_child", node)
 	undo_redo.add_undo_method(parent, "move_child", node, index)
+	if node is Control:
+		undo_redo.add_undo_property(node, "visible", node.visible)  # a TabContainer hides what is added
 	for one in owned:
 		undo_redo.add_undo_method(one, "set_owner", one.owner)
 	undo_redo.add_undo_reference(node)
 	undo_redo.commit_action()
 
-	return success({"deleted": node_name})
+	var payload := {"deleted": node_name}
+	var lost := paths.filter(func(entry: Dictionary) -> bool:
+		return entry["target"] != null and (_is_inside(entry["start"], node) or _follow(entry["start"], entry["path"]) != entry["target"]))
+	var told: PackedStringArray = []
+	if not lost.is_empty():
+		payload["lost_paths"] = lost.slice(0, MOST_NAMED).map(func(entry: Dictionary) -> Dictionary:
+			var one := {"node": str(root.get_path_to(entry["holder"])), "where": entry["what"], "path": entry["path"]}
+			if not _is_part_of_scene(entry["object"], root):
+				one["file"] = (entry["object"] as Resource).resource_path
+			return one)
+		payload["lost_paths_count"] = lost.size()
+		told.append("%d fields or paths of other nodes led to what was deleted and lead nowhere now (a field that held a node is saved empty), see lost_paths%s." % [lost.size(), _how_many_named(lost)])
+	if not cut.is_empty():
+		payload["lost_connections"] = cut.slice(0, MOST_NAMED)
+		payload["lost_connections_count"] = cut.size()
+		told.append("%d signal connections with other nodes are gone, see lost_connections%s." % [cut.size(), _how_many_named(cut)])
+	if not told.is_empty():
+		payload["warning"] = " ".join(told) + " Set them anew where they are needed, or undo: that brings all of it back."
+		payload["note"] = "Paths in scripts ($Name, get_node) were not looked at."
+	return success(payload)
+
+
+## An answer with hundreds of names helps nobody.
+const MOST_NAMED := 20
+
+
+func _how_many_named(all: Array) -> String:
+	return "" if all.size() <= MOST_NAMED else " (the first %d; %d more are not listed)" % [MOST_NAMED, all.size() - MOST_NAMED]
+
+
+## The saved connections between this branch and the rest of the scene, in both
+## directions: [{from, signal, to, method}].
+func _connections_across(branch: Node, root: Node) -> Array:
+	var out: Array = []
+	for node: Node in [branch] + branch.find_children("*", "", true, false):
+		var all: Array = node.get_incoming_connections()
+		for info: Dictionary in node.get_signal_list():
+			all.append_array(node.get_signal_connection_list(info["name"]))
+		for connection: Dictionary in all:
+			if not connection["flags"] & CONNECT_PERSIST:
+				continue
+			var from := (connection["signal"] as Signal).get_object() as Node
+			var to := (connection["callable"] as Callable).get_object() as Node
+			if from == null or to == null or not (_is_inside(from, root) and _is_inside(to, root)) or _is_inside(from, branch) == _is_inside(to, branch):
+				continue
+			out.append({"from": str(root.get_path_to(from)), "signal": str((connection["signal"] as Signal).get_name()), "to": str(root.get_path_to(to)), "method": str((connection["callable"] as Callable).get_method())})
+	return out
 
 
 func _duplicate_node(params: Dictionary) -> Dictionary:
@@ -595,7 +677,12 @@ func _duplicate_node(params: Dictionary) -> Dictionary:
 	if not blocked.is_empty():
 		return blocked
 
-	var dup := node.duplicate()
+	# As Godot's Scene dock copies: an instance in the copy knows what its scene says.
+	# Without that, all of it is saved as a change made here, and what is changed in
+	# that scene later does not reach the copy. ClassDB does not have this flag; its bit
+	# moved when Godot 4.6 put another one in its place.
+	var from_editor := 32 if ClassDB.class_has_integer_constant("Node", "DUPLICATE_INTERNAL_STATE") else 16
+	var dup := node.duplicate(DUPLICATE_SIGNALS | DUPLICATE_GROUPS | DUPLICATE_SCRIPTS | DUPLICATE_USE_INSTANTIATION | from_editor)
 	dup.name = new_name
 	var copies: Array[Node] = [dup]
 	_collect_copies(node, dup, copies)
@@ -608,6 +695,7 @@ func _duplicate_node(params: Dictionary) -> Dictionary:
 	undo_redo.add_do_reference(dup)
 	undo_redo.add_undo_method(parent, "remove_child", dup)
 	undo_redo.commit_action()
+	_copy_groups_inside(node, dup, root)
 
 	return success({
 		"original": str(root.get_path_to(node)),
@@ -625,6 +713,27 @@ func _collect_copies(node: Node, copy: Node, out: Array[Node]) -> void:
 		var twin := copy.get_node_or_null(node.get_path_to(original))
 		if twin != null:
 			out.append(twin)
+
+
+## Godot copies the values of the nodes inside an instance, but not the groups that
+## they were given in this scene.
+func _copy_groups_inside(node: Node, copy: Node, root: Node) -> void:
+	var twins := {}  # path of the original: its copy
+	for original in node.find_children("*", "", true, false):
+		var twin := copy.get_node_or_null(node.get_path_to(original))
+		if twin != null and original.get_groups().any(func(group: StringName) -> bool: return not str(group).begins_with("_") and not twin.is_in_group(group)):
+			twins[str(root.get_path_to(original))] = twin
+	if twins.is_empty():
+		return
+	# Which of them are saved, and not only there because a script runs in the editor?
+	var packed := PackedScene.new()
+	packed.pack(root)
+	var state := packed.get_state()
+	for i: int in state.get_node_count():
+		var twin: Node = twins.get(str(state.get_node_path(i)).trim_prefix("./"))
+		if twin != null:
+			for group: String in state.get_node_groups(i):
+				twin.add_to_group(group, true)
 
 
 func _move_node(params: Dictionary) -> Dictionary:
@@ -683,8 +792,9 @@ func _move_node(params: Dictionary) -> Dictionary:
 	undo_redo.add_undo_method(old_parent, "add_child", node)
 	undo_redo.add_undo_method(old_parent, "move_child", node, index)
 	undo_redo.add_undo_property(node, "name", old_name)
-	# A container has put it somewhere else by then.
-	for property: String in LAYOUT:
+	# A container has put it somewhere else by then, without its rotation and scale, and
+	# a TabContainer has hidden it.
+	for property: String in LAYOUT + ["rotation", "scale", "visible"]:
 		if before.has(property):
 			undo_redo.add_undo_property(node, property, before[property]["value"])
 	for one in owned:
@@ -1428,10 +1538,11 @@ func _set_node_groups(params: Dictionary) -> Dictionary:
 		if g not in current_groups:
 			added.append(g)
 
-	for group: String in _groups_from_scene(node, root):
-		if group in removed:
-			return error_conflict("The group '%s' of '%s' comes from the instanced scene. It cannot be removed here: it would be back when this scene is opened. Nothing was changed." % [group, root.get_path_to(node)], {
-				"suggestion": "Keep '%s' in groups, or remove it in the scene where the node comes from." % group,
+	var from_scenes := {} if removed.is_empty() else _groups_from_scenes(node, root)
+	for group: String in removed:
+		if from_scenes.has(group):
+			return error_conflict("The group '%s' of '%s' comes from the scene '%s'. It cannot be removed here: it would be back when this scene is opened. Nothing was changed." % [group, root.get_path_to(node), from_scenes[group]], {
+				"suggestion": "Keep '%s' in groups, or open '%s' and remove it there." % [group, from_scenes[group]],
 			})
 
 	if not added.is_empty() or not removed.is_empty():
@@ -1454,20 +1565,30 @@ func _set_node_groups(params: Dictionary) -> Dictionary:
 	})
 
 
-## Groups that a node of an instanced scene has in that scene.
-func _groups_from_scene(node: Node, root: Node) -> PackedStringArray:
-	var instance := node if not node.scene_file_path.is_empty() else node.owner
-	if node == root or instance == null or instance == root:
-		return []
-	var packed := load(instance.scene_file_path) as PackedScene
-	if packed == null:
-		return []
-	var path := str(instance.get_path_to(node))
-	var state := packed.get_state()
-	for i in state.get_node_count():
-		if str(state.get_node_path(i)).trim_prefix("./") == path:
-			return state.get_node_groups(i)
-	return []
+## The groups that a node has from other scenes: from the one that it is an instance
+## or a part of, and from all that this one or the open scene inherits. {group: scene}
+func _groups_from_scenes(node: Node, root: Node) -> Dictionary:
+	var out := {}
+	var around := node
+	while around != null:
+		var packed: PackedScene = null
+		if ResourceLoader.exists(around.scene_file_path):
+			packed = load(around.scene_file_path) as PackedScene
+		elif around == root:
+			packed = PackedScene.new()  # a new scene has no file yet, but it can inherit
+			packed.pack(root)
+		if around == root and packed != null:  # what the open scene itself has does not count
+			packed = packed.get_state().get_node_instance(0) if packed.get_state().get_node_count() > 0 else null
+		var path := str(around.get_path_to(node))
+		while packed != null:
+			var state := packed.get_state()
+			for i: int in state.get_node_count():
+				if str(state.get_node_path(i)).trim_prefix("./") == path:
+					for group: String in state.get_node_groups(i):
+						out[group] = packed.resource_path
+			packed = state.get_node_instance(0) if state.get_node_count() > 0 else null
+		around = around.owner if around != root else null
+	return out
 
 
 func _find_nodes_in_group(params: Dictionary) -> Dictionary:

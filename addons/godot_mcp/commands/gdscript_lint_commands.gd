@@ -16,6 +16,8 @@ extends "res://addons/godot_mcp/commands/base_command.gd"
 ##
 ## validate_script stays the quick yes/no compile check of a file on disk.
 
+const ScriptCommands := preload("res://addons/godot_mcp/commands/script_commands.gd")
+
 const _LSP_DEFAULT_PORT := 6005
 const _MAX_LINE_LENGTH := 100
 
@@ -95,6 +97,7 @@ func _lint_gdscript(params: Dictionary) -> Dictionary:
 		return error_invalid_params("apply_fixes writes the file at path; it cannot be combined with code. Use the returned fixed_content instead.")
 
 	var code := ""
+	var editor_has_other_text := false
 	if has_code:
 		code = str(params["code"])
 	else:
@@ -109,6 +112,8 @@ func _lint_gdscript(params: Dictionary) -> Dictionary:
 			return error_internal("Cannot read %s: %s" % [path, error_string(FileAccess.get_open_error())])
 		code = f.get_as_text()
 		f.close()
+		# Before Godot 4.7 nobody can say whether that is typing or an older state of the file.
+		editor_has_other_text = buffer is String and (buffer as String).replace("\r\n", "\n") != code.replace("\r\n", "\n")
 
 	var target_path := path if not path.is_empty() else "res://__mcp_lint__.gd"
 	var indent_cfg := _indent_setting(params, target_path)
@@ -133,6 +138,9 @@ func _lint_gdscript(params: Dictionary) -> Dictionary:
 	out["valid"] = analysis.get("valid", null)
 	out["errors"] = errors
 	out["warnings"] = warnings
+	if editor_has_other_text:
+		out["editor_has_other_text"] = true
+		out["note"] = ("%s " % out["note"] if out.has("note") else "") + "The file was checked. The script editor shows another text: changes that are not saved, or an older state of the file. To check that one, save it, or pass it as code."
 
 	# 2. Style.
 	var style := _style_issues(code, indent_cfg)
@@ -166,6 +174,9 @@ func _lint_gdscript(params: Dictionary) -> Dictionary:
 		if out.get("fixed_content_valid", true) == false and out["valid"] != false:
 			out["applied"] = false
 			out["apply_refused"] = "The fixed text would not parse while the original does, so nothing was written. This is a bug in lint_gdscript; please report it with the file."
+		elif read_text_checked(path, "a script").has("error"):
+			out["applied"] = false
+			out["apply_refused"] = "The file is not UTF-8 text: writing it would destroy some of its letters, so nothing was written. Save it as UTF-8 in a text editor, then call again."
 		else:
 			var guard := guard_text_resource_write(path, false)
 			if guard.is_empty():
@@ -176,11 +187,14 @@ func _lint_gdscript(params: Dictionary) -> Dictionary:
 			if written.has("error"):
 				return written
 			out["applied"] = true
+			if is_same(ScriptCommands.known_text(params, path), code):
+				ScriptCommands.remember_text(params, path, fixed_text)
 			if await files_settled(true):
-				EditorInterface.get_resource_filesystem().update_file(path)
-			var script: Resource = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
-			if script is GDScript:
-				(script as GDScript).reload(true)
+				take_in_file(path)
+			var script := ResourceLoader.load(path) as GDScript
+			# Another program may have written it again meanwhile.
+			if script != null and FileAccess.get_file_as_string(path) == fixed_text:
+				ScriptRefresh.read({script: fixed_text}, open_scene_roots(), true)
 	elif apply_fixes:
 		out["applied"] = false
 
@@ -197,14 +211,17 @@ func _write_fixed(path: String, expected_before: String, text: String) -> Dictio
 	f.close()
 	if now != expected_before:
 		return error_conflict("%s changed while it was being checked; run lint_gdscript again." % path)
+	# Reading takes the byte order mark away.
+	var mark := char(0xFEFF) if FileAccess.get_file_as_bytes(path).slice(0, 3) == PackedByteArray([0xEF, 0xBB, 0xBF]) else ""
 	f = FileAccess.open(path, FileAccess.WRITE)
 	if f == null:
 		return error_internal("Cannot write %s: %s" % [path, error_string(FileAccess.get_open_error())])
-	f.store_string(text)
+	f.store_string(mark + text)
 	f.close()
 	var verify := verify_text_write(path, text, "lint_gdscript")
 	if not verify.is_empty():
 		return verify
+	_last_written[normalize_project_path(path)] = FileAccess.get_sha256(path)
 	return success({})
 
 

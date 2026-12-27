@@ -6,7 +6,7 @@
 
 ## ¿Qué es Godot MCP Pro?
 
-Tienes acceso a 209 herramientas MCP que se conectan directamente al editor de Godot 4. Puedes crear escenas, escribir scripts, simular entrada del jugador, inspeccionar juegos en ejecución y más — todo sin que el usuario salga de esta conversación. Cada cambio pasa por el sistema UndoRedo de Godot, así que el usuario siempre puede hacer Ctrl+Z.
+Tienes acceso a 209 herramientas MCP que se conectan directamente al editor de Godot 4. Puedes crear escenas, escribir scripts, simular entrada del jugador, inspeccionar juegos en ejecución y más — todo sin que el usuario salga de esta conversación. La mayoría de los cambios en la escena abierta pasan por el sistema UndoRedo de Godot, así que el usuario puede deshacerlos con Ctrl+Z. Lo que una herramienta escribe directamente en un archivo (scripts, shaders, `edit_resource`, buses de audio, ajustes del proyecto) no está en Ctrl+Z: `checkpoint_restore` lo restaura.
 
 ## Flujos de Trabajo Esenciales
 
@@ -196,6 +196,7 @@ Después de crear o modificar scripts significativamente, usa `reload_project` p
 - Usa **duraciones cortas** (0.3–0.5 segundos) para movimiento preciso
 - Duraciones largas (1+ segundo) causan overshooting
 - Para pruebas de gameplay, prefiere `simulate_action` sobre `simulate_key` cuando haya acciones del InputMap definidas
+- Para escribir en un campo, haz clic en él (`simulate_mouse_click`) y usa `simulate_key` con `text: "Hola"`: cualquier idioma, un salto de línea es Enter. La respuesta (`focus`) dice qué control tenía el foco y su texto antes y después; compáralos
 
 ### Mantener una entrada
 - `simulate_key` con `duration` mantiene la tecla esos segundos

@@ -1,3 +1,4 @@
+import { randomUUID } from "crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { GodotConnection } from "../godot-connection.js";
@@ -7,16 +8,19 @@ export function registerScriptTools(
   server: McpServer,
   godot: GodotConnection
 ): void {
+  // The tools are registered once for each AI client. Godot notes what each one has read,
+  // so that a whole new text does not undo a change that its writer has not seen.
+  const reader = randomUUID();
 
   server.tool(
     "read_script",
-    "Read the full content of a GDScript file",
+    "Read the full content of a GDScript or C# file. editor_has_other_text: true when the script editor shows another text than the file (changes that are not saved, or an older state).",
     {
       path: z.string().describe("Path to the script (e.g. 'res://scripts/player.gd')"),
     },
     async (params) => {
       try {
-        const result = await godot.sendCommand("read_script", params);
+        const result = await godot.sendCommand("read_script", { ...params, reader });
         return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
@@ -36,7 +40,7 @@ export function registerScriptTools(
     },
     async (params) => {
       try {
-        const result = await godot.sendCommand("create_script", params);
+        const result = await godot.sendCommand("create_script", { ...params, reader });
         return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
@@ -46,7 +50,7 @@ export function registerScriptTools(
 
   server.tool(
     "edit_script",
-    "Edit a script using search-and-replace, full content replacement, line insertion, or 1-based inclusive line-range replacement: one of them per call. When one of several replacements does not match, nothing is written. Restricted to .gd/.cs paths. Refuses to write a script that is currently open in Godot's script editor unless force=true is set. On Godot 4.7+, a forced edit of an open script reloads the editor buffer from disk and reports editor_buffer_reloaded (false + editor_buffer_warning when the buffer had unsaved edits Godot kept). Indentation is never adjusted, so supply it matching the file; line ends follow the file. With start_line/end_line the response shows the replaced_lines: compare them with the ones you meant. For .gd the response reports valid_after_edit, parse_errors if the edit broke the file, and indentation_warning if the new content's indent style differs from the file's. A .cs edit is not compiled (that takes seconds): run validate_script or build_csharp afterwards.",
+    "Edit a script using search-and-replace, full content replacement, line insertion, or 1-based inclusive line-range replacement: one of them per call. When one of several replacements does not match, nothing is written. Restricted to .gd/.cs paths. Refuses to write a script that is currently open in Godot's script editor unless force=true is set. A full replacement is refused when the file was changed since you read it and your text would undo that change: read it again, or pass force=true. On Godot 4.7+, a forced edit of an open script reloads the editor buffer from disk and reports editor_buffer_reloaded (false + editor_buffer_warning when the buffer had unsaved edits Godot kept). Indentation is never adjusted, so supply it matching the file; line ends follow the file. With start_line/end_line the response shows the replaced_lines: compare them with the ones you meant. For .gd the response reports valid_after_edit, parse_errors if the edit broke the file, and indentation_warning if the new content's indent style differs from the file's. A .cs edit is not compiled (that takes seconds): run validate_script or build_csharp afterwards.",
     {
       path: z.string().describe("Path to the script to edit. Must be a .gd or .cs file."),
       replacements: z
@@ -65,11 +69,11 @@ export function registerScriptTools(
       text: z.string().optional().describe("Text to insert (used with insert_at_line)"),
       start_line: z.number().optional().describe("1-based inclusive starting line for range replacement (used with content)"),
       end_line: z.number().optional().describe("1-based inclusive ending line for range replacement (defaults to start_line)"),
-      force: z.boolean().optional().describe("Override the open-script-editor guard and write anyway."),
+      force: z.boolean().optional().describe("Write even when the script is open in the script editor, or was changed since you read it."),
     },
     async (params) => {
       try {
-        const result = await godot.sendCommand("edit_script", params);
+        const result = await godot.sendCommand("edit_script", { ...params, reader });
         return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
@@ -115,7 +119,7 @@ export function registerScriptTools(
 
   server.tool(
     "validate_script",
-    "Quick compile check of a script file on disk: valid: true/false, plus parse_errors with the real parser message on failure. Errors only, no warnings. For a .cs file it builds the C# project (build_csharp) and returns this file's compiler errors (valid; errors_in_other_files counts the rest). Rarely returns valid: null with indeterminate: true, when Godot skipped the compile because live instances hold the script — that means undetermined, NOT broken.",
+    "Quick compile check of a script file on disk: valid: true/false, plus parse_errors with the real parser message on failure. Errors only, no warnings. For a .cs file it builds the C# project (build_csharp) and returns this file's compiler errors (valid; errors_in_other_files counts the rest; valid: null when the build stopped before the compiler ran, e.g. at the packages). Rarely returns valid: null with indeterminate: true, when Godot skipped the compile because live instances hold the script — that means undetermined, NOT broken.",
     {
       path: z.string().describe("Path to the script to validate (e.g. 'res://scripts/player.gd')"),
     },

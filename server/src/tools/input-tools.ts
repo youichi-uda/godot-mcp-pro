@@ -10,15 +10,23 @@ import { coerceNumber } from "../utils/zod-coerce.js";
  * because it may first wait for its turn behind other input.
  */
 export function sequenceTimeoutMs(params: {
-  events: Array<{ type: string; frames?: number }>;
+  events: Array<{ type: string; frames?: number; text?: string }>;
   frame_delay?: number;
 }): number {
   const delay = params.frame_delay ?? 1;
   let frames = 0;
   if (delay > 0) {
-    for (const e of params.events) frames += delay + (e.type === "wait" ? Math.max(e.frames ?? 30, 0) : 0);
+    for (const e of params.events) frames += delay * (e.type === "text" ? [...(e.text ?? "")].length * 2 : 1) + (e.type === "wait" ? Math.max(e.frames ?? 30, 0) : 0);
   }
   return (Math.min(30 + frames / 10, 600) + 30) * 1000;
+}
+
+type KeyAnswer = { hold_supported?: boolean; event?: { meta?: boolean } };
+
+/** An add-on before 1.32 does not know Cmd, and presses the key alone. */
+function withoutCmd(meta: boolean | undefined, known: unknown): { note?: string } {
+  if (!meta || known === true) return {};
+  return { note: "The key was sent without Cmd: the add-on in this project is older than the server. Update the add-on, then start Godot again." };
 }
 
 export function registerInputTools(
@@ -27,17 +35,32 @@ export function registerInputTools(
 ): void {
   server.tool(
     "simulate_key",
-    "Simulate a keyboard key press or release in the running game. Use `duration` to hold a key for a set time (auto-releases after). Without duration: keys are NOT auto-released — you must explicitly call with pressed=false to release them. Events carry the device id of real keyboard input (InputEvent.DEVICE_ID_KEYBOARD = 16 on Godot 4.7+, 0 before), so game code that checks event.device treats them as keyboard.",
+    "Simulate a keyboard key press or release in the running game, or type a text with `text`: for a field, click into it first; the answer (focus) names each control that had the focus while the keys were sent, with its text before and after. It does not say whether a control took them: compare the texts, and look at the game when they do not tell. For one key use `keycode`. Use `duration` to hold a key for a set time (auto-releases after). Without duration: keys are NOT auto-released — you must explicitly call with pressed=false to release them. Events carry the device id of real keyboard input (InputEvent.DEVICE_ID_KEYBOARD = 16 on Godot 4.7+, 0 before), so game code that checks event.device treats them as keyboard.",
     {
-      keycode: z.string().describe("Key constant (e.g. 'KEY_SPACE', 'KEY_W', 'KEY_ESCAPE')"),
+      keycode: z.string().optional().describe("Key constant (e.g. 'KEY_SPACE', 'KEY_W', 'KEY_ESCAPE'). Required unless text is given"),
+      text: z.string().optional().describe("Text to type, instead of keycode: any language, up to 500 characters, a line break is Enter. Presses and releases by itself, and answers with what had the focus, and its text before and after"),
       pressed: z.boolean().optional().describe("true for press, false for release (default: true)"),
       duration: coerceNumber().optional().describe("Hold duration in seconds, more than 0 (e.g. 1.5). Key is pressed, held for this duration, then auto-released. Cannot be used with pressed=false."),
       shift: z.boolean().optional().describe("Shift modifier (default: false)"),
       ctrl: z.boolean().optional().describe("Ctrl modifier (default: false)"),
       alt: z.boolean().optional().describe("Alt modifier (default: false)"),
+      meta: z.boolean().optional().describe("Meta/Cmd modifier (default: false)"),
     },
     async (params) => {
       try {
+        // Some models fill in every parameter: an empty text next to a keycode is none.
+        if (params.keycode && params.text === "") delete params.text;
+        if (params.text !== undefined) {
+          // An add-on before 1.31 would press the key and leave it down.
+          if (params.keycode) throw new Error("Nothing was sent: give either a keycode (one key) or a text, not both");
+          if (params.duration !== undefined) throw new Error("Nothing was sent: a text is pressed and released by itself, so it takes no duration");
+          const typed = await godot.sendCommand("simulate_key", params, sequenceTimeoutMs({ events: [{ type: "text", text: params.text }] })).catch((e: Error) => {
+            // Before 1.31 a keycode was required.
+            if (/missing required parameter: keycode/i.test(e.message)) throw new Error("Nothing was sent: the add-on in this project is older than the server and cannot type a text. Update the add-on, then start Godot again.");
+            throw e;
+          });
+          return { content: [{ type: "text", text: JSON.stringify(typed) }] };
+        }
         if (params.duration !== undefined) {
           if (!(params.duration > 0)) throw new Error(`Nothing was sent: duration must be more than 0 seconds, not ${params.duration}`);
           if (params.pressed === false) throw new Error("Nothing was sent: duration holds a key down, so it cannot be used with pressed: false");
@@ -51,19 +74,20 @@ export function registerInputTools(
             "simulate_key",
             { ...keyParams, pressed: true, hold_sec: duration },
             (duration + 60) * 1000
-          )) as { hold_supported?: boolean } | undefined;
+          )) as KeyAnswer | undefined;
           // An addon older than v1.17.0 ignores hold_sec: hold here, then release.
           if (!pressResult?.hold_supported) {
             await new Promise(resolve => setTimeout(resolve, duration * 1000));
             await godot.sendCommand("simulate_key", { ...keyParams, pressed: false });
           }
           return { content: [{ type: "text", text: JSON.stringify({
-            event: { keycode: params.keycode, duration, shift: params.shift, ctrl: params.ctrl, alt: params.alt, auto_released: true },
-            sent: true
+            event: { keycode: params.keycode, duration, shift: params.shift, ctrl: params.ctrl, alt: params.alt, meta: params.meta, auto_released: true },
+            sent: true,
+            ...withoutCmd(params.meta, pressResult?.event?.meta),
           }) }] };
         }
-        const result = await godot.sendCommand("simulate_key", params);
-        return { content: [{ type: "text", text: JSON.stringify(result) }] };
+        const result = (await godot.sendCommand("simulate_key", params)) as KeyAnswer;
+        return { content: [{ type: "text", text: JSON.stringify({ ...result, ...withoutCmd(params.meta, result?.event?.meta) }) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }
@@ -139,15 +163,16 @@ export function registerInputTools(
 
   server.tool(
     "simulate_sequence",
-    "Simulate a sequence of input events with optional frame delays between them. Useful for complex input patterns like press W → wait 30 frames → press Space → wait → release all; a pause is an event {type: 'wait', frames: 30}. " +
+    "Simulate a sequence of input events with optional frame delays between them. Useful for complex input patterns like press W → wait 30 frames → press Space → wait → release all; a pause is an event {type: 'wait', frames: 30}, and {type: 'text', text: 'Hello'} types a text into the field that has the focus. " +
       "Returns at once while the game plays the input in the background; pass wait_until_done: true to get the answer after the last event, e.g. before reading the result. " +
       "Frames are drawn frames, not time and not physics ticks: where nothing limits the frame rate to 60 (headless, VSync off, a fast display) the same number of frames is shorter and a character moves less. To hold a key for a time use simulate_key with duration. " +
       "After the sequence, get_game_screenshot and get_game_node_properties show the result.",
     {
       events: z.array(z.object({
-        type: z.string().describe("Event type: 'key', 'mouse_button', 'mouse_motion', 'action', or 'wait' (a pause step; needs frame_delay >= 1)"),
+        type: z.string().describe("Event type: 'key', 'text', 'mouse_button', 'mouse_motion', 'action', or 'wait' (a pause step; needs frame_delay >= 1)"),
         frames: z.number().optional().describe("For 'wait': extra drawn frames to wait before the next event (default 30)"),
         keycode: z.string().optional().describe("For 'key': key constant (e.g. 'KEY_SPACE')"),
+        text: z.string().optional().describe("For 'text': the text to type, up to 500 characters; a line break is Enter. With wait_until_done the answer (focus) names what had the focus, and its text before and after"),
         action: z.string().optional().describe("For 'action': action name"),
         button: z.number().optional().describe("For 'mouse_button': button index"),
         pressed: z.boolean().optional().describe("Press state (default: true)"),
@@ -160,6 +185,7 @@ export function registerInputTools(
         shift: z.boolean().optional(),
         ctrl: z.boolean().optional(),
         alt: z.boolean().optional(),
+        meta: z.boolean().optional().describe("For 'key': Cmd on a Mac"),
         strength: z.number().optional(),
         double_click: z.boolean().optional(),
       })).describe("Array of input events to send"),
@@ -172,11 +198,13 @@ export function registerInputTools(
         const result = (await godot.sendCommand(
           "simulate_sequence", params, wait ? sequenceTimeoutMs(params) : undefined
         )) as Record<string, unknown>;
+        const { meta, ...sent } = result;
+        const answer: Record<string, unknown> = { ...sent, ...withoutCmd(params.events.some((e) => e.meta === true), meta) };
         if (wait && result.completed !== true) {
-          result.note =
+          answer.note = (answer.note ? `${answer.note} ` : "") +
             "The add-on in this project is older than the server and did not wait; the input may still be playing.";
         }
-        return { content: [{ type: "text", text: JSON.stringify(result) }] };
+        return { content: [{ type: "text", text: JSON.stringify(answer) }] };
       } catch (e) {
         return { content: [{ type: "text", text: formatErrorForMcp(e) }], isError: true };
       }

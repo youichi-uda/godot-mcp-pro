@@ -72,6 +72,10 @@ static func _look_for_problem(host: Node, events: Array) -> String:
 				var key := str(event.get("keycode", ""))
 				if InputService.keycode_from_name(key) == KEY_NONE:
 					return "%sthere is no key '%s'. Use Godot's names, such as KEY_A, KEY_ENTER, KEY_LEFT or KEY_SPACE." % [place, key]
+			"text":
+				var wrong := InputService.text_problem(event.get("text"))
+				if not wrong.is_empty():
+					return place + wrong
 			"action":
 				var action := str(event.get("action", ""))
 				var strength: Variant = event.get("strength", 1.0)
@@ -104,7 +108,7 @@ static func _look_for_problem(host: Node, events: Array) -> String:
 			"wait":
 				pass
 			_:
-				return "%sunknown type '%s'. Known: key, mouse_button, mouse_motion, action, wait." % [place, event.get("type", "")]
+				return "%sunknown type '%s'. Known: key, text, mouse_button, mouse_motion, action, wait." % [place, event.get("type", "")]
 	if actions.is_empty():
 		return ""
 	var answer: Dictionary = await host.send_game_command("missing_actions", {"actions": actions}, 3.0)
@@ -167,6 +171,11 @@ func _send_event(event: Dictionary) -> Dictionary:
 
 
 func _simulate_key(params: Dictionary) -> Dictionary:
+	# Some models fill in every parameter: an empty text next to a keycode is none.
+	if params.get("text") != null and (params["text"] is String and not params["text"].is_empty() or str(params.get("keycode", "")).is_empty()):
+		return await _type_text(params)
+	if str(params.get("keycode", "")).is_empty():
+		return error_invalid_params("Nothing was sent: give a keycode for one key, such as KEY_ENTER, or a text to type")
 	var result := require_string(params, "keycode")
 	if result[1] != null:
 		return result[1]
@@ -176,6 +185,7 @@ func _simulate_key(params: Dictionary) -> Dictionary:
 	var shift: bool = optional_bool(params, "shift", false)
 	var ctrl: bool = optional_bool(params, "ctrl", false)
 	var alt: bool = optional_bool(params, "alt", false)
+	var meta: bool = optional_bool(params, "meta", false)
 
 	var event := {
 		"type": "key",
@@ -184,6 +194,7 @@ func _simulate_key(params: Dictionary) -> Dictionary:
 		"shift": shift,
 		"ctrl": ctrl,
 		"alt": alt,
+		"meta": meta,
 	}
 	# hold_sec: the game releases the key itself this long after the press is
 	# actually dispatched. Timing it on the MCP side instead breaks when the
@@ -218,6 +229,38 @@ func _simulate_key(params: Dictionary) -> Dictionary:
 	# hold_supported tells the MCP server this addon releases held keys
 	# itself; an older addon lacks it, and the server then releases on a timer.
 	return success({"sent": true, "event": event, "hold_supported": true})
+
+
+## Types a text, and answers when the game has had it: with what got it.
+func _type_text(params: Dictionary) -> Dictionary:
+	if not str(params.get("keycode", "")).is_empty():
+		return error_invalid_params("Nothing was sent: give either a keycode (one key) or a text, not both")
+	for key: String in ["shift", "ctrl", "alt", "meta"]:
+		if optional_bool(params, key, false):
+			return error_invalid_params("Nothing was sent: a text is typed as it is, so it takes no %s. For a shortcut use keycode, e.g. KEY_A with ctrl." % key)
+	if not optional_bool(params, "pressed", true) or params.has("hold_sec"):
+		return error_invalid_params("Nothing was sent: a text is pressed and released by itself, so it takes neither pressed: false nor a duration")
+	var events: Array = [{"type": "text", "text": params["text"]}]
+	var problem: String = await find_problem(self, events)
+	if not problem.is_empty():
+		return error_invalid_params("Nothing was sent: " + problem)
+	var ack_id := new_input_ack_id()
+	var failed: Dictionary = await _write_payload({"sequence_events": events, "frame_delay": 1, "ack_id": ack_id, "watch_text": true})
+	if not failed.is_empty():
+		return failed
+	var limit := _sequence_limit_sec(events, 1)
+	if not await await_input_ack(ack_id, limit):
+		return error(-32000, "The text was sent, but the game did not take all of it within %.0fs" % limit, {
+			"suggestion": "The game may have stopped or be stalled. Look at the field before you send it again.",
+		})
+	return success({"sent": true, "characters": InputService.one_line_break(params["text"]).length()}.merged(await _what_had_the_focus(ack_id)))
+
+
+## What had the focus while the text with this id was typed (typed_report() in the game).
+func _what_had_the_focus(ack_id: String) -> Dictionary:
+	var answer: Dictionary = await send_game_command("typed_report", {"id": ack_id}, 3.0)
+	var report: Dictionary = {} if answer.has("error") else unwrap_game_result(answer)
+	return report if report.has("focus") else {"note": "The game did not tell what had the focus. Look at the field to see whether the text is there."}
 
 
 func _simulate_mouse_click(params: Dictionary) -> Dictionary:
@@ -380,6 +423,8 @@ func _simulate_sequence(params: Dictionary) -> Dictionary:
 		var event_data: Dictionary = entry
 		if not event_data.has("type") or not event_data["type"] is String or (event_data["type"] as String).is_empty():
 			return error_invalid_params("Invalid event in sequence: %s" % str(event_data))
+		if event_data.get("meta") == true and event_data["type"] != "key":
+			return error_invalid_params("Nothing was sent: meta (Cmd) works with events of the type 'key', not with '%s'." % event_data["type"])
 		if frame_delay <= 0 and event_data["type"] == "wait":
 			return error_invalid_params("Nothing was sent: with frame_delay 0 all events go out in one frame, so a 'wait' between them has no effect. Use a frame_delay of 1 or more.")
 	var problem: String = await find_problem(self, events)
@@ -391,10 +436,11 @@ func _simulate_sequence(params: Dictionary) -> Dictionary:
 	var wait_until_done: bool = optional_bool(params, "wait_until_done", false)
 	var ack_id := new_input_ack_id() if wait_until_done else ""
 	var started_ms := Time.get_ticks_msec()
+	var types := wait_until_done and events.any(func(e: Dictionary) -> bool: return e["type"] == "text")
 
 	if frame_delay <= 0:
 		# All events in one frame
-		var flat_err: Dictionary = await _write_payload({"events": events, "ack_id": ack_id})
+		var flat_err: Dictionary = await _write_payload({"events": events, "ack_id": ack_id, "watch_text": types})
 		if not flat_err.is_empty():
 			return flat_err
 	else:
@@ -403,12 +449,15 @@ func _simulate_sequence(params: Dictionary) -> Dictionary:
 			"sequence_events": events,
 			"frame_delay": frame_delay,
 			"ack_id": ack_id,
+			"watch_text": types,
 		}
 		var seq_err: Dictionary = await _write_payload(sequence_data)
 		if not seq_err.is_empty():
 			return seq_err
 
 	var sent := {"sent": true, "event_count": events.size(), "frame_delay": frame_delay}
+	if events.any(func(e: Dictionary) -> bool: return e.get("meta") == true):
+		sent["meta"] = true  # an older add-on would send the keys without it, and the server says so
 	if not wait_until_done:
 		return success(sent)
 	var limit := _sequence_limit_sec(events, frame_delay)
@@ -418,6 +467,8 @@ func _simulate_sequence(params: Dictionary) -> Dictionary:
 		})
 	sent["completed"] = true
 	sent["played_ms"] = Time.get_ticks_msec() - started_ms
+	if types:
+		sent.merge(await _what_had_the_focus(ack_id))
 	return success(sent)
 
 
@@ -428,7 +479,7 @@ func _sequence_limit_sec(events: Array, frame_delay: int) -> float:
 	var frames := 0
 	if frame_delay > 0:
 		for entry: Dictionary in events:
-			frames += frame_delay
+			frames += frame_delay * (InputService.one_line_break(str(entry.get("text", ""))).length() * 2 if entry["type"] == "text" else 1)
 			if str(entry["type"]) == "wait":
 				frames += maxi(optional_int(entry, "frames", 30), 0)
 	return minf(30.0 + frames / 10.0, 600.0)

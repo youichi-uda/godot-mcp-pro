@@ -52,7 +52,7 @@ describe("setup doctor", () => {
     expect(exitCode).toBe(0);
     expect(stdout).toContain("Node.js");
     expect(stdout).toContain("Server");
-    expect(stdout).toContain("All good!");
+    expect(stdout).toContain("The server is fine. No Godot project was checked.");
   });
 });
 

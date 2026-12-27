@@ -25,7 +25,7 @@ export function registerResourceTools(
 
   server.tool(
     "edit_resource",
-    "Edit properties of an existing .tres resource file. Changes are saved to disk immediately. Refuses when the file names something that Godot cannot read (missing, or not imported yet), because saving would drop that reference; a call that replaces it is fine.",
+    "Edit properties of an existing .tres resource file. Changes are saved to disk immediately and are not in Ctrl+Z: to go back, set the old values from the answer. Unsaved changes that somebody made in the Inspector are saved with them, and named in also_saved. Refuses when the file names something that Godot cannot read (missing, or not imported yet), because saving would drop that reference; a call that replaces it is fine.",
     {
       path: z.string().describe("Path to the resource file (e.g. 'res://themes/main_theme.tres')"),
       properties: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).describe("Properties to set as key-value pairs. Values auto-parsed for Vector2, Color, etc."),

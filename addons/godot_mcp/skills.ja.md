@@ -6,7 +6,7 @@
 
 ## Godot MCP Proとは？
 
-Godot 4エディタに直接接続する209のMCPツールを利用できます。シーンの作成、スクリプトの記述、プレイヤー入力のシミュレーション、実行中のゲームの検査など、ユーザーがこの会話から離れることなく、すべての操作が可能です。すべての変更はGodotのUndoRedoシステムを通じて行われるため、いつでもCtrl+Zで元に戻せます。
+Godot 4エディタに直接接続する209のMCPツールを利用できます。シーンの作成、スクリプトの記述、プレイヤー入力のシミュレーション、実行中のゲームの検査など、ユーザーがこの会話から離れることなく、すべての操作が可能です。開いているシーンへの変更のほとんどはGodotのUndoRedoシステムを通るので、ユーザーはCtrl+Zで元に戻せます。ツールがファイルへ直接書く物（スクリプト、シェーダー、`edit_resource`、オーディオバス、プロジェクト設定）はCtrl+Zでは戻りません。`checkpoint_restore` で戻します。
 
 ## 基本ワークフロー
 
@@ -31,7 +31,7 @@ create_script  → ゲームロジック用のGDScriptを作成
 attach_script  → ノードにスクリプトをアタッチ
 update_property → position、scale、modulateなどを設定
 save_scene     → ディスクに保存
-reload_scene_from_path → 開いているシーンのファイルを自分で書き換えた後に、エディタへ読み直させる（未保存の変更があれば断る。discard_unsaved=true で捨てて読み直す）
+reload_scene_from_path → 開いているシーンをファイルから読み直す。ファイルを自分で書き換えた後は、open_scene と、そのシーンを変える次のツールが自動で読み直す（未保存の変更がある時は discard_unsaved=true の時だけ）
 ```
 
 **例 — プレイヤーの作成：**
@@ -201,6 +201,7 @@ for i in range(some_untyped_array.size()):
 - 精密な移動には**短いduration**（0.3〜0.5秒）を使用
 - 長いduration（1秒以上）はオーバーシュートの原因に
 - ゲームプレイのテストでは、InputMapアクションが定義されている場合は `simulate_key` より `simulate_action` を推奨
+- 欄に文字を打つには、欄をクリック（`simulate_mouse_click`）してから `simulate_key` に `text: "こんにちは"` を渡します。どの言語でも打て、改行は Enter です。答えの `focus` に、選ばれていた部品と、その文字の前と後が出るので、見比べます
 
 ### 入力を押し続ける
 - `simulate_key` の `duration` は、その秒数だけキーを押し続けます

@@ -19,6 +19,9 @@ func get_commands() -> Dictionary:
 
 func _get_project_info(params: Dictionary) -> Dictionary:
 	var info := {}
+	var file := take_over_or_compare()
+	if not file.is_empty():
+		info["in_file_note"] = file["why"]
 	info["project_name"] = ProjectSettings.get_setting("application/config/name", "")
 	info["godot_version"] = Engine.get_version_info()
 	info["project_path"] = ProjectSettings.globalize_path("res://")
@@ -224,17 +227,52 @@ func _search_recursive(path: String, query: String, file_type: String, matches: 
 	dir.list_dir_end()
 
 
+## Call before project settings are read. What another program changed in project.godot
+## is taken over, as before a change (base_command.gd), but only when that takes
+## nothing from the editor. Otherwise {why, values}: values has the settings that are
+## different in the file, null for one that it does not have.
+static func take_over_or_compare() -> Dictionary:
+	var last: Dictionary = Engine.get_meta(_PROJECT_FILE_META, {"md5": "", "values": {}})
+	if FileAccess.get_md5(PROJECT_FILE) == last["md5"]:
+		return {}
+	var values: Variant = _read_project_file()
+	if values == null:
+		return {"why": "project.godot cannot be read, so this is what the editor has. Look for an unfinished edit or merge marks in it.", "values": {}}
+	var why := "Which of the two is newer is not known." if last["md5"].is_empty() else take_over_project_file()
+	if why.is_empty():
+		return {}
+	var different := {}
+	for setting: String in values:
+		if not _is_setting(setting, values[setting]):
+			different[setting] = values[setting]
+	for setting: String in last["values"]:
+		if not values.has(setting) and not _is_own_autoload(setting) and ProjectSettings.has_setting(setting) and not (ProjectSettings.property_can_revert(setting) \
+				and _is_setting(setting, ProjectSettings.property_get_revert(setting))):
+			different[setting] = null
+	return {} if different.is_empty() else {"why": why, "values": different}
+
+
+static func note_on_file(file: Dictionary) -> String:
+	return ("" if file["values"].is_empty() else "project.godot has something else than the editor: see in_file (null: nothing). ") + file["why"]
+
+
 func _get_project_settings(params: Dictionary) -> Dictionary:
 	var section: String = optional_string(params, "section", "")
 	var key: String = optional_string(params, "key", "")
+	var file := take_over_or_compare()
+	var in_file: Dictionary = file.get("values", {})
 
 	# If specific key requested
 	if not key.is_empty():
-		if ProjectSettings.has_setting(key):
-			var value = ProjectSettings.get_setting(key)
-			return success({"key": key, "value": str(value), "type": typeof(value)})
-		else:
+		if not ProjectSettings.has_setting(key) and not in_file.has(key):
 			return error_not_found("Setting '%s'" % key)
+		var value: Variant = ProjectSettings.get_setting(key, null)
+		var out := {"key": key, "value": str(value) if ProjectSettings.has_setting(key) else null, "type": typeof(value)}
+		if in_file.has(key):
+			out["in_file"] = _text_or_null(in_file[key])
+		if not file.is_empty() and (in_file.has(key) or in_file.is_empty()):
+			out["in_file_note"] = note_on_file(file)
+		return success(out)
 
 	var non_default_only: bool = optional_bool(params, "non_default_only", false)
 
@@ -257,7 +295,19 @@ func _get_project_settings(params: Dictionary) -> Dictionary:
 	if non_default_only:
 		payload["defaults"] = defaults
 		payload["note"] = "Settings whose value differs from the engine default (property_get_revert), including custom keys that have no default (default null). Reflects the editor's in-memory state, which may include changes not yet saved to project.godot."
+	var listed := {}
+	for name: String in in_file:
+		if section.is_empty() or name.begins_with(section):
+			listed[name] = _text_or_null(in_file[name])
+	if not listed.is_empty():
+		payload["in_file"] = listed
+	if not file.is_empty() and (not listed.is_empty() or in_file.is_empty()):
+		payload["in_file_note"] = note_on_file(file)
 	return success(payload)
+
+
+func _text_or_null(value: Variant) -> Variant:
+	return null if value == null else str(value)
 
 
 ## Whether a project setting differs from its engine default.
@@ -938,24 +988,35 @@ func _add_autoload(params: Dictionary) -> Dictionary:
 
 	# Check if already exists
 	var setting_key := "autoload/" + autoload_name
-	if ProjectSettings.has_setting(setting_key):
+	var old: Variant = ProjectSettings.get_setting(setting_key, null)
+	var replace := optional_bool(params, "replace", false)
+	if old != null and not replace:
 		return error(-32000, "Autoload '%s' already exists" % autoload_name, {
-			"current_value": str(ProjectSettings.get_setting(setting_key)),
-			"suggestion": "Use remove_autoload first to replace it",
+			"current_value": str(old),
+			"suggestion": "To put this file in its place, call add_autoload again with replace=true. Autoloads are loaded in their order, and one that is removed and added again is the last.",
 		})
 
-	# Autoload format: "*res://path.gd" (the * prefix means it's a singleton)
-	ProjectSettings.set_setting(setting_key, "*" + autoload_path)
-	blocked = save_project_settings_checked({setting_key: null})
+	# Autoload format: "*res://path.gd" (the * prefix means it's a singleton).
+	# A setting that is there keeps its place in the order.
+	var is_global := old == null or str(old).begins_with("*")
+	ProjectSettings.set_setting(setting_key, ("*" if is_global else "") + autoload_path)
+	blocked = save_project_settings_checked({setting_key: old})
 	if not blocked.is_empty():
 		return blocked
 	_tell_editor_about_autoloads()
 
-	return success({
+	var out := {
 		"name": autoload_name,
 		"path": autoload_path,
-		"added": true,
-	})
+		"added" if old == null else "replaced": true,
+	}
+	if old != null:
+		out["old_path"] = str(old)
+		if not is_global:
+			out["note"] = "As before, its name is not a global variable in scripts (Global Variable is off in Project Settings > Globals)."
+	elif replace:
+		out["note"] = "There was no autoload '%s' to replace, so it was added as the last one." % autoload_name
+	return success(out)
 
 
 ## The editor's compiler knows an autoload's name only once the page of the

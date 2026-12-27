@@ -2,6 +2,8 @@
 extends "res://addons/godot_mcp/commands/base_command.gd"
 
 const PropertyParser := preload("res://addons/godot_mcp/utils/property_parser.gd")
+const Dimension := preload("res://addons/godot_mcp/utils/dimension.gd")
+const OwnCopy := preload("res://addons/godot_mcp/utils/own_copy.gd")
 
 
 func get_commands() -> Dictionary:
@@ -47,12 +49,31 @@ func _read_color(raw: Variant) -> Dictionary:
 	return one
 
 
-## A copy of the particles' material to change, or a new one: {material} or {error}.
+## The frame in which a preset last sent its colors on their way: _apply_gradient() sets
+## them deferred, so they come a moment after everything else.
+var _ramp_frame := -1
+
+
+func _wait_for_ramp() -> void:
+	if _ramp_frame == Engine.get_process_frames():
+		await leave_message_queue_flush()
+
+
+## A copy of the particles' material to change, or a new one: {material, original} or {error}.
 func _own_material(node: Node, node_path: String) -> Dictionary:
+	# A preset that was sent at the same time: a copy made now would be without its colors.
+	await _wait_for_ramp()
+	if not is_instance_valid(node) or not node.is_inside_tree():
+		return error_not_found("GPUParticles2D/3D at '%s'" % node_path)
 	var current: Variant = node.get("process_material")
 	if current != null and not current is ParticleProcessMaterial:
 		return error_conflict("Nothing was changed. '%s' uses a %s as its process material, which has no such values. Change its shader instead, or set process_material to null first." % [node_path, current.get_class()])
-	return {"material": current.duplicate(true) if current != null else ParticleProcessMaterial.new()}
+	if current == null:
+		return {"material": ParticleProcessMaterial.new(), "original": null}
+	# Before Godot 4.5, duplicate(true) also copies what has a file of its own: a picture would be
+	# saved inside of the scene, as something that reads .godot/imported.
+	var copies_files: bool = Engine.get_version_info()["hex"] < 0x040500
+	return {"material": OwnCopy.of(current) if copies_files else current.duplicate(true), "original": current}
 
 
 func _create_particles(params: Dictionary) -> Dictionary:
@@ -73,7 +94,8 @@ func _create_particles(params: Dictionary) -> Dictionary:
 		return unsaved
 
 	var node_name: String = optional_string(params, "name", "Particles")
-	var is_3d: bool = optional_bool(params, "is_3d", false)
+	var around := Dimension.of(parent)
+	var is_3d: bool = optional_bool(params, "is_3d", around == "3d")
 	var amount: int = optional_int(params, "amount", 16)
 	var lifetime: float = optional_float(params, "lifetime", 1.0)
 	var one_shot: bool = optional_bool(params, "one_shot", false)
@@ -123,8 +145,15 @@ func _create_particles(params: Dictionary) -> Dictionary:
 	}
 	if is_3d:
 		out["draw_pass_1"] = QUAD_NOTE
+	var notes := PackedStringArray()
+	if is_3d and around == "2d":
+		notes.append("These are 3D particles below a 2D node: only a Camera3D shows them. Leave is_3d out for 2D ones.")
+	elif not is_3d and around == "3d":
+		notes.append("These are 2D particles below a 3D node: they are drawn on the screen and do not follow it. Leave is_3d out for 3D ones.")
 	if one_shot:
-		out["note"] = ONE_SHOT_NOTE
+		notes.append(ONE_SHOT_NOTE)
+	if not notes.is_empty():
+		out["note"] = " ".join(notes)
 	return success(out)
 
 
@@ -163,7 +192,7 @@ func _set_particle_material(params: Dictionary) -> Dictionary:
 	var unsaved := guard_saved_with_scene(node)
 	if not unsaved.is_empty():
 		return unsaved
-	var own := _own_material(node, node_path)
+	var own := await _own_material(node, node_path)
 	if own.has("error"):
 		return own
 	var mat: ParticleProcessMaterial = own["material"]
@@ -277,6 +306,7 @@ func _set_particle_material(params: Dictionary) -> Dictionary:
 	var out := {"node_path": node_path, "changes": changes}
 	if not notes.is_empty():
 		out["notes"] = notes
+	OwnCopy.tell(out, [own["original"]])
 	return success(out)
 
 
@@ -387,7 +417,7 @@ func _set_particle_color_gradient(params: Dictionary) -> Dictionary:
 	var unsaved := guard_saved_with_scene(node)
 	if not unsaved.is_empty():
 		return unsaved
-	var own := _own_material(node, node_path)
+	var own := await _own_material(node, node_path)
 	if own.has("error"):
 		return own
 	var mat: ParticleProcessMaterial = own["material"]
@@ -424,7 +454,9 @@ func _set_particle_color_gradient(params: Dictionary) -> Dictionary:
 	mat.color_ramp = grad_tex
 	set_property_with_undo(node, "process_material", mat, "MCP: Set particle color gradient")
 
-	return success({"node_path": node_path, "stops_count": gradient.get_point_count()})
+	var out := {"node_path": node_path, "stops_count": gradient.get_point_count()}
+	OwnCopy.tell(out, [own["original"]])
+	return success(out)
 
 
 func _apply_particle_preset(params: Dictionary) -> Dictionary:
@@ -632,6 +664,7 @@ func _apply_particle_preset(params: Dictionary) -> Dictionary:
 	if preset_state["one_shot"]:
 		out["note"] = ONE_SHOT_NOTE
 	_register_particle_state_undo(node, old_state, preset_state, "MCP: Apply particle preset")
+	await _wait_for_ramp()
 	return success(out)
 
 
@@ -672,6 +705,7 @@ func _apply_gradient(mat: ParticleProcessMaterial, stops: Array) -> void:
 	grad_tex.gradient = gradient
 	# Defer color_ramp assignment to avoid editor crash during rendering
 	mat.set_deferred("color_ramp", grad_tex)
+	_ramp_frame = Engine.get_process_frames()
 
 
 func _get_particle_info(params: Dictionary) -> Dictionary:
@@ -680,6 +714,7 @@ func _get_particle_info(params: Dictionary) -> Dictionary:
 		return result[1]
 	var node_path: String = result[0]
 
+	await _wait_for_ramp()
 	var node := _get_particles_node_any(node_path)
 	if node == null:
 		return error_not_found("GPUParticles2D/3D at '%s'" % node_path)

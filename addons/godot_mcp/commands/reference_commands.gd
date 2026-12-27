@@ -8,6 +8,7 @@ extends "res://addons/godot_mcp/commands/base_command.gd"
 ## writes only with apply: true. It never picks between several candidates:
 ## a UID is proof, a Git rename or an equal file name is only a hint.
 
+const SceneTabs := preload("res://addons/godot_mcp/utils/scene_tabs.gd")
 const BACKUP_ROOT := "res://.godot_mcp/backups"
 const TEXT_RESOURCES := ["tscn", "tres"]
 const BINARY_RESOURCES := ["scn", "res"]
@@ -568,6 +569,11 @@ func _repair_references(params: Dictionary) -> Dictionary:
 	_built_on_read = {}
 	var edits := {}  # file -> [{ref, to}]
 	var undecided: Array = []
+	var utf8 := {}
+	var is_utf8 := func(file: String) -> bool:
+		if not utf8.has(file):
+			utf8[file] = not read_text_checked(file, "text").has("error")
+		return utf8[file]
 	var reimport: Array = []
 	for ref: Dictionary in found["broken"]:
 		if ref["problem"] == "not_imported":
@@ -603,6 +609,9 @@ func _repair_references(params: Dictionary) -> Dictionary:
 		if str(ref["file"]).get_extension().to_lower() in BINARY_RESOURCES:
 			ref["note"] = "This file is binary and is not rewritten here. Open it in Godot, choose %s there and save it." % ("the right file" if to.is_empty() else to)
 			to = ""
+		if not to.is_empty() and not is_utf8.call(ref["file"]):
+			ref["note"] = "This file is not UTF-8 text: writing it here would destroy some of its letters. Save it as UTF-8 and call again, or change the line in a text editor: %s -> %s" % [ref["path"], to]
+			to = ""
 		if to.is_empty():
 			undecided.append(ref)
 		else:
@@ -613,6 +622,9 @@ func _repair_references(params: Dictionary) -> Dictionary:
 		for ref: Dictionary in found["outdated"]:
 			if ref["kind"] == "ext_resource" and _too_large(ref["file"]):
 				ref["note"] = "It still works. This file is too large to rewrite here: saving the scene in Godot updates the path."
+				undecided.append(ref)
+			elif ref["kind"] == "ext_resource" and not is_utf8.call(ref["file"]):
+				ref["note"] = "It still works. This file is not UTF-8 text, so it is not rewritten here."
 				undecided.append(ref)
 			elif ref["kind"] == "ext_resource":
 				if not edits.has(ref["file"]):
@@ -685,7 +697,9 @@ func _repair_references(params: Dictionary) -> Dictionary:
 	if backup.is_empty():
 		return error_internal("Cannot write a backup to %s, so nothing was changed" % BACKUP_ROOT)
 	for file: String in new_texts:
-		var err := write_file_atomic(file, new_texts[file])
+		# Reading takes the byte order mark away.
+		var mark := char(0xFEFF) if FileAccess.get_file_as_bytes(file).slice(0, 3) == PackedByteArray([0xEF, 0xBB, 0xBF]) else ""
+		var err := write_file_atomic(file, mark + str(new_texts[file]))
 		if err != OK:
 			return _rolled_back("Cannot write %s (%s)" % [file, error_string(err)], backup)
 	if not settings.is_empty():
@@ -717,6 +731,13 @@ func _blocked(files: Array) -> Dictionary:
 	for file: String in files:
 		if file in unsaved:
 			continue
+		if is_shader_resource_path(file):
+			# A tab that only shows an older state of the file gets the new text.
+			var shown: TextEdit = shader_editor_tab(file)["text"]
+			if shown != null:
+				if shown.get_version() != shown.get_saved_version() and shown.text != _text_of(file).replace("\r\n", "\n"):
+					unsaved.append(file)
+				continue
 		var known: Variant = scenes if is_scene_resource_path(file) else scripts
 		var open := is_scene_path_open(file) if is_scene_resource_path(file) else is_text_resource_open_in_script_editor(file)
 		if known is Array and file in known:
@@ -724,7 +745,9 @@ func _blocked(files: Array) -> Dictionary:
 		elif open and not known is Array:
 			maybe.append(file)
 	if not unsaved.is_empty():
-		return error_conflict("Unsaved changes in the editor: %s" % ", ".join(unsaved), {"suggestion": "Save them (save_all) or close them, then try again. Nothing was changed."})
+		# save_all leaves the shader editor alone while no scene has changes.
+		var shaders := " Godot saves a shader of the shader editor when it saves a scene: use save_scene." if unsaved.any(is_shader_resource_path) else ""
+		return error_conflict("Unsaved changes in the editor: %s" % ", ".join(unsaved), {"suggestion": "Save them (save_all) or close them, then try again. Nothing was changed.%s" % shaders})
 	if not maybe.is_empty():
 		return error_conflict("Open in the editor: %s" % ", ".join(maybe), {"suggestion": "This Godot version cannot tell whether they have unsaved changes. Save and close them, then try again. Nothing was changed."})
 	return {}
@@ -903,8 +926,10 @@ func _refresh_and_verify(files: Array, reimport: Array) -> Array:
 	await wait_until_files_settled()
 	var fs := EditorInterface.get_resource_filesystem()
 	for file: String in files:
+		if is_shader_resource_path(file):
+			show_in_shader_editor(shader_editor_tab(file), _text_of(file))
 		if file != "res://project.godot":
-			fs.update_file(file)
+			take_in_file(file)
 	if not fs.is_scanning():
 		fs.scan()
 	await wait_for_editor_idle(60.0)
@@ -938,9 +963,18 @@ func _refresh_and_verify(files: Array, reimport: Array) -> Array:
 			var unsaved: Variant = get_unsaved_scene_paths()
 			r["reloaded_in_editor"] = unsaved is Array and not file in unsaved
 			if r["reloaded_in_editor"]:
-				EditorInterface.reload_scene_from_path(file)
+				var not_reloaded := await SceneTabs.reload(file, editor_plugin)
+				r["reloaded_in_editor"] = not_reloaded.is_empty()
+				if not r["reloaded_in_editor"]:
+					r["note"] = "The editor still has the scene from before. %s. Open any other scene, then call reload_scene_from_path with this one." % not_reloaded
 			else:
 				r["note"] = "The scene is open in the editor, perhaps with new changes, so it was not reloaded there. Saving it would overwrite the file: close the tab and open it again."
+		elif is_shader_resource_path(file):
+			var tab := shader_editor_tab(file)
+			if tab["open"]:
+				r["reloaded_in_editor"] = tab["text"] != null and (tab["text"] as TextEdit).text == _text_of(file).replace("\r\n", "\n")
+				if not r["reloaded_in_editor"]:
+					r["note"] = "The shader editor shows another text. Saving a scene would write that into the file: close the shader there without saving."
 		elif is_text_resource_open_in_script_editor(file):
 			# The reload is for every open script, also for one whose save failed
 			# and whose text is nowhere but in the editor.

@@ -28,8 +28,8 @@ When it does not connect: the tool `check_connection`, or `setup.cmd doctor --pr
 
 - Project: settings, Input Map, file tree, search in names and contents
 - Scenes and nodes: create, open, save, instance; add, delete, duplicate, move, rename; read and set any property; resources; signals
-- Scripts: read, write, edit, attach; check that a GDScript or C# file compiles, with the errors; class reference of the running Godot version
-- Running game: start and stop, scene tree and live properties, visible UI elements, GDScript in the game process
+- Scripts: read, write, edit, attach; check with Godot itself that a GDScript or C# file compiles, with the errors and their lines; class reference of the running Godot version
+- Running game: start and stop, scene tree, visible UI elements; read the values of nodes and script variables while the game runs (`get_game_node_properties`) and change them with GDScript in the game process (`execute_game_script`)
 - Input: keys, mouse, Input Map actions, and timed sequences
 - Errors, Output panel, screenshots of the editor and the game
 - Tile maps, Control layout, StandardMaterial3D, collision shapes, AnimationPlayer animations
@@ -54,7 +54,7 @@ General tools (`add_node`, `update_property`, `create_script`, the AI's own file
 
 - Building scenes, writing scripts, playing the game and fixing what is wrong: the Free Edition is enough
 - Replaying bugs, repeatable tests, whole-project analysis, or one of the special areas above: the full version
-- Neither: Godot 4.3 or earlier, or a server that works without an open editor
+- Neither: Godot 4.3 or earlier, a server that works without an open editor, or an AI that stops the game at breakpoints and goes through the code line by line
 
 A comparison with other Godot MCP servers, free ones included: https://godot-mcp.abyo.net/comparison/
 

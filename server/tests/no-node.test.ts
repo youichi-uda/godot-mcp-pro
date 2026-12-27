@@ -138,7 +138,7 @@ describe.runIf(WIN)("setup.cmd", () => {
     expect(r.out).not.toMatch(/\bnode "/);
 
     const doctor = await cmd("doctor");
-    expect(doctor.out).toContain("All good!");
+    expect(doctor.out).toContain("The setup is fine.");
     expect(doctor.out).toMatch(/\.mcp\.json, starts with 63 tools/);
 
     extract();
@@ -194,7 +194,7 @@ describe.runIf(WIN)("setup.cmd", () => {
     expect((await cmd("doctor")).code).toBe(1);
     expect((await cmd("repair")).code).toBe(0);
     expect(entry().command).toBe(runtime("win-x64", "node.exe"));
-    expect((await cmd("doctor")).out).toContain("All good!");
+    expect((await cmd("doctor")).out).toContain("The setup is fine.");
   });
 
   it("prefers the Node.js of the computer, and leaves the user's own command alone", async () => {

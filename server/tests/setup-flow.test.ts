@@ -95,7 +95,7 @@ describe("setup", () => {
     expect(again.code).toBe(0);
 
     const doctor = run("doctor");
-    expect(doctor.out).toContain("All good!");
+    expect(doctor.out).toContain("The setup is fine.");
     expect(doctor.code).toBe(0);
 
     const undo = run("undo");
@@ -503,7 +503,7 @@ describe("doctor, repair and undo", () => {
     const file = ["addons", "godot_mcp", "plugin.gd"] as const;
     const good = read(...file);
     write(good.replace(/\r?\n/g, "\r\n"), project, ...file);
-    expect(run("doctor").out).toContain("All good!"); // Git may change line endings
+    expect(run("doctor").out).toContain("The setup is fine."); // Git may change line endings
     write("broken", project, ...file);
     const changed = run("doctor");
     expect(changed.code).toBe(0);
@@ -517,7 +517,7 @@ describe("doctor, repair and undo", () => {
     expect(missing.out).toContain("files are missing: plugin.gd");
     expect(run("repair").code).toBe(0);
     expect(read(...file)).toBe(good);
-    expect(run("doctor").out).toContain("All good!");
+    expect(run("doctor").out).toContain("The setup is fine.");
   });
 
   it("finds a GODOT_MCP_PROJECT that names another project", () => {

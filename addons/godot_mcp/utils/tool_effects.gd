@@ -77,9 +77,15 @@ const IN_ANOTHER_PROCESS := ["build_csharp", "deploy_to_android", "execute_game_
 const OUTPUTS := ["save_path", "output_path", "output_dir", "save_dir"]
 ## These put a new resource in the place of the one that is in use.
 const REPLACE_RESOURCE := ["create_resource", "create_theme", "set_material_3d"]
-## With this parameter they throw away unsaved edits of the file that is open.
+## With this parameter they throw away unsaved edits of the file that is open. open_scene
+## with discard_unsaved is not here: once the scene is in front, it does what
+## reload_scene_from_path does, with the copies for that.
 const DISCARDS := {"close_script": "discard_unsaved", "reload_open_scripts": "discard_unsaved", "reload_scene_from_path": "discard_unsaved", "create_scene": "force", "create_script": "force", "edit_script": "force",
 	"create_shader": "force", "edit_shader": "force"}
+## These save resources themselves, or run code that may. Godot takes in every saved resource
+## at once, so they wait for its look at the files, see files_settled().
+const SAVE_RESOURCES := ["add_audio_bus", "add_audio_bus_effect", "create_resource", "create_scene", "create_theme",
+	"cross_scene_set_property", "edit_resource", "execute_editor_script", "set_audio_bus", "set_material_3d", "set_theme_sound"]
 const SETTINGS_TOOLS := ["add_autoload", "remove_autoload", "set_input_action", "set_project_setting"]
 const AUDIO_TOOLS := ["add_audio_bus", "add_audio_bus_effect", "set_audio_bus"]
 

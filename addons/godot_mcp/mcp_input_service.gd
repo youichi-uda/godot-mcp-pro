@@ -39,6 +39,10 @@ var _sequence_frame_delay: int = 0
 var _sequence_frames_waited: int = 0
 ## Where the last simulated mouse event was, in the coordinates of the view.
 var _pointer: Variant = null
+## The text that is being typed for somebody who waits, and what got it (_watch_text).
+var _typed := {}
+## What came of it, by its id, until somebody asks (typed_report).
+var _typed_reports := {}
 ## The frame in which an event was put into Input's buffer that still waits there.
 static var _buffered_frame := -2
 
@@ -130,6 +134,7 @@ func _process_commands() -> void:
 		return
 
 	var plain_ack := ""
+	var watched := parsed is Dictionary and bool(parsed.get("watch_text", false))
 	if parsed is Dictionary:
 		# Plain events arrive wrapped as {"events": [...]}. (Input left over
 		# from an earlier play session is removed by the editor plugin when
@@ -187,9 +192,10 @@ func _process_commands() -> void:
 	# anything else is one or more events for the same frame.
 	var payload: Dictionary
 	if parsed is Dictionary and parsed.has("sequence_events"):
-		payload = {"events": parsed.get("sequence_events", []), "frame_delay": int(parsed.get("frame_delay", 1)), "ack_id": str(parsed.get("ack_id", "")), "cancel_group": str(parsed.get("cancel_group", ""))}
+		payload = {"events": _spell_out(parsed.get("sequence_events", [])), "frame_delay": int(parsed.get("frame_delay", 1)), "ack_id": str(parsed.get("ack_id", "")), "cancel_group": str(parsed.get("cancel_group", ""))}
 	else:
-		payload = {"events": parsed if parsed is Array else [parsed], "frame_delay": 0, "ack_id": plain_ack}
+		payload = {"events": _spell_out(parsed if parsed is Array else [parsed]), "frame_delay": 0, "ack_id": plain_ack}
+	payload["watch_text"] = watched
 
 	if _sequence_queue.is_empty() and _payload_queue.is_empty():
 		_run_payload(payload)
@@ -205,6 +211,8 @@ func _run_payload(payload: Dictionary) -> void:
 	var events: Array = payload.get("events", [])
 	var ack_id := str(payload.get("ack_id", ""))
 	if int(payload.get("frame_delay", 0)) > 0:
+		if payload.get("watch_text", false):
+			_watch_text(ack_id)
 		_sequence_ack_id = ack_id
 		_sequence_group = str(payload.get("cancel_group", ""))
 		_start_sequence({"sequence_events": events, "frame_delay": payload["frame_delay"]})
@@ -212,11 +220,14 @@ func _run_payload(payload: Dictionary) -> void:
 	# A pushed event arrives at once, the others wait in Input's buffer until the
 	# next frame. Where both are in one payload, all of it is delivered now, so
 	# that it keeps its order and stays in one frame.
-	var now := events.any(func(entry: Variant) -> bool: return entry is Dictionary and _is_pushed(entry))
+	# What has the focus is only known when the input before each key has arrived.
+	var now: bool = payload.get("watch_text", false) or events.any(func(entry: Variant) -> bool: return entry is Dictionary and _is_pushed(entry))
 	if now and Engine.get_process_frames() <= _buffered_frame + 1:
 		# The game has not yet had a frame with the input before this.
 		_payload_queue.push_front(payload)
 		return
+	if payload.get("watch_text", false):
+		_watch_text(ack_id)
 	if now:
 		_flush()  # what the game itself has put into the buffer
 	for event_data: Variant in events:
@@ -288,7 +299,10 @@ func _ack_next_frame(ack_id: String) -> void:
 
 func _write_due_acks() -> void:
 	while not _due_acks.is_empty() and Engine.get_process_frames() > int(_due_acks[0]["frame"]):
-		_write_input_ack(str(_due_acks.pop_front()["id"]))
+		var id := str(_due_acks.pop_front()["id"])
+		_write_input_ack(id)
+		if _typed.get("id", "") == id:
+			_finish_typed()
 
 
 ## Identity of an input for press/release pairing ("" when not trackable).
@@ -297,7 +311,7 @@ static func _input_key(ev: Dictionary) -> String:
 		"action":
 			return "action:" + str(ev.get("action", ""))
 		"key":
-			return "key:" + str(ev.get("keycode", ""))
+			return "key:" + str(ev.get("keycode", ev.get("unicode", "")))
 		"mouse_button":
 			return "mouse:" + str(ev.get("button", 1))
 	return ""
@@ -426,6 +440,8 @@ func _dispatch_now(event: InputEvent, event_data: Dictionary = {}) -> void:
 			return
 	if session != null:
 		session.call("note_injected", event)
+	if not _typed.is_empty() and event is InputEventKey and event.is_pressed():
+		_note_focus(event)
 	_buffered_frame = Engine.get_process_frames()
 	Input.parse_input_event(event)
 
@@ -489,6 +505,212 @@ static func keycode_from_name(key_name: String) -> Key:
 	return code
 
 
+## What the keys of a keyboard with the US layout type together with Shift.
+const _WITH_SHIFT := {"1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&", "8": "*", "9": "(", "0": ")",
+	"-": "_", "=": "+", "[": "{", "]": "}", "\\": "|", ";": ":", "'": "\"", ",": "<", ".": ">", "/": "?", "`": "~"}
+## Longest text of one call. Each character takes two frames.
+const LONGEST_TEXT := 500
+
+
+## The character that a key types, 0 for none. Fields read only the character: a
+## key without it moves a player, and leaves every LineEdit empty.
+static func character_of(code: int, shift: bool, ctrl: bool, alt: bool, meta: bool = false) -> int:
+	if ctrl or alt or meta:
+		return 0
+	if code >= KEY_KP_MULTIPLY and code <= KEY_KP_9:
+		return 0 if shift else "*/-.+0123456789".unicode_at(code - KEY_KP_MULTIPLY)
+	if code < KEY_SPACE or code >= KEY_SPECIAL:
+		return 0
+	if code >= KEY_A and code <= KEY_Z:
+		return code if shift else code + 32
+	return str(_WITH_SHIFT.get(String.chr(code), String.chr(code))).unicode_at(0) if shift else code
+
+
+## What is wrong with a text that is to be typed, or "".
+static func text_problem(text: Variant) -> String:
+	if not text is String or (text as String).is_empty():
+		return "typing needs a text"
+	var plain := one_line_break(text)
+	if plain.length() > LONGEST_TEXT:
+		return "one call types up to %d characters, not %d. Send it in parts: the next one goes on where this one ends." % [LONGEST_TEXT, plain.length()]
+	for i in plain.length():
+		var c := plain.unicode_at(i)
+		if (c < 32 and c != 9 and c != 10) or (c >= 127 and c < 160):
+			return "character %d of the text (code %d) is a control character that no key types. Only a line break (Enter) and a tab are possible; for other keys use keycode, such as KEY_BACKSPACE." % [i + 1, c]
+	return ""
+
+
+static func one_line_break(text: String) -> String:
+	return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+## The presses and releases that type a text. Characters that the US layout has come
+## with their key, as from a real keyboard; the others have a character only, as from
+## an input method.
+static func keys_for_text(text: String) -> Array:
+	var out: Array = []
+	for c: String in one_line_break(text):
+		var event := {"type": "key", "pressed": true, "unicode": c.unicode_at(0)}
+		if c == "\n" or c == "\t":
+			event = {"type": "key", "pressed": true, "keycode": "Enter" if c == "\n" else "Tab"}
+		elif _WITH_SHIFT.find_key(c) != null:
+			event["keycode"] = OS.get_keycode_string(str(_WITH_SHIFT.find_key(c)).unicode_at(0) as Key)
+			event["shift"] = true
+		elif c.unicode_at(0) < 127:
+			event["keycode"] = OS.get_keycode_string(c.to_upper().unicode_at(0) as Key)
+			event["shift"] = c >= "A" and c <= "Z"
+		out.append(event)
+		var release := event.duplicate()
+		release["pressed"] = false
+		out.append(release)
+	return out
+
+
+static func _spell_out(events: Array) -> Array:
+	var out: Array = []
+	for event: Variant in events:
+		if event is Dictionary and event.get("type") is String and event["type"] == "text":
+			out.append_array(keys_for_text(str(event.get("text", ""))))
+		else:
+			out.append(event)
+	return out
+
+
+# ── What had the focus while a text was typed ─────────────────────────────────
+# Only what can be seen from outside is told: which control had the focus before each key,
+# and its text before and after. Whether a control took the keys is not guessed.
+
+func _watch_text(id: String) -> void:
+	_typed = {"id": id, "focus": [], "nowhere": 0}
+
+
+## The control that gets the keys: in the window in front, when the game has one of its
+## own, or in a SubViewport, which gets every key as well.
+func _focused() -> Control:
+	var view: Window = get_tree().root
+	var deeper := true
+	while deeper:
+		deeper = false
+		for window: Window in view.get_embedded_subwindows():
+			if window.has_focus():
+				view = window
+				deeper = true
+				break
+	if view.gui_get_focus_owner() != null:
+		return view.gui_get_focus_owner()
+	for below: SubViewport in view.find_children("*", "SubViewport", true, false):
+		if below.get_parent() is SubViewportContainer and below.gui_get_focus_owner() != null:
+			return below.gui_get_focus_owner()
+	return null
+
+
+## Before a key is pressed: the input before it has arrived by now.
+func _note_focus(key: InputEventKey) -> void:
+	var control := _focused()
+	if control == null:
+		_typed["nowhere"] += 1
+		return
+	var entry := {}
+	for one: Dictionary in _typed["focus"]:
+		if one["id"] == control.get_instance_id():
+			entry = one
+	if entry.is_empty():
+		entry = _entry_of(control)
+		_typed["focus"].append(entry)
+	entry["secret"] = entry["secret"] or _is_secret(control)
+	# Many fields empty themselves or go away with Enter.
+	if control is LineEdit and key.keycode in [KEY_ENTER, KEY_KP_ENTER]:
+		entry["at_enter"] = (control as LineEdit).text
+
+
+static func _entry_of(control: Control) -> Dictionary:
+	# The field of a SpinBox has no name of its own.
+	var named: Control = control.get_parent() if control.get_parent() is SpinBox else control
+	return {"id": control.get_instance_id(), "path": str(named.get_path()), "type": named.get_class(), "is_text": control is LineEdit or control is TextEdit, "before": str(control.get("text")), "secret": _is_secret(control)}
+
+
+static func _is_secret(control: Control) -> bool:
+	return control is LineEdit and (control as LineEdit).secret
+
+
+## At the acknowledgement: input that comes after it is not a part of the answer.
+func _finish_typed() -> void:
+	_typed_reports[_typed["id"]] = _report()
+	_typed = {}
+	# Somebody who gave up never asks for the report.
+	while _typed_reports.size() > 8:
+		_typed_reports.erase(_typed_reports.keys()[0])
+
+
+## The report for the text that was sent with this id, or {}.
+func typed_report(id: String) -> Dictionary:
+	var report: Dictionary = _typed_reports.get(id, {})
+	_typed_reports.erase(id)
+	return report
+
+
+## {"focus": [each control that had the focus at a key], "keys_without_focus",
+## "focus_now": when that is another one, "note"}
+func _report() -> Dictionary:
+	var out := {"focus": []}
+	var notes := PackedStringArray()
+	for entry: Dictionary in _typed["focus"]:
+		var told := _told(entry)
+		out["focus"].append(told)
+		if not entry["is_text"]:
+			notes.append("%s is no text field. To type into a field, click into it first (simulate_mouse_click)." % entry["path"])
+		elif told.get("unchanged", false):
+			notes.append("The text of %s is the same as before, so it is not known whether it took the keys. A field takes text only when it is editable, not full (max_length) and being edited, which a click into it or KEY_ENTER begins." % entry["path"])
+	if _typed["nowhere"] > 0:
+		out["keys_without_focus"] = _typed["nowhere"]
+	var now := _focused()
+	if now == null or _typed["focus"].is_empty() or now.get_instance_id() != _typed["focus"][-1]["id"]:
+		out["focus_now"] = null
+		if now != null:
+			var there := _told(_entry_of(now))
+			for key: String in ["text_before", "text_length_before", "unchanged"]:
+				there.erase(key)
+			# One that is in the list has its text there, or only its length.
+			for entry: Dictionary in _typed["focus"]:
+				if entry["id"] == now.get_instance_id():
+					there = {"path": there["path"], "type": there["type"]}
+			out["focus_now"] = there
+	if _typed["focus"].is_empty():
+		notes.append("No control had the keyboard focus when the keys were sent. Code of the game that reads keys itself, such as _input() or _unhandled_key_input(), may have used them. To type into a field, click into it first (simulate_mouse_click).")
+	if not notes.is_empty():
+		notes.append("Before you send the text again, look whether it is in the game already.")
+		out["note"] = " ".join(notes)
+	return out
+
+
+## An entry in the words of the answer. The text of a password field is never told.
+static func _told(entry: Dictionary) -> Dictionary:
+	var out := {"path": entry["path"], "type": entry["type"]}
+	if not entry["is_text"]:
+		return out
+	var texts := {"text_before": entry["before"]}
+	if entry.has("at_enter"):
+		texts["text_at_enter"] = entry["at_enter"]
+	var control := instance_from_id(entry["id"]) as Control
+	if control == null or control.is_queued_for_deletion() or not control.is_inside_tree():
+		out["gone"] = true
+	else:
+		texts["text"] = str(control.get("text"))
+		if control.get_parent() is SpinBox:
+			out["value"] = (control.get_parent() as SpinBox).value
+		if texts["text"] == entry["before"] and entry.get("at_enter", entry["before"]) == entry["before"]:
+			out["unchanged"] = true
+	if entry["secret"] or (control != null and _is_secret(control)):
+		out["secret"] = true
+	for key: String in texts:
+		var text: String = texts[key]
+		if out.has("secret"):
+			out[key.replace("text", "text_length")] = text.length()
+		else:
+			out[key] = text if text.length() <= 2000 else text.left(1000) + " [...] " + text.right(1000)
+	return out
+
+
 func _create_key_event(data: Dictionary) -> InputEventKey:
 	var event := InputEventKey.new()
 	event.device = _input_device_id("DEVICE_ID_KEYBOARD")
@@ -501,6 +723,9 @@ func _create_key_event(data: Dictionary) -> InputEventKey:
 	event.shift_pressed = data.get("shift", false)
 	event.ctrl_pressed = data.get("ctrl", false)
 	event.alt_pressed = data.get("alt", false)
+	event.meta_pressed = data.get("meta", false)
+	if event.pressed:
+		event.unicode = int(data["unicode"]) if data.has("unicode") else character_of(event.keycode, event.shift_pressed, event.ctrl_pressed, event.alt_pressed, event.meta_pressed)
 	return event
 
 

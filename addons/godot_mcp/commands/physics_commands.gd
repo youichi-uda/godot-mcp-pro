@@ -2,6 +2,7 @@
 extends "res://addons/godot_mcp/commands/base_command.gd"
 
 const PropertyParser := preload("res://addons/godot_mcp/utils/property_parser.gd")
+const Dimension := preload("res://addons/godot_mcp/utils/dimension.gd")
 
 
 func get_commands() -> Dictionary:
@@ -13,24 +14,6 @@ func get_commands() -> Dictionary:
 		"setup_physics_body": _setup_physics_body,
 		"get_collision_info": _get_collision_info,
 	}
-
-
-## Determine if a node (or its ancestors) lives in a 2D or 3D context.
-## Returns "2d", "3d", or "" if undetermined.
-func _detect_dimension(node: Node) -> String:
-	if node is Node2D or node is Control:
-		return "2d"
-	if node is Node3D:
-		return "3d"
-	# Walk up the tree
-	var parent := node.get_parent()
-	while parent != null:
-		if parent is Node2D or parent is Control:
-			return "2d"
-		if parent is Node3D:
-			return "3d"
-		parent = parent.get_parent()
-	return ""
 
 
 func _setup_collision(params: Dictionary) -> Dictionary:
@@ -52,7 +35,7 @@ func _setup_collision(params: Dictionary) -> Dictionary:
 	if node == null:
 		return error_not_found("Node '%s'" % node_path, "Use get_scene_tree to see available nodes")
 
-	var dim := _detect_dimension(node)
+	var dim := Dimension.of(node)
 	if dim.is_empty():
 		# Allow explicit override
 		dim = optional_string(params, "dimension", "2d")
@@ -136,7 +119,7 @@ func _setup_collision(params: Dictionary) -> Dictionary:
 
 		var undo_redo := get_undo_redo()
 		undo_redo.create_action("MCP: Add CollisionShape2D to %s" % node.name)
-		undo_redo.add_do_method(node, "add_child", collision_node)
+		undo_redo.add_do_method(node, "add_child", collision_node, true)
 		undo_redo.add_do_method(collision_node, "set_owner", root)
 		undo_redo.add_do_reference(collision_node)
 		undo_redo.add_undo_method(node, "remove_child", collision_node)
@@ -184,7 +167,7 @@ func _setup_collision(params: Dictionary) -> Dictionary:
 
 		var undo_redo := get_undo_redo()
 		undo_redo.create_action("MCP: Add CollisionShape3D to %s" % node.name)
-		undo_redo.add_do_method(node, "add_child", collision_node)
+		undo_redo.add_do_method(node, "add_child", collision_node, true)
 		undo_redo.add_do_method(collision_node, "set_owner", root)
 		undo_redo.add_do_reference(collision_node)
 		undo_redo.add_undo_method(node, "remove_child", collision_node)
@@ -284,7 +267,7 @@ func _set_physics_layers(params: Dictionary) -> Dictionary:
 		undo_redo.add_undo_property(node, key, node.get(key))
 	undo_redo.commit_action()
 
-	var dim := _detect_dimension(node)
+	var dim := Dimension.of(node)
 	if dim.is_empty():
 		dim = "2d"
 
@@ -338,7 +321,7 @@ func _get_physics_layers(params: Dictionary) -> Dictionary:
 	var layer: int = node.get("collision_layer")
 	var mask: int = node.get("collision_mask")
 
-	var dim := _detect_dimension(node)
+	var dim := Dimension.of(node)
 	if dim.is_empty():
 		dim = "2d"
 
@@ -366,7 +349,7 @@ func _add_raycast(params: Dictionary) -> Dictionary:
 	if node == null:
 		return error_not_found("Node '%s'" % node_path, "Use get_scene_tree to see available nodes")
 
-	var dim := _detect_dimension(node)
+	var dim := Dimension.of(node)
 	if dim.is_empty():
 		dim = optional_string(params, "dimension", "2d")
 
@@ -400,7 +383,7 @@ func _add_raycast(params: Dictionary) -> Dictionary:
 		ray.target_position = Vector2(tx, ty)
 
 		undo_redo.create_action("MCP: Add RayCast2D to %s" % node.name)
-		undo_redo.add_do_method(node, "add_child", ray)
+		undo_redo.add_do_method(node, "add_child", ray, true)
 		undo_redo.add_do_method(ray, "set_owner", root)
 		undo_redo.add_do_reference(ray)
 		undo_redo.add_undo_method(node, "remove_child", ray)
@@ -431,7 +414,7 @@ func _add_raycast(params: Dictionary) -> Dictionary:
 		ray.target_position = Vector3(tx, ty, tz)
 
 		undo_redo.create_action("MCP: Add RayCast3D to %s" % node.name)
-		undo_redo.add_do_method(node, "add_child", ray)
+		undo_redo.add_do_method(node, "add_child", ray, true)
 		undo_redo.add_do_method(ray, "set_owner", root)
 		undo_redo.add_do_reference(ray)
 		undo_redo.add_undo_method(node, "remove_child", ray)
@@ -507,9 +490,14 @@ func _setup_physics_body(params: Dictionary) -> Dictionary:
 		"applied": applied,
 	}
 	var ignored := (_CHARACTER_VALUES + _RIGID_VALUES).filter(func(key: String) -> bool: return params.has(key) and not applied.has(key))
+	var notes := PackedStringArray()
 	if not ignored.is_empty():
 		out["ignored"] = ignored
-		out["note"] = "A %s does not have: %s" % [node.get_class(), ", ".join(ignored)]
+		notes.append("A %s does not have: %s" % [node.get_class(), ", ".join(ignored)])
+	if (applied.has("contact_monitor") or applied.has("max_contacts_reported")) and node.get("contact_monitor") and node.get("max_contacts_reported") == 0:
+		notes.append("max_contacts_reported is 0, so body_entered and body_exited never come. Set it to 1 or more as well.")
+	if not notes.is_empty():
+		out["note"] = ". ".join(notes)
 	return success(out)
 	return success({
 		"node_path": str(root.get_path_to(node)),
@@ -541,7 +529,7 @@ func _get_collision_info(params: Dictionary) -> Dictionary:
 
 	# Collect physics body properties
 	if "collision_layer" in node:
-		var dim := _detect_dimension(node)
+		var dim := Dimension.of(node)
 		if dim.is_empty():
 			dim = "2d"
 		info["collision_layer"] = node.get("collision_layer")
@@ -664,7 +652,7 @@ func _get_collision_info(params: Dictionary) -> Dictionary:
 
 	info["collision_shapes"] = shapes
 	info["raycasts"] = raycasts
-	info["physics_engine"] = _get_physics_engine_info(_detect_dimension(node))
+	info["physics_engine"] = _get_physics_engine_info(Dimension.of(node))
 
 	return success(info)
 

@@ -8,6 +8,7 @@ const MAX_LOG_ENTRIES := 200
 const PanelColors := preload("res://addons/godot_mcp/ui/panel_colors.gd")
 const HistoryTab := preload("res://addons/godot_mcp/ui/history_tab.gd")
 const T := preload("res://addons/godot_mcp/ui/panel_text.gd")
+const UpdateCheck := preload("res://addons/godot_mcp/ui/update_check.gd")
 
 const BASE_PORT := 6505
 const MAX_PORT := 6509
@@ -18,6 +19,10 @@ var _colors := PanelColors.on([Color(0.2, 0.2, 0.2)])  # readable in the theme o
 var _status_icon: Label
 var _status_label: Label
 var _client_count_label: Label
+var _update_button: Button
+var _update_line: HBoxContainer  # what came of the button; hidden until then
+var _update_text: Label
+var _update_page: Button
 
 # Tabs
 var _tab_container: TabContainer
@@ -141,6 +146,7 @@ func _build_ui() -> void:
 	_client_count_label = Label.new()
 	_client_count_label.text = T.t("Clients: %d") % 0
 	header.add_child(_client_count_label)
+	_build_update_check(header)
 
 	# Separator
 	var sep := HSeparator.new()
@@ -158,6 +164,45 @@ func _build_ui() -> void:
 	_build_tools_tab()
 	for i in _tab_container.get_tab_count():
 		_tab_container.set_tab_title(i, T.t(_tab_container.get_tab_title(i)))
+
+
+func _build_update_check(header: HBoxContainer) -> void:
+	_update_button = Button.new()
+	_update_button.text = T.t("Check for updates")
+	_update_button.tooltip_text = T.t("Asks GitHub for the number of the newest version. The add-on does that only when you press this, and sends nothing about you, your project or this version.")
+	_update_button.pressed.connect(_on_check_for_updates)
+	header.add_child(_update_button)
+
+	_update_line = HBoxContainer.new()
+	_update_line.visible = false
+	add_child(_update_line)
+	_update_text = Label.new()
+	_update_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_update_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART  # must not widen the dock
+	_update_line.add_child(_update_text)
+	_update_page = Button.new()
+	_update_page.text = T.t("Open the page")
+	_update_page.tooltip_text = UpdateCheck.PAGE
+	_update_page.pressed.connect(func() -> void: OS.shell_open(UpdateCheck.PAGE))
+	_update_line.add_child(_update_page)
+	var close := Button.new()
+	close.text = T.t("Close")
+	close.pressed.connect(func() -> void: _update_line.hide())
+	_update_line.add_child(close)
+
+
+func _on_check_for_updates() -> void:
+	_update_button.disabled = true
+	_update_text.text = T.t("Asking GitHub...")
+	_update_page.visible = false
+	_update_line.visible = true
+	var check := UpdateCheck.new()
+	add_child(check)
+	var answer: Dictionary = await check.ask()
+	check.queue_free()
+	_update_text.text = answer["text"]
+	_update_page.visible = true
+	_update_button.disabled = false
 
 
 func _build_activity_tab() -> void:

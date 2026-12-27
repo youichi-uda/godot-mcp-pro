@@ -153,7 +153,7 @@ export function registerEditorTools(
 
   server.tool(
     "reload_project",
-    "Rescan the Godot project filesystem and reload scripts that changed on disk (no reconnection needed). Waits for the scan, up to 15 s, and lists scripts_reloaded and kept_unsaved (left alone: the script editor has unsaved changes in them). If a large asset cannot be loaded yet, call it again after a few seconds.",
+    "Rescan the Godot project filesystem and reload scripts and project settings that changed on disk (no reconnection needed). Waits for the scan, up to 15 s, and lists scripts_reloaded and kept_unsaved (left alone: the script editor has unsaved changes in them). If a large asset cannot be loaded yet, call it again after a few seconds.",
     {},
     async () => {
       try {

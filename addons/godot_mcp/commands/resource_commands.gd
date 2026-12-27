@@ -2,6 +2,7 @@
 extends "res://addons/godot_mcp/commands/base_command.gd"
 
 const PropertyParser := preload("res://addons/godot_mcp/utils/property_parser.gd")
+const EditedResources := preload("res://addons/godot_mcp/utils/edited_resources.gd")
 
 
 func get_commands() -> Dictionary:
@@ -70,6 +71,8 @@ func _read_resource(params: Dictionary) -> Dictionary:
 	if is_scene_resource_path(path):
 		return error_invalid_params("'%s' is a scene: it has nodes, not properties. Use open_scene with get_scene_tree and get_node_properties, get_scene_exports, or get_scene_file_content." % path)
 
+	# With the old text of its script, a new field would not be there.
+	var not_read: Dictionary = refresh_scripts([path])["not_read"]
 	var resource := _load_from_disk(path)
 	if resource == null:
 		return error_internal("Failed to load resource: %s" % path)
@@ -92,6 +95,9 @@ func _read_resource(params: Dictionary) -> Dictionary:
 	}
 	if ResourceLoader.has_cached(path) and not same_content(ResourceLoader.load(path), resource):
 		payload["note"] = "These are the values in the file. The editor has other ones in memory: changes that are not saved, or an older state of the file."
+		payload["versions"] = both_versions(path)
+	if not not_read.is_empty():
+		payload["note"] = (str(payload.get("note", "")) + " Values of new fields are missing here, because of %s." % scripts_not_read_text(not_read)).strip_edges()
 	return success(payload)
 
 
@@ -125,6 +131,18 @@ func _edit_resource(params: Dictionary) -> Dictionary:
 	if not blocked.is_empty():
 		return blocked
 
+	# Values of fields that Godot does not know would be gone from the file.
+	var not_read: Dictionary = refresh_scripts([path])["not_read"]
+	var in_file := _load_from_disk(path)
+	var unknown: Array = EditedResources.missing_of(path, in_file).get("names", []) if in_file != null else []
+	if unknown.any(is_shader_value):
+		for shader: Shader in _broken_shaders_of(in_file, path):
+			not_read[shader.resource_path if not shader.resource_path.is_empty() else "the shader in " + path] = "it does not compile"
+	not_read = _not_read_for(unknown, not_read, path)
+	if not not_read.is_empty() and not unknown.is_empty():
+		return error_conflict("Nothing was changed. Godot has no field for these values of '%s': %s. The reason is %s. Saving would take them out of the file." % [path, ResourceFiles.names(unknown), scripts_not_read_text(not_read)], {
+			"suggestion": HOW_TO_READ_SCRIPTS,
+		})
 	var resource: Resource = ResourceLoader.load(path)
 	if resource == null:
 		return error_internal("Failed to load resource: %s" % path)
@@ -132,14 +150,28 @@ func _edit_resource(params: Dictionary) -> Dictionary:
 	# Saving writes the whole resource from memory. When another program changed
 	# the file since, take that over first. And what the editor could not read
 	# (a picture that is not imported yet) would be gone from the file.
-	var current := bring_up_to_date(resource, path)
+	var current := bring_up_to_date(resource, path, false, new_props.keys())
 	if current.has("error"):
 		return current
 	resource = current["resource"]
 	var kept := keep_references(resource, path, new_props.keys())
 	if kept.has("error"):
 		return kept
-	var reloaded: String = " ".join(PackedStringArray([current["note"], kept.get("note", "")])).strip_edges()
+	var dropped := "The file had lines that its script or type has no property for, and they are gone now: %s." % ResourceFiles.names(unknown) if not unknown.is_empty() else ""
+	var reloaded: String = " ".join(PackedStringArray([current["note"], kept.get("note", ""), dropped])).strip_edges()
+	# What somebody changed in the Inspector and did not save goes into the file as well.
+	var also_saved: Array = []
+	if in_file != null and in_file != resource and in_file.get_class() == resource.get_class():
+		var names := stored_properties(resource)
+		for property in stored_properties(in_file):
+			if not property in names:
+				names.append(property)
+		for property in names:
+			var now: Variant = resource.get(property)
+			var saved: Variant = in_file.get(property)
+			# A file has fewer digits of a number than the memory: that is no change.
+			if not new_props.has(property) and not ResourceFiles.same_content(now, saved, 1) and var_to_str(now) != var_to_str(saved):
+				also_saved.append(property)
 
 	# All or nothing: the resource is shared with whatever uses it, so one value
 	# that cannot be set puts the others back.
@@ -167,12 +199,20 @@ func _edit_resource(params: Dictionary) -> Dictionary:
 		_put_values_back(resource, before)
 		return not_saved
 	_note_written(resource.resource_path)
+	# Some properties are only saved together with others.
+	var in_the_file := stored_properties(resource)
+	for prop_name: String in changed:
+		if not prop_name.get_slice(":", 0) in in_the_file:
+			changed[prop_name]["note"] = (str(changed[prop_name].get("note", "")) + " Not in the file: Godot does not save this property of a %s as it is now." % resource.get_class()).strip_edges()
 
 	var payload := {
 		"path": path,
 		"type": resource.get_class(),
 		"changed": changed,
+		"undo": "Not in Ctrl+Z, which would take back the change before this one. To go back, set the old values again.",
 	}
+	if not also_saved.is_empty():
+		payload["also_saved"] = also_saved
 	if not reloaded.is_empty():
 		payload["note"] = reloaded
 	return success(payload)
@@ -313,7 +353,8 @@ const _NATIVE_EXTENSIONS := [
 ## in .godot/imported/<file>-<hash>.md5 matches the file on disk) and the
 ## editor is idle (no scan, no progress dialog). If the editor goes idle with
 ## files still pending, it rescans once, then asks for those files to be
-## imported directly.
+## imported directly. A picture that could not be imported and was replaced since
+## is imported again at once: Godot itself never tries that one again.
 func _wait_for_import(params: Dictionary) -> Dictionary:
 	var raw: Variant = params.get("paths", [])
 	if raw is String:
@@ -339,6 +380,7 @@ func _wait_for_import(params: Dictionary) -> Dictionary:
 
 	var rescanned := false
 	var reimport_requested := false
+	var tried_again := {}
 	var idle_since := -1
 	var files := {}
 	var all_done := false
@@ -363,6 +405,13 @@ func _wait_for_import(params: Dictionary) -> Dictionary:
 			break
 		if now >= deadline:
 			break
+		var replaced := PackedStringArray(paths.filter(func(path: String) -> bool: return files[path].has("failed_before") and not tried_again.has(path)))
+		if not replaced.is_empty() and not busy["busy"]:
+			for path in replaced:
+				tried_again[path] = true
+			idle_since = -1
+			fs.reimport_files(replaced)
+			continue
 		if not all_done and idle_since >= 0 and now - idle_since > 1500:
 			if not rescanned:
 				rescanned = true
@@ -386,7 +435,7 @@ func _wait_for_import(params: Dictionary) -> Dictionary:
 		"waited_ms": Time.get_ticks_msec() - start,
 		"files": files,
 		"rescanned": rescanned,
-		"reimport_requested": reimport_requested,
+		"reimport_requested": reimport_requested or not tried_again.is_empty(),
 		"editor_busy": busy,
 	}
 	if not done:
@@ -417,6 +466,8 @@ func _import_status(path: String) -> Dictionary:
 	if importer == "keep" or importer == "skip":
 		return {"state": "ready", "importer": importer}
 	if cfg.has_section_key("remap", "valid") and not bool(cfg.get_value("remap", "valid", true)):
+		if was_replaced_since_it_failed(path):
+			return {"state": "stale", "importer": importer, "failed_before": true, "reason": "the import of an older version failed, and the file was changed since"}
 		return {"state": "failed", "importer": importer, "reason": "Godot marked the import invalid (see get_editor_errors)"}
 
 	var dest_files: Variant = cfg.get_value("deps", "dest_files", [])
@@ -428,13 +479,7 @@ func _import_status(path: String) -> Dictionary:
 	var md5_path := _import_md5_path(path, dest_files)
 	if md5_path.is_empty() or not FileAccess.file_exists(md5_path):
 		return {"state": "pending", "importer": importer, "reason": "no import md5 record yet"}
-	var recorded := ""
-	var text := FileAccess.get_file_as_string(md5_path)
-	var re := RegEx.new()
-	re.compile("source_md5\\s*=\\s*\"([0-9a-fA-F]+)\"")
-	var m := re.search(text)
-	if m != null:
-		recorded = m.get_string(1).to_lower()
+	var recorded := _imported_md5(md5_path)
 	if recorded.is_empty():
 		return {"state": "pending", "importer": importer, "reason": "import md5 record has no source_md5"}
 	if recorded != FileAccess.get_md5(path).to_lower():
@@ -442,10 +487,39 @@ func _import_status(path: String) -> Dictionary:
 	return {"state": "imported", "importer": importer}
 
 
+## The MD5 that the file had when Godot imported it, or tried to.
+static func _imported_md5(md5_path: String) -> String:
+	var re := RegEx.create_from_string("source_md5\\s*=\\s*\"([0-9a-fA-F]+)\"")
+	var m := re.search(FileAccess.get_file_as_string(md5_path)) if FileAccess.file_exists(md5_path) else null
+	return m.get_string(1).to_lower() if m != null else ""
+
+
+## For a file whose import failed: is it another one now?
+static func was_replaced_since_it_failed(path: String) -> bool:
+	var tried := _imported_md5(_import_md5_path(path, []))
+	return not tried.is_empty() and FileAccess.file_exists(path) and not _md5_now(path) in ["", tried]
+
+
+static var _md5s := {}  # path -> [time of the file, its MD5]
+
+
+## wait_for_import looks ten times a second, and the file can be a very large one: it is
+## read again only when its time is another one, or so new that a second change can have the same.
+static func _md5_now(path: String) -> String:
+	var time := FileAccess.get_modified_time(path)
+	var known: Variant = _md5s.get(path)
+	if known == null or known[0] != time:
+		known = [time, FileAccess.get_md5(path).to_lower()]
+		if not known[1].is_empty() and Time.get_unix_time_from_system() - time > 2.0:
+			_md5s[path] = known
+	return known[1]
+
+
 ## .godot/imported/<file>-<md5 of res path>.md5, as Godot's import base
 ## path. Falls back to the prefix of the first imported file.
-func _import_md5_path(path: String, dest_files: Variant) -> String:
-	var computed := "res://.godot/imported/%s-%s.md5" % [path.get_file(), path.md5_text()]
+static func _import_md5_path(path: String, dest_files: Variant) -> String:
+	var folder := ".godot" if ProjectSettings.get_setting_with_override("application/config/use_hidden_project_data_directory") else "godot"
+	var computed := "res://%s/imported/%s-%s.md5" % [folder, path.get_file(), path.md5_text()]
 	if FileAccess.file_exists(computed):
 		return computed
 	if (dest_files is Array or dest_files is PackedStringArray) and dest_files.size() > 0:

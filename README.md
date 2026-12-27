@@ -3,6 +3,8 @@
 A free [MCP](https://modelcontextprotocol.io/) server and editor plugin for Godot 4.4 and later. Your AI assistant works in the Godot editor you have open: it builds scenes, writes GDScript or C#, starts the game, plays it with simulated input, looks at it, reads the errors and fixes them.
 
 - **63 tools**, for scenes, nodes, scripts, project settings, the running game, input, tile maps, UI layout, materials, collision shapes and animations
+- **It looks inside the running game.** The AI reads the values of nodes and script variables while the game runs, and changes them with a line of GDScript (`execute_game_script`) to try an idea. A changed value is gone when the game stops; the fix itself goes into the script
+- **Godot itself checks the scripts.** After an edit the AI gets Godot's own errors with the line.
 - **Nothing to install first.** The Windows download includes Node.js; on macOS and Linux the setup offers to fetch it. No Python, no uv, no `npm install`
 - **It can say why it does not work.** `check_connection` finds out why the AI does not reach the editor, and how to fix it; `setup.cmd doctor` does the same without an AI
 - **What the AI changed can be undone.** The plugin makes a checkpoint when the editor has copied the project after it started, or else before the first change. Its History tab shows what tools changed, line by line, and puts back all of it or the files you choose
@@ -28,7 +30,7 @@ The setup copies the plugin into the project and enables it, adds the server to 
 | `setup.cmd undo` | puts back the files that the last run changed |
 | `setup.cmd --help` | all commands and options |
 
-On macOS and Linux: `sh setup.sh doctor --project <dir>`, and so on. **Updating:** extract the new zip over the old folder and run the setup again.
+On macOS and Linux: `sh setup.sh doctor --project <dir>`, and so on. **Updating:** close Godot, extract the new zip over the old folder, run the setup again, and start Godot. If Godot was open meanwhile, close it and start it again.
 
 ### From source
 
@@ -69,6 +71,8 @@ Copy `addons/godot_mcp` into your project, enable it in *Project > Project Setti
 | **Input** (5) | `simulate_key` `simulate_mouse_click` `simulate_mouse_move` `simulate_action` `simulate_sequence` |
 | **Errors, pictures, editor** (5) | `get_editor_errors` `get_output_log` `get_editor_screenshot` `get_game_screenshot` `reload_project` |
 | **Connection** (3) | `check_connection` `wait_for_editor` `get_edition_info` |
+
+There are no breakpoints, and the AI does not go through the code line by line; use Godot's own script editor for that.
 
 `add_node` and `update_property` work with every node type and property, so lights, cameras, particles or audio players can be built with them too, one property at a time.
 
@@ -113,9 +117,9 @@ For clients that connect by URL: `node server/build/index.js --http` and `http:/
 
 ## Tested on
 
-Version 1.30.3 differs from 1.30.2 only in the Node.js (26.15.1) and in which Node.js the setup accepts. Tested with 1.30.2: the addon, which both editions share, with Godot 4.4.1 and 4.8 on Ubuntu 22.04, Windows 11 and macOS (Apple silicon), and in part with 4.5.1, 4.6.2 and 4.7.2 on Ubuntu. The Free Edition itself with 4.4.1 and 4.8 on Windows 11, C# with Godot .NET included, and with 4.8 on macOS: every tool was called in an editor without a window, from an empty project to a game that is played, fails, is fixed and works. The setup was tested on Windows 11 without Node.js.
+Version 1.32.0: the addon, which both editions share, with Godot 4.4.1 and 4.8 on Ubuntu 22.04, Windows 11 and macOS (Apple silicon), and in part with 4.5.1, 4.6.2 and 4.7.2 on Ubuntu. The Free Edition itself with 4.4.1 and 4.8 on Windows 11, C# with Godot .NET included, and with 4.8 on macOS: every tool was called in an editor without a window, from an empty project to a game that is played, fails, is fixed and works. The setup was tested on Windows 11 without Node.js.
 
-Not tested: C# on macOS and Linux, Windows on Arm.
+Not tested for this version: C# on macOS and Linux, Windows on Arm.
 
 ## Help and contributing
 

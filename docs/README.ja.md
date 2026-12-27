@@ -2,7 +2,7 @@
 
 # Godot MCP Pro
 
-AI駆動のGodotゲーム開発のためのプレミアムMCP（Model Context Protocol）サーバー。ClaudeなどのAIアシスタントをGodotエディタに直接接続し、**207の強力なツール**を提供します。
+AI駆動のGodotゲーム開発のためのプレミアムMCP（Model Context Protocol）サーバー。ClaudeなどのAIアシスタントをGodotエディタに直接接続し、**209の強力なツール**を提供します。
 
 ## アーキテクチャ
 
@@ -18,7 +18,7 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 
 ## このリポジトリの内容
 
-> このリポジトリには、[無料版](../README.md)（63ツール。サーバーとプラグイン）と、両方の版で使うプラグインが入っています。無料版は [Releases](https://github.com/youichi-uda/godot-mcp-pro/releases/latest) からダウンロードできます。このページで説明しているフル版（207ツール）のサーバーは、有料パッケージに入っています（**買い切り**、生涯アップデート付き）:
+> このリポジトリには、[無料版](../README.md)（63ツール。サーバーとプラグイン）と、両方の版で使うプラグインが入っています。無料版は [Releases](https://github.com/youichi-uda/godot-mcp-pro/releases/latest) からダウンロードできます。このページで説明しているフル版（209ツール）のサーバーは、有料パッケージに入っています（**買い切り**、生涯アップデート付き）:
 >
 > - **Buy Me a Coffee**: <https://buymeacoffee.com/y1uda/extras>
 > - **itch.io**: <https://y1uda.itch.io/godot-mcp-pro>
@@ -44,13 +44,13 @@ Godot MCP Proは、各クライアントのツール数や定義の大きさの�
 
 | モード | ツール数 | 最適な用途 |
 |------|-------|----------|
-| **Full**（デフォルト） | 207 | Claude Code, Cline, VS Code Copilot, Cursor |
+| **Full**（デフォルト） | 209 | Claude Code, Cline, VS Code Copilot, Cursor |
 | **Code** (`--code`) | 3 | すべてのツール定義をコンテキストに入れるクライアント |
 | **3D** (`--3d`) | 100 | 3Dが必要なAntigravityなど、ツール上限100のクライアント |
-| **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
+| **Lite** (`--lite`) | 94 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode、コンテキストの小さいローカルLLM |
 
-**Code**は、3つのツールで207すべてに届きます。AIが読む定義は約220,000文字ではなく約5,000文字です。
+**Code**は、3つのツールで209すべてに届きます。AIが読む定義は約220,000文字ではなく約5,000文字です。
 
 `--3d`はコアツールに加えて物理、AnimationTree、ナビゲーションを含みますが、100ツールの上限に収めるため`uid_to_project_path`、`project_path_to_uid`、`compare_screenshots`、`clear_output`、`close_script`、`reload_open_scripts`、`set_anchor_preset`、`click_button_by_text`、`clear_editor_selection`、`reload_plugin`、`build_csharp`、`show_editor_dock`を除外しています。
 
@@ -128,7 +128,7 @@ FullとCodeでは、AIも自分の変更を戻せます。Lite、3D、Minimalで
 
 **Gitの代わりにはなりません。** 控えはプロジェクトの中の`.godot_mcp/`に入り（Gitの対象外）、合わせて1 GBまでです。ファイルの中身がそのまま入るので、プロジェクトを人に渡すときはこのフォルダを除いてください。1つ20 MBを超えるバイナリファイルと、合計500 MBを超える分は控えません。大きなプロジェクトでは最初の控えに時間がかかり（手元のPCで1万ファイルに30〜45秒）、その間、変更するツールは待つように答えます。最初のチェックポイントより前や、プロジェクトのフォルダの外は戻せません。ほかの制限: [Known limits](FULL-VERSION.md#known-limits-of-125)（英語）。
 
-## 全207ツール
+## 全209ツール
 
 ### プロジェクトツール (10)
 | ツール | 説明 |
@@ -144,13 +144,14 @@ FullとCodeでは、AIも自分の変更を戻せます。Lite、3D、Minimalで
 | `add_autoload` | オートロードシングルトンを登録 |
 | `remove_autoload` | オートロードシングルトンを削除 |
 
-### シーンツール (10)
+### シーンツール (11)
 | ツール | 説明 |
 |------|-------------|
 | `get_scene_tree` | 階層付きライブシーンツリー |
 | `get_scene_file_content` | .tscnファイルの生コンテンツ |
 | `create_scene` | 新規シーンファイルを作成 |
 | `open_scene` | エディタでシーンを開く |
+| `reload_scene_from_path` | エディターの外で変わったファイルから、開いているシーンを読み直す |
 | `delete_scene` | シーンファイルを削除 |
 | `add_scene_instance` | シーンを子ノードとしてインスタンス化 |
 | `play_scene` | シーンを実行（main/current/custom） |
@@ -414,6 +415,11 @@ FullとCodeでは、AIも自分の変更を戻せます。Lite、3D、Minimalで
 | `run_stress_test` | パフォーマンスのストレステストを実行 |
 | `set_game_speed` | 実行中ゲームのEngine.time_scaleを読み取り/設定（スローモーション/早送り） |
 | `get_test_report` | テスト結果レポートを取得 |
+
+### スモークテスト (1)
+| ツール | 説明 |
+|------|-------------|
+| `run_smoke_test` | ゲーム全体を自動で一度遊ぶ: ボタンを押し、入力アクションを使い、すべてのシーンを開く。スクリプトのエラー（ファイル、行、直前の入力つき）、クラッシュ、固まり、押しても何も起きないボタンや隠れたボタン、終わらない落下、画面の画像を返す |
 
 ### バグ再現ツール (4)
 | ツール | 説明 |

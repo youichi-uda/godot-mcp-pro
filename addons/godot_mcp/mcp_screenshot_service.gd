@@ -3,7 +3,11 @@
 extends Node
 
 const REQUEST_PATH := "user://mcp_screenshot_request"
-const SCREENSHOT_PATH := "user://mcp_screenshot.png"
+## %s: the request_id. So two calls never get each other's picture.
+const SCREENSHOT_PATH := "user://mcp_picture_%s.png"
+## The size of the game in its own coordinates, for the editor. It is there before the
+## picture is. plain: they only differ from the places in the picture by a factor.
+const VIEW_PATH := "user://mcp_picture_%s.view"
 const FIRST_FRAMES := 3
 const RequestOwner := preload("res://addons/godot_mcp/utils/request_owner.gd")
 const Pictures := preload("res://addons/godot_mcp/utils/pictures.gd")
@@ -23,11 +27,15 @@ func _ready() -> void:
 
 
 func _process(_delta: float) -> void:
-	if not _requests.read(REQUEST_PATH).is_empty():
-		_take_screenshot()
+	var request: Variant = _requests.read(REQUEST_PATH)
+	if request.is_empty():
+		return
+	request = JSON.parse_string(request) if request.begins_with("{") else null
+	if request is Dictionary and str(request.get("request_id", "")).is_valid_filename():
+		_take_screenshot(str(request["request_id"]))
 
 
-func _take_screenshot() -> void:
+func _take_screenshot(id: String) -> void:
 	# Wait one frame so the viewport has a fully rendered image
 	# process_always=true (default) so the timer ticks even when tree is paused;
 	# and in real time, or a game in slow motion (a small Engine.time_scale)
@@ -48,4 +56,9 @@ func _take_screenshot() -> void:
 	if image == null:
 		return
 
-	Pictures.as_shown(image, viewport).save_png(SCREENSHOT_PATH)
+	var size := viewport.get_visible_rect().size
+	var file := FileAccess.open(VIEW_PATH % id, FileAccess.WRITE)
+	if file != null:
+		file.store_string(JSON.stringify({"width": size.x, "height": size.y, "plain": viewport.global_canvas_transform == Transform2D.IDENTITY}))
+		file.close()
+	Pictures.as_shown(image, viewport).save_png(SCREENSHOT_PATH % id)

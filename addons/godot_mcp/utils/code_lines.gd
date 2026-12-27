@@ -8,12 +8,15 @@ extends RefCounted
 
 ## Functions at the first column of `code` cannot stand inside the function that
 ## the rest of the code is put into. {"functions": …, "body": …}: both are texts.
-## `nothing_to_run`: only functions, and nobody calls one.
+## `nothing_to_run`: only functions, and nobody calls one. `function_lines` and
+## `body_lines`: which line of `code`, from 1, each line of them was.
 static func split_functions(code: String) -> Dictionary:
 	var lines := code.split("\n")
 	var in_text := begin_in_text(code)
 	var functions: PackedStringArray = []
 	var body: PackedStringArray = []
+	var function_lines: Array[int] = []
+	var body_lines: Array[int] = []
 	var starts: Array[int] = []  # lines of `code` with the head of a function
 	var ends: Array[int] = []
 	var only_functions := true
@@ -38,7 +41,8 @@ static func split_functions(code: String) -> Dictionary:
 		elif not line.strip_edges().is_empty() and not line.begins_with("#"):
 			only_functions = false
 		(functions if inside else body).append(line)
-	var out := {"functions": "\n".join(functions), "body": "\n".join(body), "nothing_to_run": only_functions and not starts.is_empty()}
+		(function_lines if inside else body_lines).append(i + 1)
+	var out := {"functions": "\n".join(functions), "body": "\n".join(body), "nothing_to_run": only_functions and not starts.is_empty(), "function_lines": function_lines, "body_lines": body_lines}
 	if not out["nothing_to_run"]:
 		return out
 
@@ -57,6 +61,7 @@ static func split_functions(code: String) -> Dictionary:
 	var named := RegEx.create_from_string("(?<![\\w.$%%/])%s\\b|\\bself\\.%s\\b" % [m.get_string(1), m.get_string(1)])
 	var plain := without_texts(code).split("\n")
 	var own: PackedStringArray = [m.get_string(2).strip_edges(true, false)]
+	var own_lines: Array[int] = [starts[entry] + 1]
 	for i in lines.size():
 		if i == starts[entry]:
 			continue
@@ -64,7 +69,22 @@ static func split_functions(code: String) -> Dictionary:
 			return out  # it calls itself, or another function does
 		if i > starts[entry] and i <= ends[entry]:
 			own.append(lines[i] if in_text[i] else lines[i].trim_prefix("\t"))
-	return {"functions": out["functions"], "body": "\n".join(own), "nothing_to_run": false}
+			own_lines.append(i + 1)
+	return {"functions": out["functions"], "body": "\n".join(own), "nothing_to_run": false, "function_lines": function_lines, "body_lines": own_lines}
+
+
+## `source` with `var name = ` instead of `var name := ` in this line (from 1), or
+## in one of the two before it, where a long statement began. "" when it is not there.
+static func without_inferred_type(source: String, line: int, variable: String) -> String:
+	var lines := source.split("\n")
+	var plain := without_texts(source).split("\n")
+	var declared := RegEx.create_from_string("\\bvar\\s+%s\\s*(:)\\s*=" % variable)
+	for at in range(mini(line, lines.size()) - 1, maxi(line - 4, -1), -1):
+		var m := declared.search(plain[at])
+		if m != null:
+			lines[at] = lines[at].left(m.get_start(1)) + lines[at].substr(m.get_start(1) + 1)
+			return "\n".join(lines)
+	return ""
 
 
 ## For the person or AI that sent the code.

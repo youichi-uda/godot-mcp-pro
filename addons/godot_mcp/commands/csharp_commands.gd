@@ -14,7 +14,7 @@ extends "res://addons/godot_mcp/commands/headless_commands.gd"
 
 const _BUILD_DEFAULT_TIMEOUT_SEC := 300.0
 const _BUILD_MAX_TIMEOUT_SEC := 1800.0
-const _MAX_DIAGNOSTICS := 200
+const MAX_DIAGNOSTICS := 200
 const _CSHARP_PROJECT_TYPE_GUID := "{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}"
 
 
@@ -182,10 +182,12 @@ func _build_csharp(params: Dictionary) -> Dictionary:
 	var payload := await build(params)
 	if payload.has("error_response"):
 		return payload["error_response"]
+	for key: String in ["errors", "warnings"]:
+		payload[key] = (payload[key] as Array).slice(0, MAX_DIAGNOSTICS)
 	return success(payload)
 
 
-## Runs the build and returns the result payload, or {"error_response": ...}.
+## Runs the build and returns the result payload, with all errors and warnings, or {"error_response": ...}.
 ## Used by build_csharp and by validate_script for .cs files.
 func build(params: Dictionary) -> Dictionary:
 	var csproj := find_csproj()
@@ -236,7 +238,8 @@ func build(params: Dictionary) -> Dictionary:
 			await _await_process_exit(pid, _KILL_CONFIRM_SEC)
 			break
 	await get_tree().create_timer(0.2).timeout
-	var output := _read_text(paths.log_path)
+	var read: Variant = await _read_log(paths.log_path)
+	var output: String = read if read != null else ""
 	var exit_text := _read_text(paths.exit_path).strip_edges()
 	var exit_code := exit_text.to_int() if exit_text.is_valid_int() else -1
 	paths.cleanup()
@@ -245,6 +248,9 @@ func build(params: Dictionary) -> Dictionary:
 	var parsed := parse_build_output(output)
 	var errors: Array = parsed.errors
 	var warnings: Array = parsed.warnings
+	for item: Dictionary in errors + warnings:
+		if str(item.get("project", "")).to_lower() == csproj.to_lower():
+			item.erase("project")  # only of others
 	var ok := exit_code == 0 and not timed_out and errors.is_empty()
 	var result := {
 		"success": ok,
@@ -255,8 +261,8 @@ func build(params: Dictionary) -> Dictionary:
 		"duration_sec": duration,
 		"error_count": errors.size(),
 		"warning_count": warnings.size(),
-		"errors": errors.slice(0, _MAX_DIAGNOSTICS),
-		"warnings": warnings.slice(0, _MAX_DIAGNOSTICS),
+		"errors": errors,
+		"warnings": warnings,
 		"command": "%s %s" % [dotnet, " ".join(PackedStringArray(args.map(func(x): return str(x))))],
 	}
 	for e: Dictionary in errors:
@@ -270,7 +276,9 @@ func build(params: Dictionary) -> Dictionary:
 		result["note"] = "This editor is not a Godot .NET build, so it cannot load or run the assembly; the build itself still checks the C# code."
 	if timed_out:
 		result["timed_out"] = true
-		result["message"] = "The build exceeded timeout_sec=%s and was stopped." % str(timeout_sec)
+		result["message"] = "The build exceeded timeout_sec=%s and was stopped.%s" % [str(timeout_sec), " What it had printed is not known: the file with its output could not be opened." if read == null else ""]
+	elif read == null and not ok:
+		result["message"] = "The build ended with code %d, but what it printed is not known: the file with its output could not be opened. Errors and warnings are missing here." % exit_code
 	elif not ok and errors.is_empty():
 		# dotnet missing, restore failure without a parsable line, ...
 		var tail := output.substr(maxi(0, output.length() - 4000)).strip_edges()
@@ -280,6 +288,8 @@ func build(params: Dictionary) -> Dictionary:
 		else:
 			result["message"] = "The build failed without a compiler error; see output."
 	elif ok:
+		if read == null:
+			result["message"] = "The build ended with code 0. Its warnings are not known: the file with its output could not be opened."
 		# Give the .NET editor a moment to see the new assembly and reload it.
 		for i in 3:
 			await get_tree().process_frame
@@ -293,8 +303,8 @@ func build(params: Dictionary) -> Dictionary:
 ## {file, line, column, code, message}; duplicates (a solution build repeats
 ## them) are dropped.
 static func parse_build_output(output: String) -> Dictionary:
-	var located := RegEx.create_from_string("^\\s*(.+?)\\((\\d+),(\\d+)(?:,\\d+,\\d+)?\\)\\s*:\\s*(error|warning)\\s+([A-Za-z]+\\d+)\\s*:\\s*(.*?)(?:\\s+\\[[^\\]]+\\])?\\s*$")
-	var general := RegEx.create_from_string("^\\s*(.*?)\\s*:\\s*(error|warning)\\s+([A-Za-z]+\\d+)\\s*:\\s*(.*?)(?:\\s+\\[[^\\]]+\\])?\\s*$")
+	var located := RegEx.create_from_string("^\\s*(.+?)\\((\\d+),(\\d+)(?:,\\d+,\\d+)?\\)\\s*:\\s*(error|warning)\\s+([A-Za-z]+\\d+)\\s*:\\s*(.*?)(?:\\s+\\[([^\\]]+)\\])?\\s*$")
+	var general := RegEx.create_from_string("^\\s*(.*?)\\s*:\\s*(error|warning)\\s+([A-Za-z]+\\d+)\\s*:\\s*(.*?)(?:\\s+\\[([^\\]]+)\\])?\\s*$")
 	var errors: Array = []
 	var warnings: Array = []
 	var seen := {}
@@ -304,6 +314,7 @@ static func parse_build_output(output: String) -> Dictionary:
 			continue
 		var item := {}
 		var severity := ""
+		var project := ""
 		var m := located.search(line)
 		if m:
 			severity = m.get_string(4)
@@ -314,15 +325,19 @@ static func parse_build_output(output: String) -> Dictionary:
 				"code": m.get_string(5),
 				"message": m.get_string(6),
 			}
+			project = m.get_string(7)
 		else:
 			m = general.search(line)
 			if m == null:
 				continue
 			severity = m.get_string(2)
 			item = {"code": m.get_string(3), "message": m.get_string(4)}
+			project = m.get_string(5)
 			var where := m.get_string(1)
 			if not where.is_empty():
 				item["file"] = _to_res_path(where)
+		if not project.is_empty():
+			item["project"] = _to_res_path(project.get_slice("::", 0))
 		var key := "%s|%s|%s|%s|%s" % [severity, item.get("file", ""), item.get("line", 0), item.get("column", 0), item.code + item.message]
 		if seen.has(key):
 			continue

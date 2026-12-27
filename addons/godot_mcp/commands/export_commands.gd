@@ -90,13 +90,38 @@ func _export_project(params: Dictionary) -> Dictionary:
 	var flag := "--export-debug" if debug else "--export-release"
 	var command := '"%s" --headless --path "%s" %s "%s"' % [godot_path, project_path, flag, target_name]
 
-	return success({
+	var out := {
 		"preset": target_name,
 		"export_path": export_path,
 		"debug": debug,
 		"command": command,
 		"message": "Run the command above to export. Direct export from editor plugin is not supported in Godot 4.",
-	})
+	}
+	var unsaved := await _unsaved_scenes_warning()
+	if not unsaved.is_empty():
+		out["warnings"] = [unsaved]
+	return success(out)
+
+
+## An export takes the scenes from their files. "" when nothing is unsaved.
+func _unsaved_scenes_warning() -> String:
+	var unsaved: Variant = get_unsaved_scene_paths()
+	if unsaved == null:
+		# Before Godot 4.7, the "(*)" in the title of the scene's tab. It comes
+		# some frames after an edit.
+		for i in 3:
+			await get_tree().process_frame
+		var editor: Node = load("res://addons/godot_mcp/commands/editor_commands.gd").new()
+		unsaved = editor.call("_unsaved_scenes_from_tabs")
+		editor.free()
+	var known := unsaved is Array
+	var scenes: Array = unsaved if known else Array(get_open_scene_paths())
+	if scenes.is_empty():
+		return ""
+	var names := ", ".join(PackedStringArray(scenes.map(func(path: String) -> String: return path if not path.is_empty() else "a new scene without a file")))
+	if not known:
+		return "It is not known whether open scenes have unsaved changes (%s). Scenes are exported as last saved on disk: call save_scene first if you changed one of them." % names
+	return "Unsaved scenes are exported as last saved on disk: %s. Call save_scene first to include the edits." % names
 
 
 ## ── export_patch_pck ──────────────────────────────────────────────────────
@@ -244,9 +269,9 @@ func _export_patch_pck(params: Dictionary) -> Dictionary:
 				)
 
 	var warnings: Array = []
-	var unsaved: Variant = get_unsaved_scene_paths()
-	if unsaved is Array and not (unsaved as Array).is_empty():
-		warnings.append("Unsaved scenes are exported as last saved on disk: %s. Call save_scene first to include the edits." % ", ".join(PackedStringArray(unsaved)))
+	var unsaved := await _unsaved_scenes_warning()
+	if not unsaved.is_empty():
+		warnings.append(unsaved)
 
 	# Godot opens the destination for writing before it knows whether there
 	# is anything to export, so a failed or no-change export used to replace

@@ -364,8 +364,10 @@ func _repro_replay(params: Dictionary) -> Dictionary:
 	var new_checks := false
 	if not (checks["list"] as Array).is_empty():
 		new_checks = _key(checks["list"]) != _key(meta["checks"])
+	if new_checks:
 		meta["checks"] = checks["list"]
-		_save_meta(dir, meta)
+		if _save_meta(dir, meta) != OK:
+			return error(-32000, "%s cannot be written, so the new checks are not kept, and nothing was replayed" % dir.path_join("repro.json"), {"suggestion": "Another program may have the file open, or it is write-protected. Then repeat the call."})
 
 	var rec := _read_events(events_path)
 	var baseline: Dictionary = meta.get("baseline", {})
@@ -429,7 +431,8 @@ func _repro_replay(params: Dictionary) -> Dictionary:
 				out["image_base64"] = pictures["image_base64"]
 				out["image_shows"] = pictures["image_shows"]
 	meta["last_replay"] = {"when": Time.get_datetime_string_from_system(true) + "Z", "verdict": verdict}
-	_save_meta(dir, meta)
+	if _save_meta(dir, meta) != OK:
+		warnings.append("%s could not be written: this result, and the pictures to compare with, are not kept for the next replay." % dir.path_join("repro.json"))
 	if not warnings.is_empty():
 		out["warnings"] = warnings
 	return success(out)

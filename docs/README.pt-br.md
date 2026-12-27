@@ -2,7 +2,7 @@
 
 # Godot MCP Pro
 
-Servidor MCP (Model Context Protocol) premium para desenvolvimento de jogos Godot com IA. Conecta assistentes de IA como o Claude diretamente ao seu editor Godot com **207 ferramentas poderosas**.
+Servidor MCP (Model Context Protocol) premium para desenvolvimento de jogos Godot com IA. Conecta assistentes de IA como o Claude diretamente ao seu editor Godot com **209 ferramentas poderosas**.
 
 ## Arquitetura
 
@@ -18,7 +18,7 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 
 ## O que há neste repositório
 
-> Este repositório contém a [edição gratuita](../README.md) (63 ferramentas: servidor e plugin) e o plugin, usado pelas duas edições. A edição gratuita está em [Releases](https://github.com/youichi-uda/godot-mcp-pro/releases/latest). O servidor da versão completa (207 ferramentas), descrita nesta página, está no pacote pago — **compra única**, atualizações vitalícias:
+> Este repositório contém a [edição gratuita](../README.md) (63 ferramentas: servidor e plugin) e o plugin, usado pelas duas edições. A edição gratuita está em [Releases](https://github.com/youichi-uda/godot-mcp-pro/releases/latest). O servidor da versão completa (209 ferramentas), descrita nesta página, está no pacote pago — **compra única**, atualizações vitalícias:
 >
 > - **Buy Me a Coffee**: <https://buymeacoffee.com/y1uda/extras>
 > - **itch.io**: <https://y1uda.itch.io/godot-mcp-pro>
@@ -43,13 +43,13 @@ O Godot MCP Pro oferece cinco modos para se adequar ao limite de ferramentas de 
 
 | Modo | Ferramentas | Ideal para |
 |------|-------|----------|
-| **Full** (padrão) | 207 | Claude Code, Cline, VS Code Copilot, Cursor |
+| **Full** (padrão) | 209 | Claude Code, Cline, VS Code Copilot, Cursor |
 | **Code** (`--code`) | 3 | Clientes que colocam todas as definições de ferramentas no contexto |
 | **3D** (`--3d`) | 100 | Antigravity e outros clientes com limite de 100 ferramentas que precisam de 3D |
-| **Lite** (`--lite`) | 92 | Windsurf, JetBrains Junie, Gemini CLI |
+| **Lite** (`--lite`) | 94 | Windsurf, JetBrains Junie, Gemini CLI |
 | **Minimal** (`--minimal`) | 35 | OpenCode, LLMs locais com contexto pequeno |
 
-No modo **Code**, 3 ferramentas alcançam as 207, e a IA precisa ler cerca de 5.000 caracteres em vez de cerca de 220.000.
+No modo **Code**, 3 ferramentas alcançam as 209, e a IA precisa ler cerca de 5.000 caracteres em vez de cerca de 220.000.
 
 `--3d` inclui as ferramentas principais mais física, AnimationTree e navegação, mas omite `uid_to_project_path`, `project_path_to_uid`, `compare_screenshots`, `clear_output`, `close_script`, `reload_open_scripts`, `set_anchor_preset`, `click_button_by_text`, `clear_editor_selection`, `reload_plugin`, `build_csharp` e `show_editor_dock` para ficar dentro do limite de 100 ferramentas.
 
@@ -127,7 +127,7 @@ Nos modos Full e Code, a IA também pode desfazer as próprias mudanças. Com Li
 
 **Não substitui o Git.** As cópias ficam dentro do projeto, em `.godot_mcp/` (o Git as ignora), com no máximo 1 GB no total. Elas contêm seus arquivos como são, então deixe essa pasta de fora quando entregar o projeto a alguém. Arquivos binários acima de 20 MB cada, ou acima de 500 MB no total, não são copiados. Em um projeto grande as primeiras cópias demoram um pouco (de 30 a 45 segundos para 10.000 arquivos no nosso computador); até lá, as ferramentas que mudam algo respondem que precisam esperar. Não é possível voltar para antes do primeiro ponto de verificação, e o que está fora da pasta do projeto não é incluído. Outros limites: [Known limits](FULL-VERSION.md#known-limits-of-125) (em inglês).
 
-## Todas as 207 ferramentas
+## Todas as 209 ferramentas
 
 ### Ferramentas de projeto (10)
 | Ferramenta | Descrição |
@@ -143,13 +143,14 @@ Nos modos Full e Code, a IA também pode desfazer as próprias mudanças. Com Li
 | `add_autoload` | Registrar singleton autoload |
 | `remove_autoload` | Remover singleton autoload |
 
-### Ferramentas de cena (10)
+### Ferramentas de cena (11)
 | Ferramenta | Descrição |
 |------|-------------|
 | `get_scene_tree` | Árvore de cena ao vivo com hierarquia |
 | `get_scene_file_content` | Conteúdo bruto do arquivo .tscn |
 | `create_scene` | Criar novos arquivos de cena |
 | `open_scene` | Abrir cena no editor |
+| `reload_scene_from_path` | Recarregar uma cena aberta a partir do arquivo, depois de uma mudança feita fora do editor |
 | `delete_scene` | Excluir arquivo de cena |
 | `add_scene_instance` | Instanciar cena como nó filho |
 | `play_scene` | Executar cena (main/current/custom) |
@@ -413,6 +414,11 @@ Nos modos Full e Code, a IA também pode desfazer as próprias mudanças. Com Li
 | `run_stress_test` | Executar teste de estresse de desempenho |
 | `set_game_speed` | Ler/definir o Engine.time_scale do jogo em execução (câmera lenta / avanço rápido) |
 | `get_test_report` | Obter relatório de resultados dos testes |
+
+### Teste de fumaça (1)
+| Ferramenta | Descrição |
+|------|-------------|
+| `run_smoke_test` | Jogar o jogo inteiro uma vez, de forma automática: apertar os botões, usar as ações de entrada, abrir cada cena. Retorna erros de script com arquivo, linha e a entrada anterior, travamentos, congelamentos, botões que não fazem nada ou estão cobertos, quedas sem fim e uma imagem das telas |
 
 ### Ferramentas de reprodução de bugs (4)
 | Ferramenta | Descrição |

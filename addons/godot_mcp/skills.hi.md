@@ -6,7 +6,7 @@
 
 ## Godot MCP Pro क्या है?
 
-आपके पास 209 MCP tools उपलब्ध हैं जो सीधे Godot 4 editor से कनेक्ट होते हैं। आप scenes बना सकते हैं, scripts लिख सकते हैं, player input simulate कर सकते हैं, running games को inspect कर सकते हैं, और बहुत कुछ — सब कुछ बिना user को इस conversation से बाहर जाए। हर बदलाव Godot के UndoRedo system से होता है, इसलिए user हमेशा Ctrl+Z कर सकता है।
+आपके पास 209 MCP tools उपलब्ध हैं जो सीधे Godot 4 editor से कनेक्ट होते हैं। आप scenes बना सकते हैं, scripts लिख सकते हैं, player input simulate कर सकते हैं, running games को inspect कर सकते हैं, और बहुत कुछ — सब कुछ बिना user को इस conversation से बाहर जाए। खुले scene के ज़्यादातर बदलाव Godot के UndoRedo system से होते हैं, इसलिए user उन्हें Ctrl+Z से वापस ले सकता है। Tool जो सीधे file में लिखता है (scripts, shaders, `edit_resource`, audio buses, project settings), वह Ctrl+Z से वापस नहीं आता: उसके लिए `checkpoint_restore` है।
 
 ## ज़रूरी Workflows
 
@@ -196,6 +196,7 @@ Scripts create या significantly modify करने के बाद, `reloa
 - Precise movement के लिए **छोटी duration** (0.3–0.5 seconds) use करें
 - लंबी duration (1+ second) से overshooting होती है
 - Gameplay testing के लिए, जब InputMap actions defined हों तो `simulate_key` की जगह `simulate_action` prefer करें
+- Field में text type करने के लिए पहले उस पर click करें (`simulate_mouse_click`), फिर `simulate_key` में `text: "नमस्ते"` दें: कोई भी भाषा, line break का मतलब Enter है। जवाब का `focus` बताता है कि focus किस control पर था और उसका text पहले और बाद में क्या था; दोनों की तुलना करें
 
 ### Input को दबाए रखना
 - `simulate_key` में `duration` key को उतने seconds तक दबाए रखता है

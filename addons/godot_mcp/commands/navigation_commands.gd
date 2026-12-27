@@ -2,7 +2,9 @@
 extends "res://addons/godot_mcp/commands/base_command.gd"
 
 const PropertyParser := preload("res://addons/godot_mcp/utils/property_parser.gd")
+const Dimension := preload("res://addons/godot_mcp/utils/dimension.gd")
 const Physics := preload("res://addons/godot_mcp/commands/physics_commands.gd")
+const OwnCopy := preload("res://addons/godot_mcp/utils/own_copy.gd")
 ## Longer than nearly every bake, and below the 30 s after which the server gives up.
 const BAKE_LIMIT_SEC := 24.0
 
@@ -15,22 +17,6 @@ func get_commands() -> Dictionary:
 		"set_navigation_layers": _set_navigation_layers,
 		"get_navigation_info": _get_navigation_info,
 	}
-
-
-func _is_3d_context(node: Node) -> bool:
-	if node is Node3D:
-		return true
-	if node is Node2D:
-		return false
-	# Walk up to detect context
-	var parent := node.get_parent()
-	while parent != null:
-		if parent is Node3D:
-			return true
-		if parent is Node2D:
-			return false
-		parent = parent.get_parent()
-	return false
 
 
 ## Sets the given ones of these values: "" or what was wrong. What Godot only
@@ -55,7 +41,7 @@ func _wanted_mode(params: Dictionary, node: Node) -> Dictionary:
 	match optional_string(params, "mode", "auto").to_lower():
 		"2d": return {"is_3d": false}
 		"3d": return {"is_3d": true}
-		"auto", "": return {"is_3d": _is_3d_context(node)}
+		"auto", "": return {"is_3d": Dimension.of(node) == "3d"}
 	return error_invalid_params("Nothing was added. Unknown mode '%s'. Valid: auto, 2d, 3d" % params["mode"])
 
 
@@ -228,6 +214,7 @@ func _bake_outline(region: NavigationRegion2D, node_path: String, corners: Varia
 		built.make_polygons_from_outlines()
 	if built.get_polygon_count() == 0:
 		return error_invalid_params("Nothing was changed. Godot made no polygon from this outline: its lines must not cross and it must enclose an area.")
+	var original := region.navigation_polygon
 	set_property_with_undo(region, "navigation_polygon", built, "MCP: Bake navigation polygon from outline")
 	var out := {
 		"node_path": node_path,
@@ -243,6 +230,7 @@ func _bake_outline(region: NavigationRegion2D, node_path: String, corners: Varia
 		out["warning"] = "This is the plain outline: walls were NOT cut out. With agent_radius %s kept from every wall, nothing was left. Make the outline larger or agent_radius smaller." % built.agent_radius
 	else:
 		out["note"] = "This is the plain outline: there are no static colliders %s. Walls elsewhere in the scene are not seen." % place
+	OwnCopy.tell(out, [original])
 	return success(out)
 
 

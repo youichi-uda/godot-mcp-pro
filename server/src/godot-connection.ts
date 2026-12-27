@@ -9,13 +9,14 @@ import {
   PendingRequest,
 } from "./utils/types.js";
 import {
+  ConnectionLostError,
   GodotConnectionError,
   GodotCommandError,
   TimeoutError,
 } from "./utils/errors.js";
 import { isLocalUrl } from "./utils/http-host.js";
 import { claimsFromEnv, registerPort, RegistryClaims, sameProject, unregisterPort } from "./utils/port-registry.js";
-import { checkpointTimeMs } from "./utils/read-only.js";
+import { checkpointTimeMs, READ_ONLY_TOOLS } from "./utils/read-only.js";
 
 const BASE_PORT = 6505;
 const MAX_PORT = 6509;
@@ -94,6 +95,8 @@ interface Editor {
   asked: number; // how often; only the last answer counts
   /** Why it did not say which project it has open. */
   problem?: string;
+  /** When the first ping went out that it has not answered. It takes messages in order, so it has not seen what was sent later. */
+  unanswered?: number;
 }
 
 /** What one AI client was told. Over HTTP several of them share the connection. */
@@ -678,7 +681,7 @@ export class GodotConnection {
         this.log("[MCP] Godot editor disconnected");
         this.editors.delete(ws);
         if (editor.project !== undefined) this.gone = [...this.gone.slice(-9), { editor, at: Date.now() }];
-        this.rejectPending(new GodotConnectionError("Godot disconnected"), ws);
+        this.rejectPending(new ConnectionLostError("Godot disconnected"), ws);
         if (this.client === ws) {
           this.client = null;
           this.leftAt = Date.now();
@@ -773,6 +776,9 @@ export class GodotConnection {
         reject(new TimeoutError(method, timeoutMs));
       }, timeoutMs);
 
+      const sentAt = Date.now();
+      const editor = this.editors.get(ws);
+
       const fail = (err: Error) => {
         clearTimeout(timer);
         this.pendingRequests.delete(id);
@@ -781,7 +787,11 @@ export class GodotConnection {
 
       this.pendingRequests.set(id, {
         resolve: resolve as (value: JsonRpcResponse) => void,
-        reject,
+        reject: (err) => {
+          if (!(err instanceof ConnectionLostError)) return reject(err);
+          const unseen = editor?.unanswered !== undefined && editor.unanswered < sentAt;
+          reject(err.about(method, READ_ONLY_TOOLS.has(method), unseen ? "no" : "unknown"));
+        },
         timer,
         ws,
       });
@@ -871,6 +881,7 @@ export class GodotConnection {
 
     const method = (msg as unknown as { method?: string }).method;
     if (method === "pong") {
+      editor.unanswered = undefined;
       if (ws === this.client) this.lastPongAt = Date.now();
       return;
     }
@@ -927,11 +938,13 @@ export class GodotConnection {
         this.log(
           `[MCP] Heartbeat timeout (no pong for ${HEARTBEAT_TIMEOUT_MS}ms) — terminating dead connection`
         );
-        this.rejectPending(new GodotConnectionError("Heartbeat timeout — Godot connection lost"), this.client!);
+        this.rejectPending(new ConnectionLostError(`The connection to Godot was lost (no sign of the editor for ${HEARTBEAT_TIMEOUT_MS / 1000} s)`), this.client!);
         this.client!.terminate(); // "close" does the rest
         return;
       }
 
+      const editor = this.editors.get(this.client!);
+      if (editor) editor.unanswered ??= Date.now();
       this.client!.send(
         JSON.stringify({ jsonrpc: "2.0", method: "ping", params: {} })
       );

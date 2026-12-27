@@ -31,9 +31,9 @@ AI Assistant ←—stdio/MCP—→ Node.js Server ←—WebSocket:6505—→ God
 - **Editor Integration**: Works through Godot's editor API, scene tree and undo history
 - **JSON-RPC 2.0**: Standard protocol with proper error codes and suggestions
 
-**Platforms:** 1.30.3 has the addon of 1.30.2, which was tested with Godot on Windows 11, macOS (Apple silicon) and Linux (Ubuntu 22.04). See [INSTALL.md](../INSTALL.md#tested-on).
+**Platforms:** 1.32.0 was tested with Godot on Windows 11, macOS (Apple silicon) and Linux (Ubuntu 22.04). See [INSTALL.md](../INSTALL.md#tested-on).
 
-**Godot versions:** 4.4 or later. 1.30.2, whose addon is unchanged in 1.30.3, was tested with 4.4.1 and **4.8 stable** (the regression run on Linux, Windows and macOS), and with 4.5.1, 4.6.2 and 4.7.2 (the tests of scenes, nodes and files, on Linux). C# was tested on Godot .NET 4.4.1 and 4.8, on Windows 11. A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
+**Godot versions:** 4.4 or later. 1.32.0 was tested with 4.4.1 and **4.8 stable** (the regression run on Linux, Windows and macOS), and with 4.5.1, 4.6.2 and 4.7.2 (the tests of scenes, nodes and files, on Linux). C# was tested on Godot .NET 4.4.1 and 4.8, on Windows 11. A few tools need 4.6+, 4.7+ or 4.8+ and say so on older versions.
 
 ## What's in this repo
 
@@ -66,6 +66,12 @@ The setup installs and enables the plugin, adds the server to the configuration 
 A recording runs with a fixed time step and random seed. In our tests the positions came out the same. Recordings are files in `res://.godot_mcp/repros/<name>` and can be replayed later.
 
 **What a replay cannot repeat:** `randomize()`, a `RandomNumberGenerator` with its own seed, the real time of day, threads, sound timing, and network play. A game that depends on them may take another path; the result then says so where it can tell (`divergence`, `inconclusive`). Saves in `user://` are replayed from a copy made when the recording began.
+
+## Look inside the running game, check scripts with Godot
+
+- **Values while the game runs.** The AI reads the properties of nodes and the variables of their scripts (`get_game_node_properties`), follows them over several frames (`monitor_properties`), and changes one to try an idea (`set_game_node_property`, or any GDScript with `execute_game_script`). A changed value is gone when the game stops; the fix itself goes into the script.
+- **Errors from Godot itself.** After an edit the AI gets Godot's own errors with the line (`validate_script`). `lint_gdscript` adds the warnings of Godot's script editor, with suggested fixes, also for code that is not in a file yet. A C# file is checked by building the project.
+- **Not included:** breakpoints and going through the code line by line. Use Godot's own script editor for that.
 
 ## Broken references
 
@@ -260,9 +266,9 @@ Groups: project, scene, node, script, editor, input, repro, refs, undo, runtime.
 | Tool | Description |
 |------|-------------|
 | `get_game_scene_tree` | Scene tree of running game |
-| `get_game_node_properties` | Node properties in running game |
+| `get_game_node_properties` | Properties and script variables of a node in the running game |
 | `set_game_node_property` | Set node property in running game |
-| `execute_game_script` | Run GDScript in game context |
+| `execute_game_script` | Run GDScript inside the running game: read and change script variables, call functions, print values back |
 | `capture_frames` | Multi-frame screenshot capture |
 | `record_frames` | Record many frames to PNG files on disk |
 | `monitor_properties` | Record property values over time |
@@ -538,6 +544,7 @@ For 1.24 every tool was tried with wrong names, values and files, and 288 answer
   - put back a part of a scene that both you and a tool edited: a scene goes back as a whole. Its Ctrl+Z history is cleared.
   - copy text that you typed into a script inside a scene file, or changes to a resource in the Inspector, before you save them. Such files are left alone until you do.
   - close a scene tab on Godot 4.4: if a scene that the AI made is open, close its tab first.
+- Save what you changed in a `.tres` file in the Inspector before you go on in another program: when that program writes the same file and you come back to the Godot window, Godot itself reads the file again, and your unsaved change is gone.
 - **When no copy can be made** (the disk is full, the limit is reached), a tool stops before it changes anything. In the History tab you can let tools go on without copies, or switch automatic checkpoints off.
 - **Several projects open in Godot:** without `GODOT_MCP_PROJECT` the server may work with the one you did not mean.
 - **Replays** do not repeat everything, see [What a replay cannot repeat](#record-a-bug-fix-it-replay-it).
