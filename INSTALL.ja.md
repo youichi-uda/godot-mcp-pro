@@ -9,7 +9,7 @@ English: [INSTALL.md](INSTALL.md)
 - **Windows:** 同梱しています。ほかに入れるものも、取得するものもありません。
 - **macOS と Linux:** Node.js 18 以降がなければ、セットアップが確認のうえで公式版（nodejs.org から約 60 MB）をこのフォルダの中に用意します。SHA-256 を照合し、パスワードは不要で、システムのほかの部分は変えません。
 
-すでに Node.js 18 以降が入っていれば、そちらを使います。
+すでに Node.js 18 以降が入っていれば、そちらを使います。ただし 26.0.0〜26.15.0 は、重大な脆弱性（CVE-2026-143945）があるため使いません。26.15.1 以降に更新してください。
 
 ## 導入
 
@@ -46,7 +46,7 @@ sh setup.sh setup --project ~/games/mygame --client claude-code,codex --yes
 
 セットアップの後に自分で編集したファイルは、`undo` が上書きせずに止まります。
 
-**Node.js を取得できない、または起動しないとき**（接続なし、プロキシ、ウイルス対策ソフト、古い OS など）は、Node.js 18 以降（[nodejs.org](https://nodejs.org) の LTS 版、またはパッケージマネージャー）を自分で入れて、セットアップをもう一度実行してください。取得が途中で切れても、ファイルは残りません。プロキシがある場合は、`sh setup.sh` の前に `https_proxy` を設定します。`GMP_NODE_MIRROR` で、`https://nodejs.org/dist` と同じ構成の別の取得先を指定できます。
+**Node.js を取得できない、または起動しないとき**（接続なし、プロキシ、ウイルス対策ソフト、古い OS など）は、Node.js 18 以降（26 系は 26.15.1 以降。[nodejs.org](https://nodejs.org) の LTS 版、またはパッケージマネージャー）を自分で入れて、セットアップをもう一度実行してください。取得が途中で切れても、ファイルは残りません。プロキシがある場合は、`sh setup.sh` の前に `https_proxy` を設定します。`GMP_NODE_MIRROR` で、`https://nodejs.org/dist` と同じ構成の別の取得先を指定できます。
 
 ## 更新
 
@@ -109,6 +109,8 @@ node /path/to/godot-mcp-pro/server/build/index.js --http
 
 ## 確認した環境
 
+1.30.3 で変えたのは、Node.js と、セットアップが使う Node.js の条件だけです。Godot の行の「この版」は、アドオンが同じ 1.30.2 のことです。
+
 | 環境 | 状況 |
 |---|---|
 | Ubuntu 22.04 x64、Godot 4.4.1・4.8 stable | この版で確認: C# を除く回帰試験（コンテナーの中、仮想の X11 画面、ソフトウェア描画）と、1.28.0 からの上書き |
@@ -117,7 +119,7 @@ node /path/to/godot-mcp-pro/server/build/index.js --http
 | Windows 11 x64、Godot 4.4.1・4.8 stable | この版で確認: 回帰試験と、1.28.0 からの上書き。4.6.2 は v1.27.0、4.5.1・4.7.2 .NET は v1.26.0 で確認し、この版では未実施 |
 | C# と Godot .NET 4.4.1・4.8、Windows 11 | この版で確認。macOS と Linux では**未確認** |
 | Node.js を PATH から外した状態からのセットアップ: Windows 11 | この版で確認（setup・doctor・undo・サーバーの起動）。Godot との接続は含みません |
-| Node.js がない状態からのセットアップ: macOS（Apple シリコン）、Ubuntu x64 | v1.24.0 で確認、この版では未実施（Node.js の取得、setup・doctor・repair・undo、サーバーの起動） |
+| Node.js がない状態からのセットアップ: macOS（Apple シリコン）、Ubuntu x64 | 1.30.3 で確認（Node.js 26.15.1 の取得、setup・doctor・repair・undo、サーバーの起動） |
 | Node.js がない状態からのセットアップ: macOS（Intel）、Linux arm64 | **未確認** |
 | ARM 版 Windows | **未確認**。同梱の Node.js は x64 版で、Windows 11 のエミュレーションで動く想定です |
 

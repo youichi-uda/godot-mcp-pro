@@ -105,8 +105,9 @@ describe("--http", () => {
       await r.text();
       const id = r.headers.get("mcp-session-id")!;
       const stop = new AbortController();
-      expect((await fetch(url, { headers: { accept: "text/event-stream", "mcp-session-id": id }, signal: stop.signal })).status).toBe(200);
-      return { id, stop };
+      const stream = await fetch(url, { headers: { accept: "text/event-stream", "mcp-session-id": id }, signal: stop.signal });
+      expect(stream.status).toBe(200);
+      return { id, stop, stream }; // kept: a response that nobody holds is closed when Node.js frees memory
     })();
     // Forgets the one not used for longest, not the one in use.
     for (let i = 0; i < 48; i++) await (await post(hello)).text();
@@ -114,6 +115,7 @@ describe("--http", () => {
     for (let i = 0; i < 60; i++) await (await post(hello)).text();
     expect((await list(ids[1])).status).toBe(404);
     expect((await list(listening.id)).status).toBe(200);
+    expect(listening.stream.bodyUsed).toBe(false);
     listening.stop.abort();
   }, 60_000);
 

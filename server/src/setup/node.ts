@@ -50,12 +50,24 @@ export function nodeVersion(command: string, cwd?: string): string | null {
   return version;
 }
 
-export const usable = (version: string | null): boolean => version !== null && parseInt(version, 10) >= 18;
+/** 26.0.0 to 26.15.0: a critical fault in JSON.parse, corrected in 26.15.1 (CVE-2026-143945). */
+export function faulty(version: string | null): boolean {
+  const [major, minor, patch] = (version ?? "").split(".").map((n) => parseInt(n, 10));
+  return major === 26 && (minor < 15 || (minor === 15 && patch < 1));
+}
+
+export const usable = (version: string | null): boolean => version !== null && parseInt(version, 10) >= 18 && !faulty(version);
+
+/** What is wrong with a version that is not usable. */
+export const why = (version: string): string =>
+  faulty(version) ? "which has a critical fault (CVE-2026-143945), corrected in 26.15.1" : "and 18 or later is needed";
 
 /** The command for a new entry in a client config. */
 export function nodeCommand(serverDir: string, cwd?: string): string {
   if (usable(nodeVersion("node", cwd))) return "node";
-  return nodeInPackage(serverDir) ?? process.execPath;
+  const own = nodeInPackage(serverDir);
+  // A copy that an earlier version fetched can be a faulty one; the Node.js that runs this is then the better choice.
+  return own && (usable(nodeVersion(own)) || !usable(process.versions.node)) ? own : process.execPath;
 }
 
 /** Why a client cannot start this command, as far as that can be told without trying. */
@@ -64,13 +76,13 @@ export function commandProblem(command: string, cwd?: string): string | null {
   if (/^node(\.exe)?$/i.test(command)) {
     const version = nodeVersion(command, cwd);
     if (version === null) return "starts Node.js, which is not installed (or not in the PATH)";
-    if (!usable(version)) return `starts Node.js ${version}, and 18 or later is needed`;
+    if (!usable(version)) return `starts Node.js ${version}, ${why(version)}`;
   } else if (isAbsolute(command)) {
     if (!existsSync(command)) return `starts ${command}, which does not exist`;
     if (/[\\/]node(\.exe)?$/i.test(command)) {
       const version = nodeVersion(command, cwd);
       if (version === null) return `starts ${command}, which does not run`;
-      if (!usable(version)) return `starts Node.js ${version} (${command}), and 18 or later is needed`;
+      if (!usable(version)) return `starts Node.js ${version} (${command}), ${why(version)}`;
     }
   }
   return null;

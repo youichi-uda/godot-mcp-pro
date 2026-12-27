@@ -9,7 +9,7 @@ You need **Godot 4.4 or later**. The server runs on Node.js:
 - **Windows:** included. Nothing else to install or download.
 - **macOS and Linux:** if there is no Node.js 18 or later, the setup offers to fetch the official one (about 60 MB from nodejs.org) into this folder. It checks the SHA-256, needs no password and leaves the rest of the system as it is.
 
-A Node.js 18 or later that is already installed is used instead.
+A Node.js 18 or later that is already installed is used instead, except 26.0.0 to 26.15.0, which have a critical vulnerability (CVE-2026-143945). Please update such a version to 26.15.1 or later.
 
 ## Install
 
@@ -46,7 +46,7 @@ Clients: `claude-code`, `codex`, `claude-desktop`, `cursor`, `vscode`, `antigrav
 
 `undo` refuses a file that was edited after the setup, so your own changes are not lost.
 
-**Node.js could not be fetched or does not start** (no connection, a proxy, an antivirus program, an old system): install Node.js 18 or later yourself, the LTS version from [nodejs.org](https://nodejs.org) or with your package manager, and run the setup again. An interrupted download leaves nothing behind. Behind a proxy, set `https_proxy` before `sh setup.sh`; `GMP_NODE_MIRROR` names another address with the layout of `https://nodejs.org/dist`.
+**Node.js could not be fetched or does not start** (no connection, a proxy, an antivirus program, an old system): install Node.js 18 or later yourself (of 26 only 26.15.1 or later), the LTS version from [nodejs.org](https://nodejs.org) or with your package manager, and run the setup again. An interrupted download leaves nothing behind. Behind a proxy, set `https_proxy` before `sh setup.sh`; `GMP_NODE_MIRROR` names another address with the layout of `https://nodejs.org/dist`.
 
 ## Update
 
@@ -109,6 +109,8 @@ There is no authentication: whoever can reach that address can control the open 
 
 ## Tested on
 
+1.30.3 changes only the Node.js and which Node.js the setup accepts. "This version" in the rows with Godot is 1.30.2, whose addon is the same.
+
 | Platform | Status |
 |---|---|
 | Ubuntu 22.04 x64, Godot 4.4.1 and 4.8 stable | Verified for this version: the regression run without C#, in a container with a virtual X11 display and software rendering, and upgrading from 1.28.0 |
@@ -117,7 +119,7 @@ There is no authentication: whoever can reach that address can control the open 
 | Windows 11 x64, Godot 4.4.1 and 4.8 stable | Verified for this version: the regression run, and upgrading from 1.28.0. 4.6.2 with v1.27.0, 4.5.1 and 4.7.2 .NET with v1.26.0, not repeated for this version |
 | C# with Godot .NET 4.4.1 and 4.8, Windows 11 | Verified for this version. **Not tried** on macOS and Linux |
 | Setup without Node.js in the PATH: Windows 11 | Verified for this version: setup, doctor, undo, server start. Not with Godot |
-| Setup without Node.js: macOS on Apple silicon, Ubuntu x64 | Verified with v1.24.0, not repeated for this version: fetching Node.js, setup, doctor, repair, undo, server start |
+| Setup without Node.js: macOS on Apple silicon, Ubuntu x64 | Verified for 1.30.3: fetching Node.js 26.15.1, setup, doctor, repair, undo, server start |
 | Setup without Node.js: macOS on Intel, Linux arm64 | **Not tried** |
 | Windows on ARM | **Not tried**. The included Node.js is the x64 one, which Windows 11 emulates |
 

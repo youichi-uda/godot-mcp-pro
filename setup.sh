@@ -2,7 +2,8 @@
 # Godot MCP Pro Free Edition setup for macOS and Linux:  sh setup.sh
 # With arguments it passes them on:         sh setup.sh doctor --project ~/games/mygame
 #
-# Uses the Node.js of this computer if there is one (18 or later). If not, it
+# Uses the Node.js of this computer if there is one (18 or later, but not 26.0.0
+# to 26.15.0, which have a critical fault: CVE-2026-143945). If not, it
 # asks and then puts the official one into runtime/ in this folder. Nothing is
 # installed outside of it, no password is needed and the PATH stays as it is.
 here=$(cd "$(dirname "$0")" && pwd) || exit 1
@@ -15,12 +16,12 @@ fi
 
 # The same version as the copy for Windows. The checksums belong to these
 # files for good: a file that differs is not used, wherever it came from.
-version=26.15.0
+version=26.15.1
 case "$(uname -s)/$(uname -m)" in
-  Darwin/arm64) platform=darwin-arm64 size=58 sha256=6de622de10ad1bd66a25d6d5d9cef09aafc9b9985a79e83dfa0d52f0c93be406 ;;
-  Darwin/x86_64) platform=darwin-x64 size=60 sha256=4cb7bb2d4757f21159359588d340a77df31c6055af4948e0891de910474f7f06 ;;
-  Linux/x86_64 | Linux/amd64) platform=linux-x64 size=64 sha256=a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0 ;;
-  Linux/aarch64 | Linux/arm64) platform=linux-arm64 size=63 sha256=7fee839b2ac4e5f1ed4cf56c2e484b317e9ca8e06b7829fa10ba465a98251e67 ;;
+  Darwin/arm64) platform=darwin-arm64 size=58 sha256=61736b6519adcc3142aba5a7cffe0763cd750f96b58a27ea4c95f109d9fe6515 ;;
+  Darwin/x86_64) platform=darwin-x64 size=60 sha256=e03baed9ebdf74d98987bff133984d3546458ace517fe6669c6e995ff0c61a32 ;;
+  Linux/x86_64 | Linux/amd64) platform=linux-x64 size=64 sha256=1866b4e5a0116e006cdffd40c32980429760613406df18fa5e8900efd0a662cd ;;
+  Linux/aarch64 | Linux/arm64) platform=linux-arm64 size=63 sha256=445cbe20f8dd106dabd470c81bcb0f7758684dac81dc2b68dffcb8af6de927b5 ;;
   *) platform= ;;
 esac
 
@@ -29,13 +30,19 @@ say() {
   printf '%s\n' "$1" >&2
 }
 
+# The first line is for a Node.js too old for the second one.
 usable() {
-  [ "$("$1" -p 'parseInt(process.versions.node, 10) >= 18' 2>/dev/null)" = true ]
+  [ "$("$1" -p 'parseInt(process.versions.node, 10) >= 18' 2>/dev/null)" = true ] && ! faulty "$1"
+}
+
+# CVE-2026-143945: 26.0.0 to 26.15.0, corrected in 26.15.1.
+faulty() {
+  [ "$("$1" -p 'var v = process.versions.node.split("."); +v[0] === 26 && v[1] * 1000 + parseInt(v[2], 10) < 15001' 2>/dev/null)" = true ]
 }
 
 by_hand() {
   echo "$1" >&2
-  echo "Install Node.js 18 or later yourself (the LTS version from https://nodejs.org, or with your package manager) and run this again." >&2
+  echo "Install Node.js 18 or later yourself (the LTS version from https://nodejs.org, or with your package manager; of 26 only 26.15.1 or later) and run this again." >&2
   exit 1
 }
 
@@ -96,10 +103,20 @@ fetch_node() (
 
 node=node
 if ! usable node; then
+  mine=
+  if faulty node; then
+    mine=1
+    say "Your Node.js ($(node --version 2>/dev/null)) has a critical fault (CVE-2026-143945), corrected in 26.15.1."
+    say "This setup does not use it. Please update it for your other programs, too."
+  fi
   [ -n "$platform" ] || by_hand "Node.js is missing, and there is no official one for $(uname -s) $(uname -m)."
   node=$here/runtime/$platform/node
   if ! usable "$node"; then
-    if command -v node >/dev/null 2>&1; then
+    if [ -n "$mine" ]; then
+      :
+    elif faulty "$node"; then
+      say "The Node.js in this folder ($("$node" --version 2>/dev/null)) has a critical fault (CVE-2026-143945), corrected in 26.15.1."
+    elif command -v node >/dev/null 2>&1; then
       say "Your Node.js ($(node --version 2>/dev/null)) is too old; 18 or later is needed."
     else
       say "Node.js is not installed."
@@ -111,7 +128,7 @@ if ! usable node; then
     for a in "$@"; do
       case "$a" in
         --yes | -y) agreed=1 ;;
-        --dry-run | --dry-run=*) by_hand "Nothing was downloaded: a dry run changes nothing, and without Node.js it cannot go on." ;;
+        --dry-run | --dry-run=*) by_hand "Nothing was downloaded: a dry run changes nothing, and without a usable Node.js it cannot go on." ;;
       esac
     done
     if [ -z "$agreed" ]; then

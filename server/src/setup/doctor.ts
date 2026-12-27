@@ -14,7 +14,7 @@ import {
   ServerEntry,
   shortPath,
 } from "./clients.js";
-import { commandProblem, nodeInPackage } from "./node.js";
+import { commandProblem, nodeInPackage, usable, why } from "./node.js";
 import { godotRunningOn, otherOpenProjects, parseAllowedPorts, pluginDifferences, pluginVersionIn, ProjectState, readProject } from "./project.js";
 
 /** Read-only checks. Each one says what is wrong and which repair fixes it. */
@@ -190,13 +190,13 @@ export interface DoctorOptions {
 
 export async function diagnose(pkg: PackagePaths, options: DoctorOptions = {}): Promise<Check[]> {
   const checks: Check[] = [];
-  const nodeOk = parseInt(process.versions.node, 10) >= 18;
+  const nodeOk = usable(process.versions.node);
   checks.push({
     id: "node",
     label: "Node.js",
     status: nodeOk ? "ok" : "fail",
-    detail: process.version + (process.execPath === nodeInPackage(pkg.server) ? ", the copy in this folder" : ""),
-    hint: nodeOk ? undefined : "Install Node.js 18 or later from https://nodejs.org",
+    detail: process.version + (process.execPath === nodeInPackage(pkg.server) ? ", the copy in this folder" : "") + (nodeOk ? "" : `, ${why(process.versions.node)}`),
+    hint: nodeOk ? undefined : "Start this with setup.cmd (Windows) or setup.sh, which bring their own, or install the LTS version from https://nodejs.org",
   });
   if (!pkg.bundled && !options.static) {
     let npm: string | null = null;

@@ -36,7 +36,8 @@ unless you open the server to a network yourself with `--http-host` (see below).
   version. `setup.sh` downloads Node.js only when there is none and you agree,
   and does not use a file whose SHA-256 differs from the one written in it.
   Either copy is used only to run this server. It is updated with new releases
-  of Godot MCP Pro; a Node.js 18 or later installed by yourself comes first.
+  of Godot MCP Pro; a Node.js 18 or later installed by yourself comes first,
+  except 26.0.0 to 26.15.0 (CVE-2026-143945), which the setup does not use.
 - The addon is plain GDScript, shipped in the release and mirrored in the public
   repository, so it can be read without being run.
 

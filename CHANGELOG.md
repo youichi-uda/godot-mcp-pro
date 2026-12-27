@@ -4,6 +4,17 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ---
 
+## v1.30.3 — December 2026
+
+**Security** — A newer Node.js. Both editions have it. Nothing else changed: the addon and the tools (209) are the same as in 1.30.2, apart from the version number.
+
+- **The included Node.js is now 26.15.1 (before: 26.15.0).** It corrects a critical vulnerability of Node.js in `JSON.parse()`, CVE-2026-143945 ([notice of the Node.js project](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability)). On macOS and Linux, `setup.sh` fetches 26.15.1 when it needs a Node.js.
+- **The setup no longer uses an installed Node.js from 26.0.0 to 26.15.0.** It says so and takes 26.15.1 instead: the included copy on Windows; on macOS and Linux it asks before it fetches one. `doctor` reports such a version. Node.js 22 and 24 do not have this vulnerability and are used as before.
+- **How to update:** close Godot and your AI client, extract the new zip over the old folder, and run the setup again (`setup.cmd`, or `sh setup.sh`). If you installed Node.js 26 yourself, update that one, too.
+- The Claude Desktop bundle (`.mcpb`) contains no Node.js.
+
+---
+
 ## v1.30.2 — December 2026
 
 **Patch** — One fix in the addon: Godot could crash while a tool worked. Both editions have it. No tool was added, renamed or removed (209). Only the version number of the server changed. **Close Godot, update, and start it again.**

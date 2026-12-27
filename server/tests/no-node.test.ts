@@ -9,6 +9,7 @@ import { createServer, Server } from "http";
 import { AddressInfo } from "net";
 import { tmpdir } from "os";
 import { delimiter, join, resolve } from "path";
+import { nodeCommand, usable } from "../src/setup/node.js";
 
 // The package on a computer without Node.js: the launchers at the top of the
 // zip, started with a PATH on which no node is found. The folder has Japanese
@@ -392,7 +393,7 @@ describe("setup.sh", () => {
     const bin = join(home, "bin");
     mkdirSync(bin);
     const fake = (version: string) => {
-      writeFileSync(join(bin, "node"), `#!/bin/sh\n[ "$1" = -p ] && { [ ${version} -ge 18 ] && echo true || echo false; exit; }\n[ "$1" = --version ] && { echo v${version}.0.0; exit; }\necho "own node $2"\n`);
+      writeFileSync(join(bin, "node"), `#!/bin/sh\n[ "$1" = -p ] && { case "$2" in *">= 18") [ ${version} -ge 18 ] && echo true;; esac; exit; }\n[ "$1" = --version ] && { echo v${version}.0.0; exit; }\necho "own node $2"\n`);
       chmodSync(join(bin, "node"), 0o755);
     };
     const PATH = `${bin}${delimiter}${cleanPath}`;
@@ -403,5 +404,82 @@ describe("setup.sh", () => {
     const own = await run(["doctor"], { PATH });
     expect(own.out).toContain("own node doctor");
     expect(asked).toBe(0);
+  });
+
+  it("does not use Node.js 26.0.0 to 26.15.0 (CVE-2026-143945), also not an older copy in the folder", async ({ skip }) => {
+    if (!sh) skip();
+    prepare();
+    // The Node.js of this test, which answers as if it were another version.
+    const as = (dir: string, version: string) => {
+      mkdirSync(dir, { recursive: true });
+      const real = process.execPath.replace(/\\/g, "/");
+      writeFileSync(join(dir, "node"), `#!/bin/sh
+[ "$1" = -p ] && exec "${real}" -p "const process = { versions: { node: '${version}' } }; $2"
+[ "$1" = --version ] && { echo v${version}; exit; }
+echo "own node $2"
+`);
+      chmodSync(join(dir, "node"), 0o755);
+    };
+    const bin = join(home, "bin");
+    const PATH = `${bin}${delimiter}${cleanPath}`;
+    for (const version of ["26.0.0", "26.9.1", "26.15.0"]) {
+      as(bin, version);
+      const r = await run(["doctor"], { PATH });
+      expect(r.code, version).toBe(1);
+      expect(r.out).toContain(`Your Node.js (v${version}) has a critical fault (CVE-2026-143945)`);
+    }
+    for (const version of ["18.0.0", "24.15.0", "25.2.0", "26.15.1", "26.16.0", "27.0.0"]) {
+      as(bin, version);
+      expect((await run(["doctor"], { PATH })).out, version).toContain("own node doctor");
+    }
+    expect(asked).toBe(0);
+    as(runtime("linux-x64"), "26.15.0");
+    const r = await run(["--version", "--yes"]);
+    expect(r.out).toContain("The Node.js in this folder (v26.15.0) has a critical fault");
+    expect(r.stdout.trim()).toMatch(/^1\.\d+\.\d+$/);
+    expect(asked).toBe(1);
+    // With a good copy in the folder it still says what is wrong with the other one.
+    as(bin, "26.15.0");
+    as(runtime("linux-x64"), "26.15.1");
+    const again = await run(["doctor"], { PATH });
+    expect(again.out).toContain("Your Node.js (v26.15.0) has a critical fault (CVE-2026-143945)");
+    expect(again.out).toContain("own node doctor");
+    expect(asked).toBe(1);
+  });
+});
+
+describe("Node.js versions", () => {
+  // Windows starts no script under the name node.exe.
+  it.skipIf(WIN)("a client does not get a faulty copy that is still in the folder", () => {
+    const path = process.env.PATH;
+    const put = (file: string, version: string) => {
+      mkdirSync(resolve(file, ".."), { recursive: true });
+      writeFileSync(file, `#!/bin/sh\necho ${version}\n`);
+      chmodSync(file, 0o755);
+    };
+    const own = runtime(`${process.platform}-${process.arch}`, "node");
+    try {
+      process.env.PATH = `${join(home, "bin")}${delimiter}${cleanPath}`;
+      put(join(home, "bin", "node"), "26.15.0");
+      put(own, "26.15.0");
+      expect(nodeCommand(join(pkg, "server"))).toBe(process.execPath);
+      const other = join(home, "other");
+      put(join(other, "runtime", `${process.platform}-${process.arch}`, "node"), "26.15.1");
+      expect(nodeCommand(join(other, "server"))).toBe(join(other, "runtime", `${process.platform}-${process.arch}`, "node"));
+    } finally {
+      process.env.PATH = path;
+    }
+  });
+
+  const versions: [string, boolean][] = [
+    ["16.20.2", false], ["18.0.0", true], ["22.22.0", true], ["24.15.0", true], ["26.0.0", false], ["26.9.1", false],
+    ["26.15.0", false], ["26.15.1", true], ["26.16.0", true], ["27.0.0", true],
+  ];
+  it.each(versions)("%s: usable %s, in the setup and in setup.cmd", (version, good) => {
+    expect(usable(version)).toBe(good);
+    const code = /-e "(var v=.*?)" >nul/.exec(readFileSync(join(LAUNCHERS, "setup.cmd"), "utf8"))![1];
+    let exit = -1;
+    new Function("process", code)({ versions: { node: version }, exit: (n: number) => (exit = n) });
+    expect(exit).toBe(good ? 0 : version.startsWith("26.") ? 26 : 1);
   });
 });
