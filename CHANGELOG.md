@@ -4,7 +4,7 @@ All notable changes to Godot MCP Pro will be documented in this file.
 
 ---
 
-## v1.32.0 — January 2027
+## v1.32.0 — December 2026
 
 **Minor** — Working together with Git, a text editor and the AI's own file tools: what they write into your project is now taken over by itself, and it no longer gets lost with the next save. Text can be typed into the running game, and the AI gets clearer answers when it runs code there. No new tools (209), no new settings. **Update the addon and the server together, and start Godot again after the update.**
 
