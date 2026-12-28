@@ -1,0 +1,30 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.youichi-uda/godot-mcp-pro",
+  "title": "Godot MCP Pro (Free Edition)",
+  "description": "AI assistants work in the open Godot 4 editor: scenes, scripts, running and playing the game.",
+  "version": "__VERSION__",
+  "repository": {
+    "url": "https://github.com/youichi-uda/godot-mcp-pro",
+    "source": "github"
+  },
+  "websiteUrl": "https://godot-mcp.abyo.net/",
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/youichi-uda/godot-mcp-pro/releases/download/v__VERSION__/godot-mcp-pro-free-v__VERSION__.mcpb",
+      "fileSha256": "__SHA256__",
+      "version": "__VERSION__",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "GODOT_MCP_PROJECT",
+          "description": "Folder of the Godot project, when several projects are open in Godot",
+          "isRequired": false
+        }
+      ]
+    }
+  ]
+}

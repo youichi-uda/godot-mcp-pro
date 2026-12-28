@@ -1,0 +1,61 @@
+# Puts a new release into the MCP registry (https://registry.modelcontextprotocol.io).
+# GitHub itself proves which repository this is, so there is no key or token to keep here.
+name: MCP registry
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to register, for example v1.32.0
+        required: true
+      publish:
+        description: Publish it. Without this, only the log-in and the file are checked
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency: mcp-registry
+
+jobs:
+  registry:
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.release.prerelease }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      PUBLISH: ${{ github.event_name == 'release' || inputs.publish }}
+      PUBLISHER_VERSION: v1.8.36
+      PUBLISHER_SHA256: 3d76bc8282264915d92b5a6ca4b9936f30ab4198224934252e1ca7938b10cde4
+    steps:
+      - name: Write server.json for the release
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Not a version tag"; exit 1; }
+          VERSION="${TAG#v}"
+          FILE="godot-mcp-pro-free-v$VERSION.mcpb"
+          gh release download "$TAG" --pattern "$FILE"
+          SHA="$(sha256sum "$FILE" | cut -d' ' -f1)"
+          gh api -H "Accept: application/vnd.github.raw+json" "repos/$GH_REPO/contents/.github/mcp-registry/server.template.json?ref=$GITHUB_SHA" > template.json
+          sed -e "s/__VERSION__/$VERSION/g" -e "s/__SHA256__/$SHA/g" template.json > server.json
+          cat server.json
+      - name: Get mcp-publisher
+        run: |
+          gh release download "$PUBLISHER_VERSION" -R modelcontextprotocol/registry --pattern mcp-publisher_linux_amd64.tar.gz
+          echo "$PUBLISHER_SHA256  mcp-publisher_linux_amd64.tar.gz" | sha256sum --check
+          tar -xzf mcp-publisher_linux_amd64.tar.gz mcp-publisher
+      - name: Check the file
+        run: ./mcp-publisher validate
+      - name: Log in
+        run: ./mcp-publisher login github-oidc
+      - name: Publish
+        if: ${{ env.PUBLISH == 'true' }}
+        run: ./mcp-publisher publish
